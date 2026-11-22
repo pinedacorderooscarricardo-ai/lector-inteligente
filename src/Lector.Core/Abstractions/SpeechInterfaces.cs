@@ -10,6 +10,9 @@ public interface ISpeechEngine : IAsyncDisposable
     string Id { get; }
     string DisplayName { get; }
 
+    /// <summary>Plataforma real declarada por el motor (por ejemplo, "Android" o "Windows").</summary>
+    string Platform { get; }
+
     /// <summary>
     /// Indica si el motor depende de la red para sintetizar. No sustituye a la
     /// verificación real de cada voz: una voz solo se considera local tras una
@@ -37,6 +40,26 @@ public interface ISpeechEngine : IAsyncDisposable
     event EventHandler<SpeechProgress>? ProgressChanged;
     event EventHandler<SpeechError>? ErrorOccurred;
 }
+
+/// <summary>
+/// Capacidad opcional de un motor para capturar y restaurar su configuración de síntesis.
+/// La usa <c>VoiceManager</c> alrededor de la prueba offline: verificar una voz no debe
+/// cambiar la voz, velocidad, tono ni volumen que el usuario estaba usando.
+/// No es obligatoria; los motores que no la implementan conservan el contrato anterior.
+/// </summary>
+public interface ISpeechEngineStateKeeper
+{
+    SpeechEngineState CaptureState();
+
+    Task RestoreStateAsync(SpeechEngineState state, CancellationToken ct = default);
+}
+
+/// <summary>Configuración observable de un motor antes de una operación temporal.</summary>
+public sealed record SpeechEngineState(
+    string? VoiceId,
+    double Rate,
+    double Volume,
+    double Pitch);
 
 /// <summary>Reproductor continuo con cola, pregeneración y sincronización de texto.</summary>
 public interface ISpeechPlaybackEngine : IAsyncDisposable

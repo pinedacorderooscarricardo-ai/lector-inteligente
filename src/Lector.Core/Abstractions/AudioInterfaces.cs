@@ -34,6 +34,9 @@ public interface IAudioOutput : IAsyncDisposable
 /// </summary>
 public interface IPlatformAudioSynthesizer
 {
+    /// <summary>Plataforma real del adaptador (por ejemplo, "Android" o "Windows").</summary>
+    string Platform { get; }
+
     /// <summary>
     /// Capacidad de red del motor. La disponibilidad offline de una voz concreta se
     /// determina con una síntesis de prueba, nunca solo con este valor.

@@ -15,6 +15,12 @@ using Microsoft.Maui.Storage;
 
 namespace Lector.App.ViewModels;
 
+/// <summary>Opción estable del selector: la identidad es VoiceId+EngineId, nunca el texto visible.</summary>
+public sealed record VoiceOption(string Key, string Label, VoiceAvailability Availability)
+{
+    public string VoiceId => Availability.Voice.Id;
+}
+
 /// <summary>
 /// Expone al usuario todas las opciones que realmente llegan a los procesadores:
 /// símbolos, emojis, números, voz local, velocidad e idioma. Ningún control es decorativo.
@@ -25,7 +31,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private readonly ISpeechPlaybackEngine _playback;
     private readonly VoiceManager _voices;
     private readonly LocalStore _store;
-    private readonly Dictionary<string, VoiceAvailability> _voiceById = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _loadGate = new(1, 1);
+    private readonly SemaphoreSlim _selectionGate = new(1, 1);
 
     private string _text = string.Empty;
     private bool _codeModeEnabled;
@@ -35,11 +42,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _numberMode = nameof(NumberMode.Contextual);
     private string _codeReadingMode = "Natural";
     private string _readingCulture = "Español";
-    private string? _selectedVoice;
+    private VoiceOption? _selectedVoiceOption;
+    private bool _offlineOnly = true;
+    private string _voiceStatus = "Consultando voces…";
     private double _readingRate = 1.0;
     private double _progress;
     private string _status = "Listo";
     private string _currentText = string.Empty;
+    private bool _voicesLoaded;
+    private bool _suppressSelectionPersistence;
 
     public MainViewModel(ReadingCoordinator coordinator, ISpeechPlaybackEngine playback,
         VoiceManager voices, LocalStore store)
@@ -54,9 +65,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _codeModeEnabled = _store.GetSetting<bool?>("CodeModeEnabled") ?? false;
         _symbolsEnabled = _store.GetSetting<bool?>("SymbolsEnabled") ?? true;
         _readingRate = _store.GetSetting<double?>("ReadingRate") ?? 1.0;
+        _offlineOnly = _store.GetSetting<bool?>("OfflineVoicesOnly") ?? true;
 
         _voices.ErrorOccurred += (_, e) => Status = e.Message;
-
         _playback.StatusChanged += (_, s) =>
         {
             Status = $"{s.State} — fragmento {s.CurrentFragment + 1} de {s.TotalFragments}";
@@ -73,6 +84,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         StopCommand = new Command(async () => await _playback.StopAsync());
         PasteCommand = new Command(async () => await PasteAsync());
         ImportCommand = new Command(async () => await ImportAsync());
+        RefreshVoicesCommand = new Command(async () => await LoadVoicesAsync(forceRefresh: true));
     }
 
     public ICommand PlayCommand { get; }
@@ -81,6 +93,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand StopCommand { get; }
     public ICommand PasteCommand { get; }
     public ICommand ImportCommand { get; }
+    public ICommand RefreshVoicesCommand { get; }
 
     // 'Verbatim' es el modo interno que usa el interruptor desactivado; no se ofrece
     // como opción del selector para no duplicar el mismo control con otro nombre.
@@ -91,7 +104,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string[] CodeReadingModes { get; } = { "Natural", "Explicación" };
     public string[] ReadingCultures { get; } = { "Español", "English" };
 
-    public ObservableCollection<string> Voices { get; } = new();
+    public ObservableCollection<VoiceOption> Voices { get; } = new();
 
     public string Text
     {
@@ -147,34 +160,74 @@ public sealed class MainViewModel : INotifyPropertyChanged
         set => Set(ref _codeReadingMode, value);
     }
 
+    /// <summary>Idioma del texto de entrada (no de la voz seleccionada).</summary>
     public string ReadingCulture
     {
         get => _readingCulture;
         set => Set(ref _readingCulture, value);
     }
 
-    public string? SelectedVoice
+    /// <summary>
+    /// Solo se ofrecen voces verificadas localmente. Al desactivarlo se muestran todas
+    /// con su estado real; nunca se afirma que una voz no verificada funciona offline.
+    /// </summary>
+    public bool OfflineOnly
     {
-        get => _selectedVoice;
+        get => _offlineOnly;
         set
         {
-            if (Set(ref _selectedVoice, value))
-                _ = PersistSelectedVoiceAsync(value);
+            if (!Set(ref _offlineOnly, value)) return;
+            _store.SetSetting("OfflineVoicesOnly", value);
+            _voicesLoaded = false;
+            _ = LoadVoicesAsync();
         }
     }
 
-    /// <summary>Aplica y persiste la voz elegida solo si fue verificada como local.</summary>
-    private async Task PersistSelectedVoiceAsync(string? label)
+    public VoiceOption? SelectedVoiceOption
     {
-        if (label is null || !_voiceById.TryGetValue(label, out var voice) || !voice.IsAvailableOffline)
-            return;
+        get => _selectedVoiceOption;
+        set
+        {
+            if (!Set(ref _selectedVoiceOption, value)) return;
+            OnPropertyChanged(nameof(SelectedVoiceDetails));
+            if (_suppressSelectionPersistence || value is null)
+                return;
+            _ = ApplyVoiceSelectionAsync(value);
+        }
+    }
+
+    /// <summary>Idioma, plataforma y estado de la voz elegida, sin abrir otro selector.</summary>
+    public string SelectedVoiceDetails => SelectedVoiceOption is null
+        ? "Ninguna voz seleccionada: se usará la voz del sistema."
+        : $"{SelectedVoiceOption.Availability.Voice.Culture} · {SelectedVoiceOption.Availability.Platform} · " +
+          StateText(SelectedVoiceOption.Availability.State);
+
+    /// <summary>Mensaje estable sobre el catálogo de voces (no se sobrescribe con cada evento).</summary>
+    public string VoiceStatus
+    {
+        get => _voiceStatus;
+        set => Set(ref _voiceStatus, value);
+    }
+
+    private async Task ApplyVoiceSelectionAsync(VoiceOption option)
+    {
+        await _selectionGate.WaitAsync();
         try
         {
-            await _voices.SelectDefaultAsync(voice.Voice.Id);
+            // Dos cambios rápidos en el Picker: solo se aplica el último.
+            if (!ReferenceEquals(_selectedVoiceOption, option))
+                return;
+
+            await _voices.SelectAvailableAsync(option.Availability, requireVerified: _offlineOnly);
+            VoiceStatus = $"Voz aplicada: {option.Label}";
         }
         catch (Exception ex)
         {
-            Status = $"No se pudo aplicar la voz seleccionada: {ex.Message}";
+            VoiceStatus = $"No se pudo aplicar la voz seleccionada: {ex.Message}";
+        }
+        finally
+        {
+            _selectionGate.Release();
         }
     }
 
@@ -207,33 +260,117 @@ public sealed class MainViewModel : INotifyPropertyChanged
         set => Set(ref _currentText, value);
     }
 
-    /// <summary>Carga únicamente voces verificadas como locales. Llamar al aparecer la página.</summary>
-    public async Task LoadVoicesAsync()
+    /// <summary>Carga el catálogo una sola vez; 'Actualizar' fuerza una nueva verificación.</summary>
+    public async Task LoadVoicesAsync(bool forceRefresh = false)
     {
+        if (_voicesLoaded && !forceRefresh)
+            return;
+
+        await _loadGate.WaitAsync();
         try
         {
+            if (_voicesLoaded && !forceRefresh)
+                return;
+
+            VoiceStatus = "Verificando voces…";
+            if (forceRefresh)
+                _voices.InvalidateVerification();
+
             var available = await _voices.GetVoicesAsync();
-            _voiceById.Clear();
-            Voices.Clear();
-            foreach (var voice in available.Where(v => v.IsAvailableOffline))
+            var options = available
+                .Where(v => !_offlineOnly || v.IsAvailableOffline)
+                .Select(v => new VoiceOption(KeyOf(v), LabelOf(v), v))
+                .OrderBy(v => v.Label, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+
+            _suppressSelectionPersistence = true;
+            try
             {
-                var label = voice.Voice.DisplayName;
-                _voiceById[label] = voice;
-                Voices.Add(label);
+                Voices.Clear();
+                foreach (var option in options)
+                    Voices.Add(option);
+
+                var persisted = _voices.DefaultVoiceId;
+                var restored = persisted is null
+                    ? null
+                    : options.FirstOrDefault(v =>
+                        string.Equals(v.VoiceId, persisted, StringComparison.OrdinalIgnoreCase));
+
+                // No se hacen cambios silenciosos: si la voz guardada desaparece o deja
+                // de ser local, se informa y se elige una alternativa de forma explícita.
+                if (persisted is not null && restored is null)
+                    ReconcileMissingVoice(available, persisted);
+
+                SelectedVoiceOption = restored ?? options.FirstOrDefault();
+                OnPropertyChanged(nameof(SelectedVoiceDetails));
+            }
+            finally
+            {
+                _suppressSelectionPersistence = false;
             }
 
-            SelectedVoice = _voices.DefaultVoiceId is not null
-                ? Voices.FirstOrDefault(v => _voiceById[v].Voice.Id == _voices.DefaultVoiceId)
-                : Voices.FirstOrDefault();
-
-            if (Voices.Count == 0)
-                Status = "No hay voces locales verificadas en este dispositivo.";
+            _voicesLoaded = true;
+            VoiceStatus = BuildVoiceStatus(available, options, restored is not null, VoiceStatus);
         }
         catch (Exception ex)
         {
-            Status = $"No se pudieron enumerar las voces: {ex.Message}";
+            VoiceStatus = $"No se pudieron enumerar las voces: {ex.Message}";
+        }
+        finally
+        {
+            _loadGate.Release();
         }
     }
+
+    private void ReconcileMissingVoice(IReadOnlyList<VoiceAvailability> available, string persisted)
+    {
+        var known = available.FirstOrDefault(v =>
+            string.Equals(v.Voice.Id, persisted, StringComparison.OrdinalIgnoreCase));
+        if (known is null)
+        {
+            _voices.ClearDefaultVoice();
+            VoiceStatus = "La voz guardada ya no está instalada. Se propone una alternativa.";
+            return;
+        }
+        if (!known.IsAvailableOffline && _offlineOnly)
+            VoiceStatus = "La voz guardada no funciona sin conexión. Se propone una alternativa local.";
+    }
+
+    private static string BuildVoiceStatus(IReadOnlyList<VoiceAvailability> available,
+        IReadOnlyList<VoiceOption> options, bool restored, string currentStatus)
+    {
+        if (currentStatus.Contains("guardada", StringComparison.OrdinalIgnoreCase))
+            return currentStatus;
+
+        if (available.Count == 0 || options.Count == 0)
+        {
+            if (available.Any(v => v.State == VoiceAvailabilityState.RequiresInternet))
+                return "Todas las voces requieren conexión; no hay alternativa local.";
+            if (available.Count > 0)
+                return "Ninguna voz superó la verificación local; no se puede garantizar uso sin Internet.";
+            return "No hay voces locales verificadas en este dispositivo.";
+        }
+
+        return restored
+            ? $"{options.Count} voz/voces disponibles."
+            : $"{options.Count} voz/voces disponibles. Se seleccionó la primera de forma automática.";
+    }
+
+    private static string KeyOf(VoiceAvailability v) => $"{v.EngineId}:{v.Voice.Id}";
+
+    private static string LabelOf(VoiceAvailability v) =>
+        $"{v.Voice.Name} ({v.Voice.Culture}) · {v.Platform}" +
+        (v.State == VoiceAvailabilityState.VerifiedOffline ? " · local" : string.Empty);
+
+    private static string StateText(VoiceAvailabilityState state) => state switch
+    {
+        VoiceAvailabilityState.VerifiedOffline => "verificada offline",
+        VoiceAvailabilityState.Installed => "instalada (sin verificar)",
+        VoiceAvailabilityState.RequiresInternet => "requiere conexión",
+        VoiceAvailabilityState.VerificationFailed => "verificación fallida",
+        VoiceAvailabilityState.Unavailable => "no disponible",
+        _ => "estado indeterminado"
+    };
 
     private async Task PlayAsync()
     {
@@ -256,10 +393,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             Culture = culture
         };
 
-        var voiceId = SelectedVoice is not null && _voiceById.TryGetValue(SelectedVoice, out var selected)
-            ? selected.Voice.Id
-            : _voices.DefaultVoiceId;
-
+        var voiceId = SelectedVoiceOption?.VoiceId ?? _voices.DefaultVoiceId;
         var request = new ReadingRequest(Text, kind, mode,
             TextOptions: textOptions,
             CodeOptions: new CodeReadingOptions { Mode = mode, Culture = culture },
@@ -306,12 +440,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
     private bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {
         if (EqualityComparer<T>.Default.Equals(field, value))
             return false;
         field = value;
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+        OnPropertyChanged(name);
         return true;
     }
 }

@@ -40,7 +40,11 @@ public static class MauiProgram
             new AndroidAudioOutput(sp.GetRequiredService<IPlatformAudioSynthesizer>()));
 #endif
 
-        builder.Services.AddSingleton<ISpeechEngine, MauiSpeechEngine>();
+        // Factoría explícita: el adaptador nativo es opcional y la resolución directa
+        // por tipo con parámetros opcionales no está garantizada por todos los contenedores.
+        builder.Services.AddSingleton<ISpeechEngine>(sp =>
+            new MauiSpeechEngine(sp.GetRequiredService<ITextToSpeech>(),
+                sp.GetService<IPlatformAudioSynthesizer>()));
 #if WINDOWS || ANDROID
         builder.Services.AddSingleton<ISpeechPlaybackEngine, SpeechPlaybackEngine>();
 #else
@@ -51,13 +55,17 @@ public static class MauiProgram
         builder.Services.AddSingleton<ICodeReadingEngine, CodeReadingEngine>();
         builder.Services.AddSingleton(_ => new LocalStore(Path.Combine(FileSystem.AppDataDirectory, "lector.db")));
 
-        // El gestor de voces recibe el motor REAL en el momento de crearse, antes de
-        // que la interfaz consulte las voces. Sin este registro GetVoicesAsync()
-        // devuelve una lista vacía y no se puede seleccionar ninguna voz local.
+        // El gestor de voces recibe los motores compatibles en el momento de crearse.
+        // 'EnsureHasEngines' falla en el arranque si no hay ninguno: VoiceManager nunca
+        // queda mudo sin que la aplicación lo sepa.
         builder.Services.AddSingleton(sp =>
         {
             var manager = new VoiceManager(sp.GetRequiredService<LocalStore>());
-            manager.RegisterEngine(sp.GetRequiredService<ISpeechEngine>());
+            var engine = sp.GetService<ISpeechEngine>();
+            manager.RegisterEngines(engine is null
+                ? Array.Empty<ISpeechEngine>()
+                : new[] { engine });
+            manager.EnsureHasEngines();
             return manager;
         });
         builder.Services.AddSingleton<ReadingCoordinator>();

@@ -66,7 +66,44 @@ Total: **138 pruebas ejecutadas, 138 superadas, 0 fallidas** (122 núcleo + 16 i
 | Documento extenso | Verificado en núcleo | Pruebas de segmentación y liberación de streams |
 | Reinicio conserva preferencias | Implementado (SQLite; UI no ejecutable aquí) | `LocalStore` + `MainViewModel` (CodeModeEnabled, SymbolsEnabled, ReadingRate, DefaultVoiceId) |
 
-## 6. Limitaciones
+## 6. Ampliación PROMPT 02 (sistema de voces)
+
+Se añadieron pruebas automatizadas con motores simulados para las doce categorías exigidas:
+registro de motores, prevención de duplicados, enumeración, selección, persistencia entre
+instancias de `VoiceManager`, voz no disponible, voz incompatible con offline, cancelación
+del llamador, timeout, errores de inicialización, fallo de síntesis y cambio de voz. Además:
+
+| Prueba | Propósito |
+|---|---|
+| `RegisterEngine_ReplacingInstanceInvalidatesVerificationCache` | Una instancia nueva no hereda la verificación de otra con el mismo `Id`. |
+| `EnsureHasEngines_WithoutEngines_ReportsAndThrows` | Ausencia de motores nunca es silenciosa. |
+| `Probe_RestoresFullEngineState` | La prueba restaura voz, velocidad, tono y volumen. |
+| `Probe_InvalidAudio_IsNotMarkedOffline` | Un stream de ceros no se acepta como audio válido. |
+| `Probe_Timeout_ReportsErrorAndIsNotCached` | El timeout se informa y no se cachea como fallo definitivo. |
+| `AudioProbeTests` (núcleo) | WAV válido, WAV corrupto, stream vacío y relleno de ceros. |
+
+**Resultado de la ejecución final (PROMPT 02):**
+
+| Comando | Resultado |
+|---|---|
+| `dotnet build src/Lector.Core/Lector.Core.csproj` | ✅ 0 errores, 0 advertencias |
+| `dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj` | ✅ 0 errores, 0 advertencias |
+| `dotnet test tests/Lector.Core.Tests` | ✅ **131/131** superados (antes 122) |
+| `dotnet test tests/Lector.Infrastructure.Tests` | ✅ **37/37** superados (antes 16) |
+| Total | ✅ **168/168**, 0 fallidas, 0 omitidas |
+
+Las pruebas de integración con Android y Windows **no se ejecutan aquí**: requieren
+workloads `maui`/`android`, JDK 17, paquetes WinRT y dispositivo. Su documentación es este
+mismo archivo; cuando se disponga del entorno deberán ejecutarse, como mínimo:
+
+- **Android:** instalar/desinstalar una voz del sistema y pulsar "Actualizar voces";
+  verificar que la voz desaparece; iniciar una lectura larga y cancelarla a mitad,
+  comprobando que no se mezclan fragmentos ni quedan `lector-tts-*.wav` en la caché;
+  desconectar la red y confirmar que solo se enumeran voces verificadas.
+- **Windows:** seleccionar una voz, cambiarla durante la reproducción, detener con
+  "Detener" y comprobar que la síntesis se cancela; verificar la persistencia tras reiniciar.
+
+## 7. Limitaciones
 
 - Sin workloads MAUI/Android ni JDK no se pueden compilar los destinos de aplicación. El error
   exacto se registra en `informe-final-correcciones.md` (sección E).

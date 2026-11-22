@@ -12,7 +12,7 @@ namespace Lector.App.Speech;
 /// velocidad, el tono y el volumen tienen efecto. Si no hay adaptador nativo,
 /// conserva la reproducción directa de MAUI como fallback documentado.
 /// </summary>
-public sealed class MauiSpeechEngine : ISpeechEngine
+public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 {
     private readonly ITextToSpeech _textToSpeech;
     private readonly IPlatformAudioSynthesizer? _native;
@@ -33,6 +33,8 @@ public sealed class MauiSpeechEngine : ISpeechEngine
     public string DisplayName => _native is null
         ? "Voces locales del dispositivo (reproducción directa)"
         : "Voces locales del dispositivo";
+    public string Platform => _native?.Platform ?? "MAUI";
+
     /// <summary>
     /// No se fija a un valor constante: refleja la capacidad real del adaptador nativo.
     /// Aun así, una voz solo se presenta como local cuando VoiceManager verifica su
@@ -59,7 +61,12 @@ public sealed class MauiSpeechEngine : ISpeechEngine
                 IsOffline: false,
                 Gender: VoiceGender.Neutral,
                 IsNeural: false,
-                EngineId: Id))
+                EngineId: Id,
+                Language: pair.Value.Name,
+                Platform: Platform,
+                IsInstalled: true,
+                IsDownloaded: null,
+                RequiresInternet: null))
             .ToArray();
     }
 
@@ -126,6 +133,34 @@ public sealed class MauiSpeechEngine : ISpeechEngine
     {
         _native?.Stop();
         _textToSpeech.Cancel();
+    }
+
+    public SpeechEngineState CaptureState()
+    {
+        var nativeState = (_native as ISpeechEngineStateKeeper)?.CaptureState();
+        return new SpeechEngineState(
+            nativeState?.VoiceId ?? CurrentVoiceId,
+            nativeState?.Rate ?? _rate,
+            nativeState?.Volume ?? _volume,
+            nativeState?.Pitch ?? _pitch);
+    }
+
+    public async Task RestoreStateAsync(SpeechEngineState state, CancellationToken ct = default)
+    {
+        if (_native is ISpeechEngineStateKeeper nativeKeeper)
+            await nativeKeeper.RestoreStateAsync(state, ct).ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(state.VoiceId))
+        {
+            await SelectVoiceAsync(state.VoiceId, ct).ConfigureAwait(false);
+            return;
+        }
+
+        _voiceId = null;
+        await EnsureLocalesAsync(ct).ConfigureAwait(false);
+        _rate = Math.Clamp(state.Rate, 0.1, 5.0);
+        _volume = Math.Clamp(state.Volume, 0.0, 1.0);
+        _pitch = Math.Clamp(state.Pitch, 0.0, 2.0);
     }
 
     public event EventHandler<SpeechProgress>? ProgressChanged;

@@ -112,3 +112,26 @@ encontrados al verificar el código frente a la documentación.
 | Compilación MAUI | `Lector.App.csproj`: añadido `Microsoft.Maui.Controls` 10.0.110 para resolver la advertencia MA002 del SDK 10. |
 
 Informes detallados en `docs/informes/`.
+
+---
+
+## PROMPT 02 — Reconstrucción funcional y robustecimiento del sistema de voces
+
+El análisis previo encontró defectos que la intervención anterior había dado por resueltos
+o no había detectado: el reintento de inicialización de Android estaba roto, la cancelación
+dejaba la síntesis nativa viva, el volumen Android no se aplicaba, la prueba offline no
+restauraba velocidad/tono/volumen y la caché se envenenaba al sustituir un motor.
+
+| Área | Cambio |
+|---|---|
+| Contratos | `ISpeechEngine.Platform`, `ISpeechEngineStateKeeper` + `SpeechEngineState`; `SpeechVoice` con idioma/plataforma/flags tri-estado; nuevo `VoiceAvailabilityState`. |
+| Registro | `RegisterEngine` idempotente con invalidación de caché al sustituir instancia; `RegisterEngines` tolerante a fallos; `HasEngines`/`EngineCount`/`EnsureHasEngines()`; diccionarios concurrentes. |
+| Verificación | `AudioProbe` valida el búfer (RIFF/WAVE, datos no vacíos); timeout y cancelación diferenciados; fallos transitorios no se cachean; se restaura el estado completo del motor. |
+| Descubrimiento | Deduplicación por motor+voz y entre motores; `VoiceAvailability` con plataforma, estado y motivo de fallo. |
+| Selección | `VoiceOption` con clave `EngineId:VoiceId` (antes el `DisplayName`); `SelectAvailableAsync` sin re-enumerar; modo offline explícito persistido; voz desaparecida se limpia y se informa. |
+| Android | `InitListener` por intento con timeout; `tts.Stop()` y gracia nativa al cancelar con borrado diferido del WAV; `SetVolume` conectado a la salida; `VoiceKey = Name\|Locale`. |
+| Windows | Voz validada contra `AllVoices`; `Stop()` con token interno; `DisposeAsync` idempotente; todas las operaciones con el mismo semáforo. |
+| Interfaz | Picker con nombre/idioma/plataforma/estado, etiqueta de detalle, interruptor "Solo voces locales" y botón "Actualizar voces"; carga una sola vez. |
+| Pruebas | +20 pruebas de voz en infraestructura y nuevas pruebas de `AudioProbe` en núcleo, con motores simulados. |
+
+Detalle completo en [`docs/informes/sistema-voces-implementacion.md`](informes/sistema-voces-implementacion.md).

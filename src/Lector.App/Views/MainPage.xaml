@@ -43,14 +43,25 @@
             </Grid>
 
             <Label Text="Voz y reproducción" FontAttributes="Bold" />
-            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="6">
-                <Label Text="Voz local" Grid.Row="0" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="0" Grid.Column="1" ItemsSource="{Binding Voices}" SelectedItem="{Binding SelectedVoice}" />
-                <Label Text="Idioma" Grid.Row="1" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="1" Grid.Column="1" ItemsSource="{Binding ReadingCultures}" SelectedItem="{Binding ReadingCulture}" />
-                <Label Text="Velocidad" Grid.Row="2" Grid.Column="0" VerticalOptions="Center" />
-                <Slider Grid.Row="2" Grid.Column="1" Minimum="0.5" Maximum="2.0" Value="{Binding ReadingRate}" />
+            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="6">
+                <Label Text="Solo voces locales" Grid.Row="0" Grid.Column="0" VerticalOptions="Center" />
+                <Switch Grid.Row="0" Grid.Column="1" IsToggled="{Binding OfflineOnly}"
+                        AutomationProperties.Name="Solo voces locales" />
+                <Label Text="Voz" Grid.Row="1" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="1" Grid.Column="1" ItemsSource="{Binding Voices}"
+                        SelectedItem="{Binding SelectedVoiceOption}"
+                        ItemDisplayBinding="{Binding Label}" />
+                <Label Grid.Row="2" Grid.Column="1" Text="{Binding SelectedVoiceDetails}"
+                       FontSize="12" TextColor="Gray" />
+                <Label Text="Idioma del texto" Grid.Row="3" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="3" Grid.Column="1" ItemsSource="{Binding ReadingCultures}" SelectedItem="{Binding ReadingCulture}" />
+                <Label Text="Velocidad" Grid.Row="4" Grid.Column="0" VerticalOptions="Center" />
+                <Slider Grid.Row="4" Grid.Column="1" Minimum="0.5" Maximum="2.0" Value="{Binding ReadingRate}" />
             </Grid>
+            <HorizontalStackLayout Spacing="10">
+                <Button Text="Actualizar voces" Command="{Binding RefreshVoicesCommand}" />
+                <Label Text="{Binding VoiceStatus}" FontSize="12" TextColor="Gray" VerticalOptions="Center" />
+            </HorizontalStackLayout>
 
             <HorizontalStackLayout Spacing="10">
                 <Button Text="Leer" Command="{Binding PlayCommand}" BackgroundColor="{StaticResource PrimaryColor}" TextColor="White" />

@@ -232,6 +232,7 @@ public class SegmenterAndPlaybackTests
         private int _disposedStreams;
         public string Id => "fake";
         public string DisplayName => "Motor falso";
+        public string Platform => "Prueba";
         public bool RequiresInternet => false;
         public string? CurrentVoiceId { get; private set; }
         public int SynthesisCount => _synthesisCount;

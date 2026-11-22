@@ -3,8 +3,8 @@ using System.Collections.Concurrent;
 using Android.Content;
 using Android.OS;
 using Android.Speech.Tts;
-using Lector.Core.Audio;
 using Lector.Core.Abstractions;
+using Lector.Core.Audio;
 using Lector.Shared.Enums;
 using Lector.Shared.Models;
 
@@ -14,38 +14,54 @@ namespace Lector.App.Speech;
 /// Sintetizador local de Android basado en <c>Android.Speech.Tts.TextToSpeech</c>.
 /// Android no expone un búfer de audio, por lo que se sintetiza a un archivo WAV en
 /// la carpeta de caché de la app, se lee en memoria y se elimina inmediatamente.
-/// Solo existe un archivo por petición y los huérfanos se barren al iniciar, de modo
-/// que el uso de temporales está acotado. Las voces que requieren red no se presentan
-/// como locales.
+/// Requiere API 21+ (voice, language tag y SynthesizeToFile). El objeto nativo es
+/// stateful: todas las operaciones se serializan con un semáforo y la cancelación
+/// detiene la síntesis nativa antes de liberarlo.
 /// </summary>
-public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
+public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsyncDisposable, ISpeechEngineStateKeeper
 {
     public const string EngineId = "android-local";
     private const string TempPrefix = "lector-tts-";
+    private static readonly TimeSpan InitTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan NativeStopGrace = TimeSpan.FromMilliseconds(750);
 
     private readonly Context _context;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    // UtteranceProgressListener llama desde hilos nativos: el diccionario debe ser seguro.
+    // UtteranceProgressListener llama desde hilos nativos: todo debe ser concurrente.
     private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _pending = new();
-    private readonly InitListener _initListener = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource> _nativeDone = new();
+    private readonly ConcurrentDictionary<string, string> _orphanPaths = new();
     private readonly ProgressListener _progressListener;
+    private InitListener? _initListener;
     private TextToSpeech? _tts;
     private Task<bool>? _initTask;
     private volatile string? _voiceId;
     private double _rate = 1.0;
     private double _volume = 1.0;
     private double _pitch = 1.0;
-    private bool _disposed;
+    private int _disposed;
 
     /// <summary>
-    /// El motor Android funciona sin red, pero cada voz declara por separado si
-    /// necesita conexión; esas voces se excluyen de la selección offline.
+    /// El motor funciona sin red, pero cada voz declara por separado si necesita
+    /// conexión; esas voces se excluyen de la selección offline.
     /// </summary>
     public bool RequiresInternet => false;
 
-    public string? CurrentVoiceId => _voiceId;
+    public string Platform => "Android";
 
-    public double Volume => VolumeHint;
+    /// <summary>La voz real del TTS cuando ya está inicializado; si no, la última seleccionada.</summary>
+    public string? CurrentVoiceId
+    {
+        get
+        {
+            try { return _tts?.Voice?.Name ?? _voiceId; }
+            catch (ObjectDisposedException) { return _voiceId; }
+            catch (Java.Lang.Exception) { return _voiceId; }
+        }
+    }
+
+    /// <summary>Volumen leído por la salida de audio; lo escribe <see cref="SetVolume"/>.</summary>
+    public double Volume => Math.Clamp(_volume, 0.0, 1.0);
 
     public AndroidSpeechSynthesizer(Context context)
     {
@@ -58,36 +74,65 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
             id => Complete(id, false));
     }
 
+    /// <summary>
+    /// Inicialización con un listener nuevo por intento y tiempo límite. Reutilizar el
+    /// TCS de un intento fallido hacía que todos los reintentos fallaran al instante.
+    /// </summary>
     private async Task<TextToSpeech> EnsureInitializedAsync(CancellationToken ct)
     {
         if (_tts is not null && _initTask is not null)
         {
-            if (await _initTask.ConfigureAwait(false))
+            var ok = await AwaitInitAsync(_initTask, ct).ConfigureAwait(false);
+            if (ok && _tts is not null)
                 return _tts;
 
-            // Una inicialización fallida no debe dejar el motor inutilizable para
-            // siempre: se descarta y se permite un nuevo intento.
-            try { _tts.Dispose(); } catch (ObjectDisposedException) { }
-            _tts = null;
-            _initTask = null;
+            DiscardFailedEngine();
         }
 
-        if (_initTask is null)
+        if (_tts is null)
         {
-            _tts = new TextToSpeech(_context, _initListener);
-            _tts.SetOnUtteranceProgressListener(_progressListener);
-            _initTask = _initListener.Completion.Task;
+            var listener = new InitListener();
+            var tts = new TextToSpeech(_context, listener);
+            _initListener = listener;
+            _tts = tts;
+            _initTask = listener.Completion.Task;
+            tts.SetOnUtteranceProgressListener(_progressListener);
         }
 
-        if (!await _initTask.WaitAsync(ct).ConfigureAwait(false))
-            throw new InvalidOperationException("El motor de voz de Android no se pudo inicializar.");
+        if (!await AwaitInitAsync(_initTask!, ct).ConfigureAwait(false))
+        {
+            DiscardFailedEngine();
+            throw new InvalidOperationException(
+                "El motor de voz de Android no se pudo inicializar (OnInit no devolvió éxito).");
+        }
 
-        return _tts;
+        return _tts ?? throw new InvalidOperationException("El motor de voz de Android no está disponible.");
+    }
+
+    private static async Task<bool> AwaitInitAsync(Task<bool> initTask, CancellationToken ct)
+    {
+        try { return await initTask.WaitAsync(InitTimeout, ct).ConfigureAwait(false); }
+        catch (TimeoutException) { return false; }
+    }
+
+    private void DiscardFailedEngine()
+    {
+        var tts = _tts;
+        _tts = null;
+        _initTask = null;
+        if (tts is not null)
+        {
+            try { tts.Stop(); } catch (Java.Lang.Exception) { }
+            try { tts.Shutdown(); } catch (Java.Lang.Exception) { }
+            tts.Dispose();
+        }
+        _initListener?.Dispose();
+        _initListener = null;
     }
 
     public async Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -101,16 +146,24 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
             var path = Path.Combine(cacheDir.AbsolutePath, $"{TempPrefix}{Guid.NewGuid():N}.wav");
             var utteranceId = Guid.NewGuid().ToString("N");
             var completion = Register(utteranceId);
+            var nativeDone = RegisterNativeDone(utteranceId);
 
             try
             {
                 tts.SynthesizeToFile(request.Text, new Bundle(), new Java.IO.File(path), utteranceId);
-                using var registration = ct.Register(() => completion.TrySetCanceled());
+                using var registration = ct.Register(() =>
+                {
+                    completion.TrySetCanceled();
+                    TryStop(tts);
+                    // El archivo puede terminarse después del borrado: se registra
+                    // para volver a intentarlo cuando llegue el callback nativo.
+                    _orphanPaths[utteranceId] = path;
+                });
                 await completion.Task.WaitAsync(ct).ConfigureAwait(false);
+                _orphanPaths.TryRemove(utteranceId, out _);
 
-                // El archivo se elimina cuando el reproductor libera el stream.
-                // Como la cola está acotada, existen como mucho PrefetchFragments+1
-                // archivos simultáneos; nunca una cantidad ilimitada.
+                // El archivo se elimina cuando el reproductor libera el stream. La
+                // cola de pregeneración acota el número de temporales simultáneos.
                 return new TempAudioFileStream(path);
             }
             catch
@@ -120,7 +173,16 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
             }
             finally
             {
+                // No liberar el semáforo mientras el TTS nativo siga escribiendo:
+                // la siguiente operación podría mezclar voz/velocidad/audio.
+                if (ct.IsCancellationRequested)
+                {
+                    try { await nativeDone.Task.WaitAsync(NativeStopGrace).ConfigureAwait(false); }
+                    catch (TimeoutException) { /* se reporta y se libera para no bloquear la app */ }
+                }
                 _pending.TryRemove(utteranceId, out _);
+                _nativeDone.TryRemove(utteranceId, out _);
+                _orphanPaths.TryRemove(utteranceId, out _);
             }
         }
         finally
@@ -131,6 +193,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
 
     public async Task SpeakAsync(SpeechRequest request, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -138,22 +201,30 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
             ApplyVoice(tts, request.VoiceId, request.Culture);
             tts.SetSpeechRate((float)Math.Clamp(request.Rate, 0.1f, 5f));
             tts.SetPitch((float)Math.Clamp(request.Pitch, 0f, 2f));
+            ApplyVolume(request.Volume);
 
             var utteranceId = Guid.NewGuid().ToString("N");
             var completion = Register(utteranceId);
+            var nativeDone = RegisterNativeDone(utteranceId);
             try
             {
                 tts.Speak(request.Text, QueueMode.Flush, new Bundle(), utteranceId);
                 using var registration = ct.Register(() =>
                 {
                     completion.TrySetCanceled();
-                    tts.Stop();
+                    TryStop(tts);
                 });
                 await completion.Task.WaitAsync(ct).ConfigureAwait(false);
             }
             finally
             {
+                if (ct.IsCancellationRequested)
+                {
+                    try { await nativeDone.Task.WaitAsync(NativeStopGrace).ConfigureAwait(false); }
+                    catch (TimeoutException) { }
+                }
                 _pending.TryRemove(utteranceId, out _);
+                _nativeDone.TryRemove(utteranceId, out _);
             }
         }
         finally
@@ -164,84 +235,157 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
 
     public async Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
     {
-        var tts = await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var voices = tts.Voices;
-        if (voices is null)
-            return Array.Empty<SpeechVoice>();
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var tts = await EnsureInitializedAsync(ct).ConfigureAwait(false);
+            var voices = tts.Voices;
+            if (voices is null)
+                return Array.Empty<SpeechVoice>();
 
-        return voices.Select(v => new SpeechVoice(
-                Id: v.Name ?? string.Empty,
-                Name: v.Name ?? string.Empty,
-                Culture: v.Locale?.ToLanguageTag() ?? string.Empty,
-                DisplayName: v.Name ?? string.Empty,
-                // Una voz instalada no es lo mismo que una voz verificada local:
-                // las que requieren red se listan como no offline y nunca se proponen.
-                IsOffline: !v.IsNetworkConnectionRequired,
-                Gender: VoiceGender.Neutral,
-                IsNeural: false,
-                EngineId: EngineId))
-            .Where(v => v.Id.Length > 0)
-            .DistinctBy(v => v.Id, StringComparer.Ordinal)
+            return voices.Select(v =>
+            {
+                var requiresInternet = v.IsNetworkConnectionRequired;
+                return new SpeechVoice(
+                    Id: VoiceKey(v),
+                    Name: v.Name ?? string.Empty,
+                    Culture: v.Locale?.ToLanguageTag() ?? string.Empty,
+                    DisplayName: v.Name ?? string.Empty,
+                    // Instalada no es sinónimo de verificada: VoiceManager exige síntesis real.
+                    IsOffline: !requiresInternet,
+                    Gender: VoiceGender.Neutral,
+                    IsNeural: false,
+                    EngineId: EngineId,
+                    Language: v.Locale?.DisplayLanguage,
+                    Platform: Platform,
+                    IsInstalled: true,
+                    IsDownloaded: !requiresInternet,
+                    RequiresInternet: requiresInternet);
+            })
+            .Where(v => v.Name.Length > 0)
+            .DistinctBy(v => v.Id, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
     {
-        var tts = await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var selected = tts.Voices?.FirstOrDefault(v => v.Name == voiceId);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var tts = await EnsureInitializedAsync(ct).ConfigureAwait(false);
+            var selected = FindVoice(tts, voiceId, null);
 
-        if (selected is null || selected.IsNetworkConnectionRequired)
-            throw new InvalidOperationException(
-                $"La voz '{voiceId}' no está disponible localmente. " +
-                "Selecciona una voz local verificada; la aplicación no usa voces de red.");
+            if (selected is null || selected.IsNetworkConnectionRequired)
+                throw new InvalidOperationException(
+                    $"La voz '{voiceId}' no está disponible localmente. " +
+                    "Selecciona una voz local verificada; la aplicación no usa voces de red.");
 
-        _voiceId = voiceId;
-        ApplyVoice(tts, voiceId, null);
+            _voiceId = VoiceKey(selected);
+            tts.SetVoice(selected);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public SpeechEngineState CaptureState() =>
+        new(CurrentVoiceId, _rate, Volume, _pitch);
+
+    public async Task RestoreStateAsync(SpeechEngineState state, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _rate = Math.Clamp(state.Rate, 0.1, 5.0);
+            _pitch = Math.Clamp(state.Pitch, 0.0, 2.0);
+            ApplyVolume(state.Volume);
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            var tts = await EnsureInitializedAsync(ct).ConfigureAwait(false);
+            var selected = FindVoice(tts, state.VoiceId, null);
+            if (selected is not null && !selected.IsNetworkConnectionRequired)
+            {
+                _voiceId = VoiceKey(selected);
+                tts.SetVoice(selected);
+            }
+            tts.SetSpeechRate((float)_rate);
+            tts.SetPitch((float)_pitch);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public void SetRate(double rate) => _rate = Math.Clamp(rate, 0.1, 5.0);
-    public void SetVolume(double volume) => _volume = Math.Clamp(volume, 0.0, 1.0);
+    public void SetVolume(double volume) => ApplyVolume(volume);
     public void SetPitch(double pitch) => _pitch = Math.Clamp(pitch, 0.0, 2.0);
 
     public void Stop()
     {
-        try { _tts?.Stop(); }
+        var tts = _tts;
+        if (tts is null)
+            return;
+        try { tts.Stop(); }
+        catch (Java.Lang.Exception) { }
         catch (ObjectDisposedException) { }
     }
 
-    private void ApplyVolume(double volume)
+    private void ApplyVolume(double volume) => _volume = Math.Clamp(volume, 0.0, 1.0);
+
+    private static void TryStop(TextToSpeech tts)
     {
-        // Android no expone volumen por voz en TextToSpeech; se aplica al flujo de
-        // salida (AndroidAudioOutput) para que el control tenga efecto real.
-        VolumeHint = Math.Clamp(volume, 0.0, 1.0);
+        try { tts.Stop(); }
+        catch (Java.Lang.Exception) { }
+        catch (ObjectDisposedException) { }
     }
 
-    /// <summary>Volumen aplicado por la salida de audio nativa.</summary>
-    public double VolumeHint { get; private set; } = 1.0;
+    /// <summary>Identificador estable: el nombre es localizable; el par nombre+locale no.</summary>
+    private static string VoiceKey(Android.Speech.Tts.Voice voice) =>
+        $"{voice.Name}|{voice.Locale?.ToLanguageTag()}";
 
-    private static void ApplyVoice(TextToSpeech tts, string? voiceId, string? culture)
+    private static Android.Speech.Tts.Voice? FindVoice(TextToSpeech tts, string? voiceId, string? culture)
     {
-        var id = voiceId ?? string.Empty;
-        // Solo se consideran voces que pueden sintetizar sin conexión. Si no hay
-        // ninguna compatible se conserva la voz del sistema: nunca se selecciona
-        // silenciosamente una voz de red.
-        var localVoices = tts.Voices?.Where(v => !v.IsNetworkConnectionRequired).ToArray()
-                          ?? Array.Empty<Android.Speech.Tts.Voice>();
+        var ttsVoices = tts.Voices;
+        if (ttsVoices is null)
+            return null;
 
-        Android.Speech.Tts.Voice? selected = null;
-
-        if (!string.IsNullOrWhiteSpace(id))
-            selected = localVoices.FirstOrDefault(v => v.Name == id);
-
-        if (selected is null && !string.IsNullOrWhiteSpace(culture))
+        var local = ttsVoices.Where(v => !v.IsNetworkConnectionRequired).ToArray();
+        if (!string.IsNullOrWhiteSpace(voiceId))
         {
-            var locale = Java.Util.Locale.ForLanguageTag(culture);
-            selected = localVoices.FirstOrDefault(v =>
-                v.Locale?.Language?.Equals(locale.Language, StringComparison.OrdinalIgnoreCase) == true);
+            // Se acepta el formato antiguo (solo Name) para no perder preferencias ya guardadas.
+            var match = local.FirstOrDefault(v =>
+                string.Equals(VoiceKey(v), voiceId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(v.Name, voiceId, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
+                return match;
         }
 
-        if (selected is not null)
-            tts.SetVoice(selected);
+        if (!string.IsNullOrWhiteSpace(culture))
+        {
+            try
+            {
+                var locale = Java.Util.Locale.ForLanguageTag(culture);
+                return local.FirstOrDefault(v =>
+                    v.Locale?.Language?.Equals(locale.Language, StringComparison.OrdinalIgnoreCase) == true);
+            }
+            catch (Java.Lang.Exception)
+            {
+                // Culture mal formada: se conserva la voz del sistema sin cambio silencioso.
+                return null;
+            }
+        }
+
+        return null;
     }
 
     private TaskCompletionSource<bool> Register(string id)
@@ -251,8 +395,19 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
         return tcs;
     }
 
+    private TaskCompletionSource RegisterNativeDone(string id)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _nativeDone[id] = tcs;
+        return tcs;
+    }
+
     private void Complete(string id, bool success)
     {
+        if (_orphanPaths.TryRemove(id, out var path))
+            TryDelete(path);
+        if (_nativeDone.TryRemove(id, out var done))
+            done.TrySetResult();
         if (_pending.TryGetValue(id, out var tcs))
         {
             if (success) tcs.TrySetResult(true);
@@ -262,18 +417,32 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
 
     private static void TryDelete(string path)
     {
-        try { if (System.IO.File.Exists(path)) System.IO.File.Delete(path); }
+        try { if (File.Exists(path)) File.Delete(path); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        foreach (var tcs in _pending.Values)
+            tcs.TrySetCanceled();
+        foreach (var tcs in _nativeDone.Values)
+            tcs.TrySetResult();
+        foreach (var path in _orphanPaths.Values)
+            TryDelete(path);
+        _pending.Clear();
+        _nativeDone.Clear();
+        _orphanPaths.Clear();
+
         Stop();
-        try { _tts?.Shutdown(); } catch (ObjectDisposedException) { }
+        try { _tts?.Shutdown(); } catch (Java.Lang.Exception) { }
         _tts?.Dispose();
+        _tts = null;
+        _initListener?.Dispose();
+        _progressListener.Dispose();
         _gate.Dispose();
         await Task.CompletedTask.ConfigureAwait(false);
     }

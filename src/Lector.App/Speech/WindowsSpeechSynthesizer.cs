@@ -1,4 +1,5 @@
 #if WINDOWS
+using System.Globalization;
 using Lector.Core.Abstractions;
 using Lector.Shared.Enums;
 using Lector.Shared.Models;
@@ -11,16 +12,20 @@ namespace Lector.App.Speech;
 /// Genera el audio en un stream en memoria: no crea archivos temporales y no
 /// necesita servicios remotos. Solo se usan voces instaladas en el sistema.
 /// </summary>
-public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer
+public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsyncDisposable, ISpeechEngineStateKeeper
 {
     public const string EngineId = "windows-local";
 
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _stopSync = new();
+    private readonly List<CancellationTokenSource> _retiredStopSources = new();
     private SpeechSynthesizer _synthesizer = new();
+    private CancellationTokenSource _stopCts = new();
     private volatile string? _voiceId;
     private double _rate = 1.0;
     private double _volume = 1.0;
     private double _pitch = 1.0;
+    private int _disposed;
 
     /// <summary>
     /// Windows sintetiza con voces instaladas, sin servicios remotos. La prueba de
@@ -28,49 +33,87 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer
     /// </summary>
     public bool RequiresInternet => false;
 
-    public string? CurrentVoiceId => _voiceId;
+    public string Platform => "Windows";
+
+    public string? CurrentVoiceId
+    {
+        get
+        {
+            try { return _synthesizer.Voice?.Id ?? _voiceId; }
+            catch (ObjectDisposedException) { return _voiceId; }
+            catch (Exception) { return _voiceId; }
+        }
+    }
 
     public double Volume => _volume;
 
-    public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
     {
-        ct.ThrowIfCancellationRequested();
-        var voices = _synthesizer.AllVoices
-            .Select(v => new SpeechVoice(
-                Id: v.Id,
-                Name: v.DisplayName,
-                Culture: v.Language,
-                DisplayName: v.DisplayName,
-                // Toda voz devuelta por AllVoices está instalada; la verificación
-                // definitiva la hace VoiceManager mediante una síntesis de prueba.
-                IsOffline: true,
-                Gender: v.Gender == Windows.Media.SpeechSynthesis.VoiceGender.Male ? VoiceGender.Male
-                    : v.Gender == Windows.Media.SpeechSynthesis.VoiceGender.Female ? VoiceGender.Female
-                    : VoiceGender.Neutral,
-                IsNeural: v.Description?.Contains("neural", StringComparison.OrdinalIgnoreCase) == true,
-                EngineId: EngineId))
-            .ToArray();
-        return Task.FromResult<IReadOnlyList<SpeechVoice>>(voices);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return _synthesizer.AllVoices
+                .Select(v => new SpeechVoice(
+                    Id: v.Id,
+                    Name: v.DisplayName,
+                    Culture: v.Language,
+                    DisplayName: v.DisplayName,
+                    // Instalada, pero la verificación definitiva la hace VoiceManager.
+                    IsOffline: true,
+                    Gender: v.Gender == Windows.Media.SpeechSynthesis.VoiceGender.Male ? VoiceGender.Male
+                        : v.Gender == Windows.Media.SpeechSynthesis.VoiceGender.Female ? VoiceGender.Female
+                        : VoiceGender.Neutral,
+                    IsNeural: v.Description?.Contains("neural", StringComparison.OrdinalIgnoreCase) == true,
+                    EngineId: EngineId,
+                    Language: DisplayLanguage(v.Language),
+                    Platform: Platform,
+                    IsInstalled: true,
+                    IsDownloaded: true,
+                    RequiresInternet: false))
+                .ToArray();
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
-    public Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
+    public async Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
     {
-        _voiceId = voiceId;
-        ApplyVoice();
-        return Task.CompletedTask;
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var selected = _synthesizer.AllVoices.FirstOrDefault(v =>
+                string.Equals(v.Id, voiceId, StringComparison.OrdinalIgnoreCase));
+            if (selected is null)
+                throw new InvalidOperationException(
+                    $"La voz '{voiceId}' no está instalada en este dispositivo.");
+
+            _synthesizer.Voice = selected;
+            _voiceId = selected.Id;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
+        CancellationTokenSource? linked = null;
         try
         {
             ApplyVoice(request.VoiceId, request.Culture);
             ConfigureOptions();
 
+            linked = CancellationTokenSource.CreateLinkedTokenSource(ct, StopToken);
             var stream = await _synthesizer
                 .SynthesizeTextToStreamAsync(request.Text)
-                .AsTask(ct)
+                .AsTask(linked.Token)
                 .ConfigureAwait(false);
 
             // El stream WinRT se adapta a System.IO.Stream sin copiar el búfer.
@@ -78,6 +121,7 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer
         }
         finally
         {
+            linked?.Dispose();
             _gate.Release();
         }
     }
@@ -93,7 +137,53 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer
     public void SetVolume(double volume) => _volume = Math.Clamp(volume, 0.0, 1.0);
     public void SetPitch(double pitch) => _pitch = Math.Clamp(pitch, 0.0, 2.0);
 
-    public void Stop() { /* la síntesis se cancela con el CancellationToken del pipeline */ }
+    /// <summary>Cancela la síntesis en curso sin recrear el SpeechSynthesizer.</summary>
+    public void Stop()
+    {
+        CancellationTokenSource previous;
+        lock (_stopSync)
+        {
+            previous = _stopCts;
+            _stopCts = new CancellationTokenSource();
+            _retiredStopSources.Add(previous);
+        }
+        try { previous.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private CancellationToken StopToken
+    {
+        get { lock (_stopSync) return _stopCts.Token; }
+    }
+
+    public SpeechEngineState CaptureState() =>
+        new(CurrentVoiceId, _rate, _volume, _pitch);
+
+    public async Task RestoreStateAsync(SpeechEngineState state, CancellationToken ct = default)
+    {
+        _rate = Math.Clamp(state.Rate, 0.1, 5.0);
+        _volume = Math.Clamp(state.Volume, 0.0, 1.0);
+        _pitch = Math.Clamp(state.Pitch, 0.0, 2.0);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(state.VoiceId))
+            {
+                var selected = _synthesizer.AllVoices.FirstOrDefault(v =>
+                    string.Equals(v.Id, state.VoiceId, StringComparison.OrdinalIgnoreCase));
+                if (selected is not null)
+                {
+                    _synthesizer.Voice = selected;
+                    _voiceId = selected.Id;
+                }
+            }
+            ConfigureOptions();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
 
     private void ConfigureOptions()
     {
@@ -113,7 +203,8 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer
         VoiceInformation? selected = null;
 
         if (!string.IsNullOrWhiteSpace(id))
-            selected = _synthesizer.AllVoices.FirstOrDefault(v => v.Id == id);
+            selected = _synthesizer.AllVoices.FirstOrDefault(v =>
+                string.Equals(v.Id, id, StringComparison.OrdinalIgnoreCase));
 
         if (selected is null && !string.IsNullOrWhiteSpace(culture))
         {
@@ -127,8 +218,20 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer
             _synthesizer.Voice = selected;
     }
 
+    private static string DisplayLanguage(string language)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+            return language;
+        try { return CultureInfo.GetCultureInfo(language).DisplayName; }
+        catch (CultureNotFoundException) { return language; }
+    }
+
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        Stop();
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -140,6 +243,17 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer
         {
             _gate.Release();
             _gate.Dispose();
+        }
+
+        CancellationTokenSource[] sources;
+        lock (_stopSync)
+        {
+            sources = _retiredStopSources.Append(_stopCts).Distinct().ToArray();
+        }
+        foreach (var source in sources)
+        {
+            try { source.Cancel(); } catch (ObjectDisposedException) { }
+            source.Dispose();
         }
     }
 }

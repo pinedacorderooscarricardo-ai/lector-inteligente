@@ -4,6 +4,7 @@ using Lector.Core.Abstractions;
 using Lector.Infrastructure.Documents;
 using Lector.Infrastructure.Storage;
 using Lector.Infrastructure.Voice;
+using Lector.Shared.Enums;
 using Lector.Shared.Models;
 using Xunit;
 
@@ -237,6 +238,365 @@ public class InfrastructureTests
         Assert.Equal("es-ES", manager.DefaultVoiceId);
     }
 
+    // ---- PROMPT 02: registro, descubrimiento, verificación y selección ----
+
+    [Fact]
+    public void RegisterEngine_IsIdempotentAndEnsuresEngines()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        Assert.False(manager.HasEngines);
+        Assert.Equal(0, manager.EngineCount);
+
+        var engine = new FakeEngine("local", false, true);
+        Assert.True(manager.RegisterEngine(engine));
+        Assert.False(manager.RegisterEngine(engine));
+        Assert.Single(manager.RegisteredEngineIds);
+        manager.EnsureHasEngines();
+    }
+
+    [Fact]
+    public void EnsureHasEngines_WithoutEngines_ReportsAndThrows()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var errors = new List<string>();
+        manager.ErrorOccurred += (_, e) => errors.Add(e.Message);
+
+        Assert.Throws<InvalidOperationException>(() => manager.EnsureHasEngines());
+        Assert.Contains(errors, m => m.Contains("No hay motores", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void RegisterEngines_SkipsInvalidEngineAndRegistersValidOnes()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var errors = new List<string>();
+        manager.ErrorOccurred += (_, e) => errors.Add(e.Message);
+
+        var registered = manager.RegisterEngines(new ISpeechEngine[] { null!, new FakeEngine("local", false, true) });
+
+        Assert.Equal(1, registered);
+        Assert.True(manager.HasEngines);
+        Assert.Contains(errors, m => m.Contains("No se pudo registrar", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RegisterEngine_ReplacingInstanceInvalidatesVerificationCache()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var first = new FakeEngine("local", false, true);
+        manager.RegisterEngine(first);
+        await manager.GetVoicesAsync();
+        Assert.Equal(1, first.SynthesisCalls);
+
+        var second = new FakeEngine("local", false, true);
+        manager.RegisterEngine(second);
+        await manager.GetVoicesAsync();
+
+        // La nueva instancia debe verificar sus propias voces: no hereda el caché.
+        Assert.Equal(1, second.SynthesisCalls);
+        Assert.Equal(1, second.EnumerationCalls);
+    }
+
+    [Fact]
+    public async Task GetVoicesAsync_DeduplicatesSameVoiceAcrossEngines()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var voice = new SpeechVoice("comun", "Común", "es-ES", "Común", true, EngineId: "a");
+        manager.RegisterEngine(new FakeEngine("a", false, true, voices: new[] { voice }));
+        manager.RegisterEngine(new FakeEngine("b", false, true, voices: new[] { voice with { EngineId = "b" } }));
+
+        var voices = await manager.GetVoicesAsync();
+
+        Assert.Single(voices);
+        Assert.Equal("comun", voices[0].Voice.Id);
+    }
+
+    [Fact]
+    public async Task GetVoicesAsync_ExposesPlatformStateAndMetadata()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(new FakeEngine("local", false, true));
+
+        var voice = Assert.Single(await manager.GetVoicesAsync());
+
+        Assert.Equal("Prueba", voice.Platform);
+        Assert.Equal(VoiceAvailabilityState.VerifiedOffline, voice.State);
+        Assert.Equal(true, voice.IsInstalled);
+        Assert.Equal(true, voice.IsDownloaded);
+        Assert.Equal(false, voice.RequiresInternet);
+        Assert.True(voice.IsAvailableOffline);
+    }
+
+    [Fact]
+    public async Task GetVoicesAsync_NoEngines_ReportsErrorAndReturnsEmpty()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var errors = new List<string>();
+        manager.ErrorOccurred += (_, e) => errors.Add(e.Message);
+
+        var voices = await manager.GetVoicesAsync();
+
+        Assert.Empty(voices);
+        Assert.Contains(errors, m => m.Contains("No hay motores", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SelectDefaultAsync_AppliesAndPersistsSelection()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var engine = new FakeEngine("local", false, true);
+        manager.RegisterEngine(engine);
+        await manager.GetVoicesAsync();
+
+        await manager.SelectDefaultAsync("v-local");
+
+        Assert.Equal("v-local", engine.CurrentVoiceId);
+        Assert.Equal("v-local", manager.DefaultVoiceId);
+        Assert.Equal("v-local", store.GetSetting<string>("DefaultVoiceId"));
+        Assert.Equal("local", store.GetSetting<string>("DefaultEngineId"));
+    }
+
+    [Fact]
+    public async Task SelectionPersistsAcrossManagerInstances()
+    {
+        var path = TempFile(".db");
+        using var store = new LocalStore(path);
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(new FakeEngine("local", false, true));
+        await manager.GetVoicesAsync();
+        await manager.SelectDefaultAsync("v-local");
+
+        using var reopened = new LocalStore(path);
+        Assert.Equal("v-local", new VoiceManager(reopened).DefaultVoiceId);
+    }
+
+    [Fact]
+    public async Task SelectDefaultAsync_UnknownVoice_ThrowsInformativeError()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(new FakeEngine("local", false, true));
+        await manager.GetVoicesAsync();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => manager.SelectDefaultAsync("voz-inexistente"));
+        Assert.Contains("ya no está disponible", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SelectAvailableAsync_RemoteVoiceInOfflineMode_Throws()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(new FakeEngine("remote", true, false));
+        var remote = Assert.Single(await manager.GetVoicesAsync());
+
+        Assert.Equal(VoiceAvailabilityState.RequiresInternet, remote.State);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.SelectAvailableAsync(remote));
+    }
+
+    [Fact]
+    public async Task Probe_CallerCancellation_Propagates()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var engine = new FakeEngine("local", false, true);
+        manager.RegisterEngine(engine);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var voice = new SpeechVoice("x", "X", "es-ES", "X", true, EngineId: "local");
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => manager.IsAvailableOfflineAsync(voice, engine, cts.Token));
+        Assert.Equal(0, engine.SynthesisCalls);
+    }
+
+    [Fact]
+    public async Task Probe_Timeout_ReportsErrorAndIsNotCached()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store) { ProbeTimeout = TimeSpan.FromMilliseconds(40) };
+        var engine = new FakeEngine("local", false, true, synthesisDelay: TimeSpan.FromMilliseconds(600));
+        manager.RegisterEngine(engine);
+        var errors = new List<string>();
+        manager.ErrorOccurred += (_, e) => errors.Add(e.Message);
+        var voice = new SpeechVoice("x", "X", "es-ES", "X", true, EngineId: "local");
+
+        Assert.False(await manager.IsAvailableOfflineAsync(voice, engine));
+        Assert.False(await manager.IsAvailableOfflineAsync(voice, engine));
+
+        Assert.Contains(errors, m => m.Contains("Tiempo de espera", StringComparison.Ordinal));
+        Assert.Equal(2, engine.SynthesisCalls);
+    }
+
+    [Fact]
+    public async Task Probe_SynthesisFailure_ReportsErrorAndIsNotCached()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var engine = new FakeEngine("local", false, true,
+            synthesisError: new InvalidOperationException("fallo de síntesis"));
+        manager.RegisterEngine(engine);
+        var errors = new List<string>();
+        manager.ErrorOccurred += (_, e) => errors.Add(e.Message);
+        var voice = new SpeechVoice("x", "X", "es-ES", "X", true, EngineId: "local");
+
+        Assert.False(await manager.IsAvailableOfflineAsync(voice, engine));
+        Assert.False(await manager.IsAvailableOfflineAsync(voice, engine));
+
+        Assert.Contains(errors, m => m.Contains("fallo de síntesis", StringComparison.Ordinal));
+        Assert.Equal(2, engine.SynthesisCalls);
+    }
+
+    [Fact]
+    public async Task Probe_InvalidAudio_IsNotMarkedOffline()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(new FakeEngine("local", false, true, audioBytes: new byte[32]));
+
+        var voice = Assert.Single(await manager.GetVoicesAsync());
+
+        Assert.False(voice.IsAvailableOffline);
+        Assert.Equal(VoiceAvailabilityState.VerificationFailed, voice.State);
+        Assert.Contains("audio válido", voice.VerificationError!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Probe_ValidWav_IsMarkedOffline()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(new FakeEngine("local", false, true, audioBytes: ValidWav()));
+
+        var voice = Assert.Single(await manager.GetVoicesAsync());
+
+        Assert.True(voice.IsAvailableOffline);
+        Assert.Equal(VoiceAvailabilityState.VerifiedOffline, voice.State);
+    }
+
+    [Fact]
+    public async Task Probe_RestoresFullEngineState()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var engine = new FakeEngine("local", false, true);
+        engine.SetRate(1.4);
+        engine.SetVolume(0.6);
+        engine.SetPitch(1.3);
+        await engine.SelectVoiceAsync("voz-original");
+        manager.RegisterEngine(engine);
+
+        await manager.GetVoicesAsync();
+
+        Assert.Equal("voz-original", engine.CurrentVoiceId);
+        Assert.Equal(1.4, engine.Rate);
+        Assert.Equal(0.6, engine.Volume);
+        Assert.Equal(1.3, engine.Pitch);
+        Assert.NotEmpty(engine.RestoredStates);
+    }
+
+    [Fact]
+    public async Task Probe_WithoutStateKeeper_RestoresPreviousVoice()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var inner = new FakeEngine("local", false, true);
+        await inner.SelectVoiceAsync("voz-original");
+        manager.RegisterEngine(new NoStateKeeperEngine(inner));
+
+        var voices = await manager.GetVoicesAsync();
+
+        Assert.True(Assert.Single(voices).IsAvailableOffline);
+        Assert.Equal("voz-original", inner.CurrentVoiceId);
+    }
+
+    [Fact]
+    public async Task GetVoicesAsync_EngineInitializationFailure_DoesNotAbortOthers()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var errors = new List<string>();
+        manager.ErrorOccurred += (_, e) => errors.Add(e.Message);
+        manager.RegisterEngine(new FakeEngine("roto", false, true, failEnumeration: true));
+        manager.RegisterEngine(new FakeEngine("local", false, true));
+
+        var voices = await manager.GetVoicesAsync();
+
+        Assert.Single(voices);
+        Assert.Equal("local", voices[0].EngineId);
+        Assert.Contains(errors, m => m.Contains("roto", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SelectDefaultAsync_ChangeVoice_UpdatesPersistedSelection()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var engine = new FakeEngine("local", false, true, voices: new[]
+        {
+            new SpeechVoice("v1", "Uno", "es-ES", "Uno", true, EngineId: "local"),
+            new SpeechVoice("v2", "Dos", "es-ES", "Dos", true, EngineId: "local")
+        });
+        manager.RegisterEngine(engine);
+        await manager.GetVoicesAsync();
+
+        await manager.SelectDefaultAsync("v1");
+        await manager.SelectDefaultAsync("v2");
+
+        Assert.Equal("v2", manager.DefaultVoiceId);
+        Assert.Equal("v2", engine.CurrentVoiceId);
+        Assert.Equal("v2", store.GetSetting<string>("DefaultVoiceId"));
+    }
+
+    [Fact]
+    public async Task ClearDefaultVoice_RemovesPersistedSelection()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(new FakeEngine("local", false, true));
+        await manager.GetVoicesAsync();
+        await manager.SelectDefaultAsync("v-local");
+
+        manager.ClearDefaultVoice();
+
+        Assert.Null(manager.DefaultVoiceId);
+        Assert.Null(store.GetSetting<string>("DefaultVoiceId"));
+        Assert.Null(store.GetSetting<string>("DefaultEngineId"));
+    }
+
+    private static byte[] ValidWav(int samples = 16)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        var dataSize = samples * 2;
+        writer.Write(Encoding.ASCII.GetBytes("RIFF"));
+        writer.Write(36 + dataSize);
+        writer.Write(Encoding.ASCII.GetBytes("WAVE"));
+        writer.Write(Encoding.ASCII.GetBytes("fmt "));
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write((short)1);
+        writer.Write(8000);
+        writer.Write(8000 * 2);
+        writer.Write((short)2);
+        writer.Write((short)16);
+        writer.Write(Encoding.ASCII.GetBytes("data"));
+        writer.Write(dataSize);
+        for (var i = 0; i < samples; i++)
+            writer.Write((short)(i % 2 == 0 ? 1000 : -1000));
+        writer.Flush();
+        return stream.ToArray();
+    }
+
     private static string TempFile(string extension, string? content = null)
     {
         var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}{extension}");
@@ -258,14 +618,21 @@ public class InfrastructureTests
     }
 
 #pragma warning disable CS0067 // eventos exigidos por ISpeechEngine y no consumidos en la prueba
-    private sealed class FakeEngine : ISpeechEngine
+    private sealed class FakeEngine : ISpeechEngine, ISpeechEngineStateKeeper
     {
         private readonly bool _isOfflineVoice;
         private readonly bool _works;
         private readonly bool _duplicateVoice;
         private readonly bool _failEnumeration;
+        private readonly IReadOnlyList<SpeechVoice>? _voices;
+        private readonly Exception? _synthesisError;
+        private readonly TimeSpan _synthesisDelay;
+        private readonly byte[] _audioBytes;
+
         public FakeEngine(string id, bool requiresInternet, bool isOfflineVoice, bool works = true,
-            bool duplicateVoice = false, bool failEnumeration = false)
+            bool duplicateVoice = false, bool failEnumeration = false,
+            IReadOnlyList<SpeechVoice>? voices = null, Exception? synthesisError = null,
+            TimeSpan? synthesisDelay = null, byte[]? audioBytes = null)
         {
             Id = id;
             RequiresInternet = requiresInternet;
@@ -273,35 +640,105 @@ public class InfrastructureTests
             _works = works;
             _duplicateVoice = duplicateVoice;
             _failEnumeration = failEnumeration;
+            _voices = voices;
+            _synthesisError = synthesisError;
+            _synthesisDelay = synthesisDelay ?? TimeSpan.Zero;
+            _audioBytes = audioBytes ?? new byte[] { 1, 2, 3 };
         }
+
         public string Id { get; }
         public string DisplayName => Id;
+        public string Platform => "Prueba";
         public bool RequiresInternet { get; }
         public string? CurrentVoiceId { get; private set; }
+        public double Rate { get; private set; } = 1.0;
+        public double Volume { get; private set; } = 1.0;
+        public double Pitch { get; private set; } = 1.0;
+        public int SynthesisCalls { get; private set; }
+        public int EnumerationCalls { get; private set; }
         public List<string> SelectedVoices { get; } = new();
+        public List<SpeechEngineState> RestoredStates { get; } = new();
 
         public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
         {
+            EnumerationCalls++;
             if (_failEnumeration)
                 throw new InvalidOperationException("El motor no se pudo inicializar.");
-            var voice = new SpeechVoice($"v-{Id}", "Voz", "es-ES", "Voz de prueba", _isOfflineVoice, EngineId: Id);
-            return Task.FromResult<IReadOnlyList<SpeechVoice>>(
-                _duplicateVoice ? new[] { voice, voice } : new[] { voice });
+            var voice = new SpeechVoice($"v-{Id}", "Voz", "es-ES", "Voz de prueba", _isOfflineVoice,
+                EngineId: Id, Platform: "Prueba", IsInstalled: true,
+                IsDownloaded: _isOfflineVoice, RequiresInternet: !_isOfflineVoice);
+            var list = _voices ?? new[] { voice };
+            if (_duplicateVoice)
+                list = list.Concat(list).ToArray();
+            return Task.FromResult(list);
         }
 
         public Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             CurrentVoiceId = voiceId;
             SelectedVoices.Add(voiceId);
             return Task.CompletedTask;
         }
-        public Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default) =>
-            Task.FromResult<Stream>(new MemoryStream(_works ? new byte[] { 1, 2, 3 } : Array.Empty<byte>()));
+
+        public async Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            SynthesisCalls++;
+            if (_synthesisError is not null)
+                throw _synthesisError;
+            if (_synthesisDelay > TimeSpan.Zero)
+                await Task.Delay(_synthesisDelay, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return new MemoryStream(_works ? _audioBytes : Array.Empty<byte>());
+        }
+
         public Task SpeakAsync(SpeechRequest request, CancellationToken ct = default) => Task.CompletedTask;
-        public void SetRate(double rate) { }
-        public void SetVolume(double volume) { }
-        public void SetPitch(double pitch) { }
+        public void SetRate(double rate) => Rate = Math.Clamp(rate, 0.1, 5.0);
+        public void SetVolume(double volume) => Volume = Math.Clamp(volume, 0, 1);
+        public void SetPitch(double pitch) => Pitch = Math.Clamp(pitch, 0, 2);
         public void Stop() { }
+
+        public SpeechEngineState CaptureState() => new(CurrentVoiceId, Rate, Volume, Pitch);
+
+        public Task RestoreStateAsync(SpeechEngineState state, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            RestoredStates.Add(state);
+            CurrentVoiceId = state.VoiceId;
+            Rate = state.Rate;
+            Volume = state.Volume;
+            Pitch = state.Pitch;
+            return Task.CompletedTask;
+        }
+
+        public event EventHandler<SpeechProgress>? ProgressChanged;
+        public event EventHandler<SpeechError>? ErrorOccurred;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    /// <summary>Motor sin ISpeechEngineStateKeeper: ejerce la ruta de compatibilidad.</summary>
+    private sealed class NoStateKeeperEngine : ISpeechEngine
+    {
+        private readonly FakeEngine _inner;
+        public NoStateKeeperEngine(FakeEngine inner) => _inner = inner;
+        public string Id => _inner.Id;
+        public string DisplayName => _inner.DisplayName;
+        public string Platform => _inner.Platform;
+        public bool RequiresInternet => _inner.RequiresInternet;
+        public string? CurrentVoiceId => _inner.CurrentVoiceId;
+        public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default) =>
+            _inner.GetAvailableVoicesAsync(ct);
+        public Task SelectVoiceAsync(string voiceId, CancellationToken ct = default) =>
+            _inner.SelectVoiceAsync(voiceId, ct);
+        public Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default) =>
+            _inner.SynthesizeAsync(request, ct);
+        public Task SpeakAsync(SpeechRequest request, CancellationToken ct = default) =>
+            _inner.SpeakAsync(request, ct);
+        public void SetRate(double rate) => _inner.SetRate(rate);
+        public void SetVolume(double volume) => _inner.SetVolume(volume);
+        public void SetPitch(double pitch) => _inner.SetPitch(pitch);
+        public void Stop() => _inner.Stop();
         public event EventHandler<SpeechProgress>? ProgressChanged;
         public event EventHandler<SpeechError>? ErrorOccurred;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

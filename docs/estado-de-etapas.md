@@ -63,3 +63,24 @@ verificados; plataformas y audio real siguen pendientes por falta de workloads y
 2. `dotnet build src/Lector.App -f net10.0-android` y `-f net10.0-windows10.0.19041.0`.
 3. Ejecutar en dispositivo: lectura larga, pausa a mitad de frase, cambio de voz, velocidad, y medición de silencios entre fragmentos.
 4. Anotar los resultados reales en este documento antes de declarar terminada cualquier plataforma.
+
+---
+
+## Actualización PROMPT 02 (2026-11-21) — sistema de voces
+
+Diagnóstico previo y detalle de cambios:
+[`informes/diagnostico-sistema-voces-prompt02.md`](informes/diagnostico-sistema-voces-prompt02.md) y
+[`informes/sistema-voces-implementacion.md`](informes/sistema-voces-implementacion.md).
+
+| Área | Estado | Evidencia |
+|---|---|---|
+| Registro de motores | ✅ Implementado | `RegisterEngine` idempotente, `RegisterEngines`, `EnsureHasEngines()` en el arranque; pruebas deduplicados y ausencia de motores. |
+| Descubrimiento de voces | ✅ Implementado | `VoiceAvailabilityState`, metadatos tri-estado, deduplicación en dos niveles y aislamiento de fallos. |
+| Verificación offline | ✅ Implementado (núcleo) | `AudioProbe`, timeout, cancelación, no cacheo de fallos transitorios, restauración completa de estado. |
+| Selección y persistencia | ✅ Implementado | `VoiceOption` con clave estable, modo offline explícito, reconciliación de voz desaparecida, persistencia SQLite. |
+| Android | ⚠️ No verificado | Corregidos reintento de init, cancelación nativa, volumen e ID de voz; sin workload/JDK/dispositivo. |
+| Windows | ⚠️ No verificado | Validación de voz, `Stop()` efectivo, doble dispose corregido; sin compilación de plataforma. |
+| Pruebas | ✅ Completadas en `net10.0` | Núcleo **131/131**, infraestructura **37/37** (168/168). Antes: 122 + 16 = 138. |
+
+**No se declara terminada ninguna plataforma:** el único entorno verificable sigue siendo
+`net10.0` (núcleo, infraestructura y pruebas).

@@ -15,6 +15,8 @@ public partial class MainPage : ContentPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        // LoadVoicesAsync evita enumeraciones repetidas: solo consulta una vez, salvo
+        // que el usuario pulse "Actualizar voces" o cambie el modo offline.
         await _viewModel.LoadVoicesAsync();
     }
 }

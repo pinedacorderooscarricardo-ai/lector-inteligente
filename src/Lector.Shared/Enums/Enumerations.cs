@@ -74,3 +74,29 @@ public enum ProcessingCulture
     Spanish,
     English
 }
+
+/// <summary>
+/// Estado comprobable de una voz. <see cref="Unknown"/> significa que la plataforma no
+/// informa del dato o que la verificación no llegó a completarse; nunca se usa para
+/// afirmar que una voz funciona sin conexión.
+/// </summary>
+public enum VoiceAvailabilityState
+{
+    /// <summary>No se pudo determinar (plataforma sin información o verificación incompleta).</summary>
+    Unknown,
+
+    /// <summary>La voz está instalada, pero no se ha verificado mediante síntesis real.</summary>
+    Installed,
+
+    /// <summary>La voz generó audio real en una prueba local con tiempo límite.</summary>
+    VerifiedOffline,
+
+    /// <summary>La voz requiere conexión y queda excluida del modo offline.</summary>
+    RequiresInternet,
+
+    /// <summary>La prueba de síntesis falló o el audio generado no era válido.</summary>
+    VerificationFailed,
+
+    /// <summary>La voz dejó de estar disponible o el motor que la exponía no está registrado.</summary>
+    Unavailable
+}
