@@ -81,16 +81,26 @@ El detalle técnico, causa raíz, archivos y pruebas de cada corrección está e
 
 ## D. Pruebas
 
-Resultados finales: ver la sección 3 de `pruebas-integracion.md` y `docs/estado-de-etapas.md`.
-Línea base: 119 pruebas del núcleo y 13 de infraestructura. Se añadieron 6 pruebas nuevas
-(3 de voces, 2 de continuidad/orden, 1 de símbolos).
+| Suite | Línea base | Final | Resultado |
+|---|---|---|---|
+| `Lector.Core.Tests` (net10.0) | 119 | 122 | ✅ 122 superados, 0 fallidos, 0 omitidos |
+| `Lector.Infrastructure.Tests` (net10.0) | 13 | 16 | ✅ 16 superados, 0 fallidos, 0 omitidos |
+| **Total** | 132 | 138 | ✅ **138 ejecutadas, 138 superadas, 0 fallidas** |
+
+Se añadieron 6 pruebas nuevas (3 de voces, 2 de continuidad/orden, 1 de símbolos). Una prueba
+de pausa preexistente era sensible a tiempos (el fragmento de 60 ms terminaba antes de medir);
+se estabilizó ampliando su retardo a 500 ms sin cambiar lo que verifica.
 
 ## E. Compilación
 
 - `net10.0` (núcleo, infraestructura y pruebas): compila sin errores con SDK 10.0.404.
-- Windows (`net10.0-windows10.0.19041.0`) y Android (`net10.0-android`): **no compilables en
-  este entorno**. `dotnet workload list` no muestra cargas `maui`/`android` instaladas y no
-  hay JDK. Los adaptadores nativos se han revisado estáticamente; no se declaran validados.
+- Windows (`net10.0-windows10.0.19041.0`): **compilación intentada, bloqueada por el entorno**.
+  El SDK inició la restauración, pero no pudo descargar
+  `Microsoft.Windows.SDK.NET.Ref.10.0.19041.57` desde NuGet (`ResponseEnded`). Además emitió
+  MA002 (faltaba `Microsoft.Maui.Controls`); se corrigió añadiendo la referencia 10.0.110.
+  No se declara validado hasta repetir la compilación con red estable.
+- Android (`net10.0-android`): **no compilable aquí**. `dotnet workload list` no muestra carga
+  `android` instalada y no hay JDK. Los adaptadores nativos se han revisado estáticamente.
 
 ## F. Rendimiento
 

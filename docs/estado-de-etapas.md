@@ -12,9 +12,10 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 | `dotnet workload list` | **Sin cargas instaladas** (ni `maui`, ni `android`, ni JDK) |
 | `dotnet build src/Lector.Core/Lector.Core.csproj` (net10.0) | ✅ 0 errores, 0 advertencias |
 | `dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj` (net10.0) | ✅ 0 errores, 0 advertencias (sin NU1903 tras SQLite 10.0.15) |
-| `dotnet test tests/Lector.Core.Tests` (net10.0) | ✅ **119/119** superados |
-| `dotnet test tests/Lector.Infrastructure.Tests` (net10.0) | ✅ **13/13** superados |
-| `dotnet build src/Lector.App` (Android/Windows) | ⚠️ **No ejecutable**: faltan workloads MAUI/Android y JDK. No se declara terminado. |
+| `dotnet test tests/Lector.Core.Tests` (net10.0) | ✅ **122/122** superados (segunda intervención) |
+| `dotnet test tests/Lector.Infrastructure.Tests` (net10.0) | ✅ **16/16** superados (segunda intervención) |
+| `dotnet build src/Lector.App -f net10.0-windows10.0.19041.0` | ⚠️ Bloqueado por descarga NuGet de `Microsoft.Windows.SDK.NET.Ref.10.0.19041.57` (`ResponseEnded`); MA002 corregido con `Microsoft.Maui.Controls` 10.0.110. |
+| `dotnet build src/Lector.App -f net10.0-android` | ⚠️ **No ejecutable**: falta carga `android` y JDK. No se declara terminado. |
 | Pruebas de audio en dispositivo | ⚠️ **No realizadas**: requiere dispositivo con la app instalada. |
 
 ## Fases del documento maestro
@@ -29,9 +30,9 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 | 6. Configuración en UI | ✅ Implementado | `SymbolMode`, `EmojiMode`, `NumberMode`, `CodeReadingMode`, `SelectedVoice`, `ReadingRate`, `ReadingCulture` enlazados y propagados a los procesadores; botones Pausa/Reanudación. |
 | 7. Analizador de código | ✅ Mejorado | Unión de instrucciones multilínea, profundidad de bloques, declaraciones de variables, operadores compuestos, fallback técnico sin inventar significados; mantiene modos natural/explicación y ADR-0002. |
 | 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode); archivo original intacto. PDF escaneado/cifrado se rechaza con mensaje explícito. |
-| 9. Pruebas | ✅ Ampliadas | 132 pruebas automatizadas: audio, fragmentación sin cortes, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline y perfiles. |
+| 9. Pruebas | ✅ Ampliadas | 138 pruebas automatizadas (122 núcleo + 16 infraestructura): audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline y perfiles. |
 | 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` y script actualizados; **10 directorios bin/obj eliminados** (0 restantes). |
-| 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 132 pruebas ✅ en net10.0. Android y Windows **no compilados** por falta de workloads/JDK; pruebas de audio reales **pendientes**. |
+| 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 138 pruebas ✅ en net10.0. Windows bloqueado por descarga NuGet del SDK de Windows; Android sin carga/JDK; pruebas de audio reales **pendientes**. |
 
 ## Condición de aceptación
 

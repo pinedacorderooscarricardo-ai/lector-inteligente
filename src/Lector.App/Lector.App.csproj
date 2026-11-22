@@ -19,4 +19,9 @@
     <ProjectReference Include="..\Lector.Core\Lector.Core.csproj" />
     <ProjectReference Include="..\Lector.Infrastructure\Lector.Infrastructure.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- MAUI SDK 10 ya no agrega los paquetes automáticamente con UseMaui (MA002).
+         La versión coincide con el pack instalado (10.0.110). -->
+    <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.110" />
+  </ItemGroup>
 </Project>

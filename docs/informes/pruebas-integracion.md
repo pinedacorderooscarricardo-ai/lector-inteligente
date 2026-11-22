@@ -27,9 +27,16 @@ dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android
 
 ## 3. Resultado tras las correcciones
 
-Los resultados numéricos definitivos se registran en `informe-final-correcciones.md`
-(sección D) y en `docs/estado-de-etapas.md`. Resumen: todas las pruebas del núcleo y de
-infraestructura pasan, incluidas las nuevas pruebas de voces, orden de fragmentos y símbolos.
+| Comando | Resultado final |
+|---|---|
+| `dotnet build src/Lector.Core/Lector.Core.csproj` | ✅ 0 errores, 0 advertencias |
+| `dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj` | ✅ 0 errores, 0 advertencias |
+| `dotnet test tests/Lector.Core.Tests` (net10.0) | ✅ **122/122 superados**, 0 fallidos, 0 omitidos |
+| `dotnet test tests/Lector.Infrastructure.Tests` (net10.0) | ✅ **16/16 superados**, 0 fallidos, 0 omitidos |
+| `dotnet build src/Lector.App -f net10.0-windows10.0.19041.0` | ❌ Error de entorno: no se pudo descargar `Microsoft.Windows.SDK.NET.Ref.10.0.19041.57` (`ResponseEnded`); advertencia MA002 corregida añadiendo `Microsoft.Maui.Controls` 10.0.110 |
+| `dotnet build src/Lector.App -f net10.0-android` | ⚠️ No verificable de forma aislada: sin carga `android` instalada ni JDK |
+
+Total: **138 pruebas ejecutadas, 138 superadas, 0 fallidas** (122 núcleo + 16 infraestructura).
 
 ## 4. Pruebas automatizadas añadidas en esta intervención
 

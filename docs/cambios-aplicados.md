@@ -109,5 +109,6 @@ encontrados al verificar el código frente a la documentación.
 | Interfaz | Interruptores `CodeModeEnabled` y `SymbolsEnabled`, persistidos en SQLite junto a `ReadingRate` y la voz elegida. Se conservan Natural/Explicación, emojis y números. |
 | Símbolos | Nuevo `SymbolMode.Verbatim` para conservar el símbolo sin interpretar cuando el interruptor está desactivado (no se ofrece en el selector). |
 | Pruebas | +3 pruebas de voces, +2 de continuidad/orden, +1 de símbolos. |
+| Compilación MAUI | `Lector.App.csproj`: añadido `Microsoft.Maui.Controls` 10.0.110 para resolver la advertencia MA002 del SDK 10. |
 
 Informes detallados en `docs/informes/`.
