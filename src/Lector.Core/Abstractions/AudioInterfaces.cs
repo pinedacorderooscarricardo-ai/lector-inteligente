@@ -34,6 +34,21 @@ public interface IAudioOutput : IAsyncDisposable
 /// </summary>
 public interface IPlatformAudioSynthesizer
 {
+    /// <summary>
+    /// Capacidad de red del motor. La disponibilidad offline de una voz concreta se
+    /// determina con una síntesis de prueba, nunca solo con este valor.
+    /// </summary>
+    bool RequiresInternet { get; }
+
+    /// <summary>Voz aplicada actualmente en el adaptador nativo.</summary>
+    string? CurrentVoiceId { get; }
+
+    /// <summary>
+    /// Volumen solicitado. En Android el motor no puede aplicarlo al búfer y la
+    /// salida de audio lo lee de aquí; en Windows se aplica al propio stream.
+    /// </summary>
+    double Volume { get; }
+
     /// <summary>Genera audio en memoria (o en un archivo temporal acotado) para el fragmento.</summary>
     Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default);
 

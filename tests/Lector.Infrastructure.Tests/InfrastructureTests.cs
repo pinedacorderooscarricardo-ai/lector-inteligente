@@ -177,6 +177,55 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public async Task VoiceManager_ProbeRestoresPreviousVoice()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var engine = new FakeEngine("local", requiresInternet: false, isOfflineVoice: true, works: true);
+        manager.RegisterEngine(engine);
+        await engine.SelectVoiceAsync("voz-del-usuario");
+
+        var voices = await manager.GetVoicesAsync();
+
+        Assert.True(Assert.Single(voices).IsAvailableOffline);
+        Assert.Equal("voz-del-usuario", engine.CurrentVoiceId);
+        Assert.Contains("voz-del-usuario", engine.SelectedVoices);
+    }
+
+    [Fact]
+    public async Task VoiceManager_DirectOfflineCheckRestoresPreviousVoice()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var engine = new FakeEngine("local", requiresInternet: false, isOfflineVoice: true, works: true);
+        manager.RegisterEngine(engine);
+        await engine.SelectVoiceAsync("voz-del-usuario");
+
+        var voice = new SpeechVoice("otra", "Otra", "es-ES", "Otra voz", true, EngineId: "local");
+        var verified = await manager.IsAvailableOfflineAsync(voice, engine);
+
+        Assert.True(verified);
+        Assert.Equal("voz-del-usuario", engine.CurrentVoiceId);
+    }
+
+    [Fact]
+    public async Task VoiceManager_DeduplicatesAndSurvivesEngineFailure()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var errors = new List<string>();
+        manager.ErrorOccurred += (_, e) => errors.Add(e.Message);
+        manager.RegisterEngine(new FakeEngine("roto", false, true, duplicateVoice: true,
+            failEnumeration: true));
+        manager.RegisterEngine(new FakeEngine("local", false, true, duplicateVoice: true));
+
+        var voices = await manager.GetVoicesAsync();
+
+        Assert.Single(voices);
+        Assert.Contains(errors, m => m.Contains("roto", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void VoiceManager_ActiveProfileRoundTrip()
     {
         using var store = new LocalStore(TempFile(".db"));
@@ -213,24 +262,39 @@ public class InfrastructureTests
     {
         private readonly bool _isOfflineVoice;
         private readonly bool _works;
-        public FakeEngine(string id, bool requiresInternet, bool isOfflineVoice, bool works = true)
+        private readonly bool _duplicateVoice;
+        private readonly bool _failEnumeration;
+        public FakeEngine(string id, bool requiresInternet, bool isOfflineVoice, bool works = true,
+            bool duplicateVoice = false, bool failEnumeration = false)
         {
             Id = id;
             RequiresInternet = requiresInternet;
             _isOfflineVoice = isOfflineVoice;
             _works = works;
+            _duplicateVoice = duplicateVoice;
+            _failEnumeration = failEnumeration;
         }
         public string Id { get; }
         public string DisplayName => Id;
         public bool RequiresInternet { get; }
+        public string? CurrentVoiceId { get; private set; }
+        public List<string> SelectedVoices { get; } = new();
 
-        public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<SpeechVoice>>(new[]
-            {
-                new SpeechVoice($"v-{Id}", "Voz", "es-ES", "Voz de prueba", _isOfflineVoice, EngineId: Id)
-            });
+        public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
+        {
+            if (_failEnumeration)
+                throw new InvalidOperationException("El motor no se pudo inicializar.");
+            var voice = new SpeechVoice($"v-{Id}", "Voz", "es-ES", "Voz de prueba", _isOfflineVoice, EngineId: Id);
+            return Task.FromResult<IReadOnlyList<SpeechVoice>>(
+                _duplicateVoice ? new[] { voice, voice } : new[] { voice });
+        }
 
-        public Task SelectVoiceAsync(string voiceId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
+        {
+            CurrentVoiceId = voiceId;
+            SelectedVoices.Add(voiceId);
+            return Task.CompletedTask;
+        }
         public Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default) =>
             Task.FromResult<Stream>(new MemoryStream(_works ? new byte[] { 1, 2, 3 } : Array.Empty<byte>()));
         public Task SpeakAsync(SpeechRequest request, CancellationToken ct = default) => Task.CompletedTask;

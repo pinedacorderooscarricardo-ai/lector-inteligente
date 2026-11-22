@@ -10,7 +10,10 @@ public enum SymbolMode
     Interpret,
 
     /// <summary>Pronunciar la representación exacta del símbolo.</summary>
-    Literal
+    Literal,
+
+    /// <summary>Conservar el símbolo tal cual, sin interpretación ni pronunciación especial.</summary>
+    Verbatim
 }
 
 /// <summary>Comportamiento configurable de los emojis.</summary>

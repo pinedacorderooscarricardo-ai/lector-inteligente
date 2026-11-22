@@ -20,18 +20,26 @@
             </HorizontalStackLayout>
 
             <Label Text="Modo de lectura" FontAttributes="Bold" />
-            <Picker ItemsSource="{Binding ReadingModes}" SelectedItem="{Binding ReadingMode}" />
+            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="6">
+                <Label Text="Modo código" Grid.Row="0" Grid.Column="0" VerticalOptions="Center" />
+                <Switch Grid.Row="0" Grid.Column="1" IsToggled="{Binding CodeModeEnabled}"
+                        AutomationProperties.Name="Modo código" />
+                <Label Text="Narración del código" Grid.Row="1" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="1" Grid.Column="1" ItemsSource="{Binding CodeReadingModes}"
+                        SelectedItem="{Binding CodeReadingMode}" />
+            </Grid>
 
             <Label Text="Procesamiento lingüístico" FontAttributes="Bold" />
             <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="6">
-                <Label Text="Símbolos" Grid.Row="0" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="0" Grid.Column="1" ItemsSource="{Binding SymbolModes}" SelectedItem="{Binding SymbolMode}" />
-                <Label Text="Emojis" Grid.Row="1" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="1" Grid.Column="1" ItemsSource="{Binding EmojiModes}" SelectedItem="{Binding EmojiMode}" />
-                <Label Text="Números" Grid.Row="2" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="2" Grid.Column="1" ItemsSource="{Binding NumberModes}" SelectedItem="{Binding NumberMode}" />
-                <Label Text="Código" Grid.Row="3" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="3" Grid.Column="1" ItemsSource="{Binding CodeReadingModes}" SelectedItem="{Binding CodeReadingMode}" />
+                <Label Text="Procesar símbolos" Grid.Row="0" Grid.Column="0" VerticalOptions="Center" />
+                <Switch Grid.Row="0" Grid.Column="1" IsToggled="{Binding SymbolsEnabled}"
+                        AutomationProperties.Name="Procesar símbolos" />
+                <Label Text="Símbolos" Grid.Row="1" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="1" Grid.Column="1" ItemsSource="{Binding SymbolModes}" SelectedItem="{Binding SymbolMode}" />
+                <Label Text="Emojis" Grid.Row="2" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="2" Grid.Column="1" ItemsSource="{Binding EmojiModes}" SelectedItem="{Binding EmojiMode}" />
+                <Label Text="Números" Grid.Row="3" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="3" Grid.Column="1" ItemsSource="{Binding NumberModes}" SelectedItem="{Binding NumberMode}" />
             </Grid>
 
             <Label Text="Voz y reproducción" FontAttributes="Bold" />

@@ -73,4 +73,9 @@ Las instrucciones de instalación del entorno están en
   compilar ni probar en dispositivo: los workloads `maui`/`android` y el JDK no están
   instalados en este entorno. Ver `docs/estado-de-etapas.md`.
 - El extractor de PDF propio cubre texto con `FlateDecode`; no procesa escaneos ni PDF cifrados.
-- La verificación de voces offline exige una síntesis de prueba real por voz.
+- La verificación de voces offline exige una síntesis de prueba real por voz. La prueba
+  restaura la voz anterior del motor y no cambia la configuración del usuario.
+- La continuidad se ha mejorado con pregeneración y un reproductor persistente, pero los
+  silencios reales entre fragmentos no se han medido: requiere prueba en dispositivo.
+
+El detalle de la última auditoría y sus correcciones está en [`docs/informes/`](docs/informes/).

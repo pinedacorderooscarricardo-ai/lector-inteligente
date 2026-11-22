@@ -8,6 +8,7 @@ using Lector.Core.Speech;
 using Lector.Core.TextProcessing;
 using Lector.Infrastructure.Storage;
 using Lector.Infrastructure.Voice;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Maui.Media;
 using Microsoft.Maui.Storage;
@@ -35,7 +36,8 @@ public static class MauiProgram
 #elif ANDROID
         builder.Services.AddSingleton<IPlatformAudioSynthesizer>(_ =>
             new AndroidSpeechSynthesizer(Application.Context));
-        builder.Services.AddSingleton<IAudioOutput, AndroidAudioOutput>();
+        builder.Services.AddSingleton<IAudioOutput>(sp =>
+            new AndroidAudioOutput(sp.GetRequiredService<IPlatformAudioSynthesizer>()));
 #endif
 
         builder.Services.AddSingleton<ISpeechEngine, MauiSpeechEngine>();
@@ -48,7 +50,16 @@ public static class MauiProgram
         builder.Services.AddSingleton<ITextProcessor, TextProcessor>();
         builder.Services.AddSingleton<ICodeReadingEngine, CodeReadingEngine>();
         builder.Services.AddSingleton(_ => new LocalStore(Path.Combine(FileSystem.AppDataDirectory, "lector.db")));
-        builder.Services.AddSingleton<VoiceManager>();
+
+        // El gestor de voces recibe el motor REAL en el momento de crearse, antes de
+        // que la interfaz consulte las voces. Sin este registro GetVoicesAsync()
+        // devuelve una lista vacía y no se puede seleccionar ninguna voz local.
+        builder.Services.AddSingleton(sp =>
+        {
+            var manager = new VoiceManager(sp.GetRequiredService<LocalStore>());
+            manager.RegisterEngine(sp.GetRequiredService<ISpeechEngine>());
+            return manager;
+        });
         builder.Services.AddSingleton<ReadingCoordinator>();
         builder.Services.AddSingleton<MainViewModel>();
         builder.Services.AddSingleton<MainPage>();

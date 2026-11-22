@@ -1,4 +1,5 @@
 #if ANDROID
+using System.Collections.Concurrent;
 using Android.Content;
 using Android.OS;
 using Android.Speech.Tts;
@@ -24,16 +25,27 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
 
     private readonly Context _context;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly Dictionary<string, TaskCompletionSource<bool>> _pending = new();
+    // UtteranceProgressListener llama desde hilos nativos: el diccionario debe ser seguro.
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _pending = new();
     private readonly InitListener _initListener = new();
     private readonly ProgressListener _progressListener;
     private TextToSpeech? _tts;
     private Task<bool>? _initTask;
-    private string? _voiceId;
+    private volatile string? _voiceId;
     private double _rate = 1.0;
     private double _volume = 1.0;
     private double _pitch = 1.0;
     private bool _disposed;
+
+    /// <summary>
+    /// El motor Android funciona sin red, pero cada voz declara por separado si
+    /// necesita conexión; esas voces se excluyen de la selección offline.
+    /// </summary>
+    public bool RequiresInternet => false;
+
+    public string? CurrentVoiceId => _voiceId;
+
+    public double Volume => VolumeHint;
 
     public AndroidSpeechSynthesizer(Context context)
     {
@@ -48,8 +60,17 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
 
     private async Task<TextToSpeech> EnsureInitializedAsync(CancellationToken ct)
     {
-        if (_tts is not null && _initTask is not null && await _initTask.ConfigureAwait(false))
-            return _tts;
+        if (_tts is not null && _initTask is not null)
+        {
+            if (await _initTask.ConfigureAwait(false))
+                return _tts;
+
+            // Una inicialización fallida no debe dejar el motor inutilizable para
+            // siempre: se descarta y se permite un nuevo intento.
+            try { _tts.Dispose(); } catch (ObjectDisposedException) { }
+            _tts = null;
+            _initTask = null;
+        }
 
         if (_initTask is null)
         {
@@ -99,7 +120,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
             }
             finally
             {
-                _pending.Remove(utteranceId);
+                _pending.TryRemove(utteranceId, out _);
             }
         }
         finally
@@ -132,7 +153,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
             }
             finally
             {
-                _pending.Remove(utteranceId);
+                _pending.TryRemove(utteranceId, out _);
             }
         }
         finally
@@ -153,18 +174,28 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
                 Name: v.Name ?? string.Empty,
                 Culture: v.Locale?.ToLanguageTag() ?? string.Empty,
                 DisplayName: v.Name ?? string.Empty,
+                // Una voz instalada no es lo mismo que una voz verificada local:
+                // las que requieren red se listan como no offline y nunca se proponen.
                 IsOffline: !v.IsNetworkConnectionRequired,
                 Gender: VoiceGender.Neutral,
                 IsNeural: false,
                 EngineId: EngineId))
             .Where(v => v.Id.Length > 0)
+            .DistinctBy(v => v.Id, StringComparer.Ordinal)
             .ToArray();
     }
 
     public async Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
     {
-        _voiceId = voiceId;
         var tts = await EnsureInitializedAsync(ct).ConfigureAwait(false);
+        var selected = tts.Voices?.FirstOrDefault(v => v.Name == voiceId);
+
+        if (selected is null || selected.IsNetworkConnectionRequired)
+            throw new InvalidOperationException(
+                $"La voz '{voiceId}' no está disponible localmente. " +
+                "Selecciona una voz local verificada; la aplicación no usa voces de red.");
+
+        _voiceId = voiceId;
         ApplyVoice(tts, voiceId, null);
     }
 
@@ -191,15 +222,21 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer
     private static void ApplyVoice(TextToSpeech tts, string? voiceId, string? culture)
     {
         var id = voiceId ?? string.Empty;
+        // Solo se consideran voces que pueden sintetizar sin conexión. Si no hay
+        // ninguna compatible se conserva la voz del sistema: nunca se selecciona
+        // silenciosamente una voz de red.
+        var localVoices = tts.Voices?.Where(v => !v.IsNetworkConnectionRequired).ToArray()
+                          ?? Array.Empty<Android.Speech.Tts.Voice>();
+
         Android.Speech.Tts.Voice? selected = null;
 
         if (!string.IsNullOrWhiteSpace(id))
-            selected = tts.Voices?.FirstOrDefault(v => v.Name == id);
+            selected = localVoices.FirstOrDefault(v => v.Name == id);
 
         if (selected is null && !string.IsNullOrWhiteSpace(culture))
         {
             var locale = Java.Util.Locale.ForLanguageTag(culture);
-            selected = tts.Voices?.FirstOrDefault(v =>
+            selected = localVoices.FirstOrDefault(v =>
                 v.Locale?.Language?.Equals(locale.Language, StringComparison.OrdinalIgnoreCase) == true);
         }
 

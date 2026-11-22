@@ -41,6 +41,21 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 - ✅ La app no usa servicios remotos; una voz solo se declara local tras síntesis real.
 - ⚠️ **No se puede afirmar aún** que Android y Windows ofrezcan experiencia equivalente: los adaptadores están implementados pero sin compilación ni prueba en dispositivo.
 
+## Actualización de la segunda intervención (2026-11-21)
+
+La revisión del código real encontró defectos que la documentación anterior no reflejaba:
+el motor de voces nunca se registraba en `VoiceManager`, `RequiresInternet` era una constante,
+la prueba de voz no restauraba la voz anterior, Android podía seleccionar voces de red,
+Windows fugaba un `MemoryStream` por fragmento y Android reconstruía el reproductor en cada
+transición. Todo ello se ha corregido; el detalle está en `docs/informes/`.
+
+Además, los controles de interfaz exigidos se implementaron como interruptores persistentes
+(`CodeModeEnabled`, `SymbolsEnabled`) y se añadió `SymbolMode.Verbatim` para el modo de
+símbolos desactivado.
+
+El estado de las fases se mantiene con la misma honestidad: núcleo e infraestructura
+verificados; plataformas y audio real siguen pendientes por falta de workloads y dispositivo.
+
 ## Próximos pasos para cerrar la aceptación
 
 1. Instalar workloads `maui`/`android` y JDK 17 para el SDK 10.0.404.

@@ -26,6 +26,15 @@ public class SymbolProcessorTests
     }
 
     [Fact]
+    public void Verbatim_KeepsSymbolsWithoutInterpretation()
+    {
+        var result = _processor.Process("a + b @ c", new SymbolProcessingOptions { Mode = SymbolMode.Verbatim });
+        Assert.Equal("a + b @ c", result);
+        Assert.DoesNotContain("más", result);
+        Assert.DoesNotContain("arroba", result);
+    }
+
+    [Fact]
     public void Omit_DoesNotJoinWords()
     {
         var result = _processor.Process("uno( dos )tres", new SymbolProcessingOptions { Mode = SymbolMode.Omit });

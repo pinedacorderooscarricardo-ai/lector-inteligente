@@ -6,6 +6,7 @@ using Lector.Core.Abstractions;
 using Lector.Core.Configuration;
 using Lector.Core.Reading;
 using Lector.Infrastructure.Documents;
+using Lector.Infrastructure.Storage;
 using Lector.Infrastructure.Voice;
 using Lector.Shared.Enums;
 using Lector.Shared.Models;
@@ -23,10 +24,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private readonly ReadingCoordinator _coordinator;
     private readonly ISpeechPlaybackEngine _playback;
     private readonly VoiceManager _voices;
+    private readonly LocalStore _store;
     private readonly Dictionary<string, VoiceAvailability> _voiceById = new(StringComparer.Ordinal);
 
     private string _text = string.Empty;
-    private string _readingMode = "Automático";
+    private bool _codeModeEnabled;
+    private bool _symbolsEnabled = true;
     private string _symbolMode = nameof(SymbolMode.Interpret);
     private string _emojiMode = nameof(EmojiMode.Interpret);
     private string _numberMode = nameof(NumberMode.Contextual);
@@ -38,11 +41,21 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _status = "Listo";
     private string _currentText = string.Empty;
 
-    public MainViewModel(ReadingCoordinator coordinator, ISpeechPlaybackEngine playback, VoiceManager voices)
+    public MainViewModel(ReadingCoordinator coordinator, ISpeechPlaybackEngine playback,
+        VoiceManager voices, LocalStore store)
     {
         _coordinator = coordinator;
         _playback = playback;
         _voices = voices;
+        _store = store;
+
+        // Las preferencias se recuperan al iniciar; los valores por defecto solo se
+        // aplican la primera vez (símbolos interpretados, modo código desactivado).
+        _codeModeEnabled = _store.GetSetting<bool?>("CodeModeEnabled") ?? false;
+        _symbolsEnabled = _store.GetSetting<bool?>("SymbolsEnabled") ?? true;
+        _readingRate = _store.GetSetting<double?>("ReadingRate") ?? 1.0;
+
+        _voices.ErrorOccurred += (_, e) => Status = e.Message;
 
         _playback.StatusChanged += (_, s) =>
         {
@@ -69,10 +82,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand PasteCommand { get; }
     public ICommand ImportCommand { get; }
 
-    public ObservableCollection<string> ReadingModes { get; } =
-        new() { "Automático", "Texto plano", "Código (natural)", "Código (explicación)" };
-
-    public string[] SymbolModes { get; } = Enum.GetNames<SymbolMode>();
+    // 'Verbatim' es el modo interno que usa el interruptor desactivado; no se ofrece
+    // como opción del selector para no duplicar el mismo control con otro nombre.
+    public string[] SymbolModes { get; } = Enum.GetNames<SymbolMode>()
+        .Where(n => n != nameof(SymbolMode.Verbatim)).ToArray();
     public string[] EmojiModes { get; } = Enum.GetNames<EmojiMode>();
     public string[] NumberModes { get; } = Enum.GetNames<NumberMode>();
     public string[] CodeReadingModes { get; } = { "Natural", "Explicación" };
@@ -86,10 +99,28 @@ public sealed class MainViewModel : INotifyPropertyChanged
         set { if (Set(ref _text, value)) (PlayCommand as Command)?.ChangeCanExecute(); }
     }
 
-    public string ReadingMode
+    /// <summary>Activado: el contenido se interpreta como código fuente.</summary>
+    public bool CodeModeEnabled
     {
-        get => _readingMode;
-        set => Set(ref _readingMode, value);
+        get => _codeModeEnabled;
+        set
+        {
+            if (!Set(ref _codeModeEnabled, value)) return;
+            _store.SetSetting("CodeModeEnabled", value);
+            Status = value ? "Modo código activado" : "Lectura de texto plano";
+        }
+    }
+
+    /// <summary>Activado: se aplica el procesamiento de símbolos configurado.</summary>
+    public bool SymbolsEnabled
+    {
+        get => _symbolsEnabled;
+        set
+        {
+            if (!Set(ref _symbolsEnabled, value)) return;
+            _store.SetSetting("SymbolsEnabled", value);
+            Status = value ? "Procesamiento de símbolos activado" : "Símbolos sin interpretar";
+        }
     }
 
     public string SymbolMode
@@ -125,13 +156,37 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string? SelectedVoice
     {
         get => _selectedVoice;
-        set => Set(ref _selectedVoice, value);
+        set
+        {
+            if (Set(ref _selectedVoice, value))
+                _ = PersistSelectedVoiceAsync(value);
+        }
+    }
+
+    /// <summary>Aplica y persiste la voz elegida solo si fue verificada como local.</summary>
+    private async Task PersistSelectedVoiceAsync(string? label)
+    {
+        if (label is null || !_voiceById.TryGetValue(label, out var voice) || !voice.IsAvailableOffline)
+            return;
+        try
+        {
+            await _voices.SelectDefaultAsync(voice.Voice.Id);
+        }
+        catch (Exception ex)
+        {
+            Status = $"No se pudo aplicar la voz seleccionada: {ex.Message}";
+        }
     }
 
     public double ReadingRate
     {
         get => _readingRate;
-        set => Set(ref _readingRate, Math.Clamp(value, 0.1, 5.0));
+        set
+        {
+            var clamped = Math.Clamp(value, 0.1, 5.0);
+            if (!Set(ref _readingRate, clamped)) return;
+            _store.SetSetting("ReadingRate", clamped);
+        }
     }
 
     public double Progress
@@ -182,21 +237,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task PlayAsync()
     {
-        var (kind, mode) = ReadingMode switch
-        {
-            "Texto plano" => (ReadingInputKind.PlainText, Lector.Shared.Enums.CodeReadingMode.Natural),
-            "Código (natural)" => (ReadingInputKind.Code, Lector.Shared.Enums.CodeReadingMode.Natural),
-            "Código (explicación)" => (ReadingInputKind.Code, Lector.Shared.Enums.CodeReadingMode.Explanation),
-            _ => (ReadingInputKind.Auto, Lector.Shared.Enums.CodeReadingMode.Natural)
-        };
-
-        if (kind == ReadingInputKind.Code && CodeReadingMode == "Explicación")
-            mode = Lector.Shared.Enums.CodeReadingMode.Explanation;
+        // El interruptor decide la modalidad; el selector "Natural/Explicación" solo
+        // elige cómo se narra el código cuando el modo código está activado.
+        var kind = CodeModeEnabled ? ReadingInputKind.Code : ReadingInputKind.PlainText;
+        var mode = CodeReadingMode == "Explicación"
+            ? Lector.Shared.Enums.CodeReadingMode.Explanation
+            : Lector.Shared.Enums.CodeReadingMode.Natural;
 
         var culture = ReadingCulture == "English" ? ProcessingCulture.English : ProcessingCulture.Spanish;
+        var symbolMode = SymbolsEnabled
+            ? Parse(SymbolMode, Lector.Shared.Enums.SymbolMode.Interpret)
+            : Lector.Shared.Enums.SymbolMode.Verbatim;
         var textOptions = new TextProcessingOptions
         {
-            SymbolMode = Parse(SymbolMode, Lector.Shared.Enums.SymbolMode.Interpret),
+            SymbolMode = symbolMode,
             EmojiMode = Parse(EmojiMode, Lector.Shared.Enums.EmojiMode.Interpret),
             NumberMode = Parse(NumberMode, Lector.Shared.Enums.NumberMode.Contextual),
             Culture = culture
@@ -241,7 +295,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             var document = await DocumentImporter.ImportAsync(result.FullPath);
             Text = document.Content;
-            ReadingMode = document.IsCode ? "Código (natural)" : "Texto plano";
+            CodeModeEnabled = document.IsCode;
             Status = $"Importado: {document.Title}";
         }
         catch (Exception ex)

@@ -90,3 +90,24 @@ modular y se mejoraron las implementaciones existentes.
 ## FASE 11 — Validación
 
 - Ver `docs/estado-de-etapas.md` para resultados reales y tareas pendientes de plataforma.
+
+---
+
+## Revisión de auditoría (2026-11-21, segunda intervención)
+
+No se reconstruyó el proyecto. Se conservó la arquitectura y se corrigieron defectos reales
+encontrados al verificar el código frente a la documentación.
+
+| Área | Cambio |
+|---|---|
+| Voces | `MauiProgram` registra el `ISpeechEngine` dentro de `VoiceManager` (antes no se registraba y la lista de voces salía vacía). `RegisterEngine` es idempotente; `GetVoicesAsync` deduplica y aísla errores por motor; se publica `VoiceManager.ErrorOccurred`. |
+| Contratos | `ISpeechEngine` expone `CurrentVoiceId`; `IPlatformAudioSynthesizer` expone `RequiresInternet`, `CurrentVoiceId` y `Volume`. `MauiSpeechEngine.RequiresInternet` ya no es una constante. |
+| Verificación offline | `IsAvailableOfflineAsync` restaura la voz anterior en `finally` con token propio y libera el audio de prueba. |
+| Android (voz) | `SelectVoiceAsync` rechaza voces de red; `ApplyVoice` filtra solo voces locales; `_pending` es `ConcurrentDictionary`; reintento tras fallo de inicialización. |
+| Audio Windows | Se libera el `MemoryStream` copiado por fragmento (fuga real); `DisposeAsync` no recrea el sintetizador. |
+| Audio Android | `MediaPlayer` persistente con `Reset` en lugar de crear/liberar por fragmento; listeners creados una vez; volumen leído del sintetizador. |
+| Interfaz | Interruptores `CodeModeEnabled` y `SymbolsEnabled`, persistidos en SQLite junto a `ReadingRate` y la voz elegida. Se conservan Natural/Explicación, emojis y números. |
+| Símbolos | Nuevo `SymbolMode.Verbatim` para conservar el símbolo sin interpretar cuando el interruptor está desactivado (no se ofrece en el selector). |
+| Pruebas | +3 pruebas de voces, +2 de continuidad/orden, +1 de símbolos. |
+
+Informes detallados en `docs/informes/`.

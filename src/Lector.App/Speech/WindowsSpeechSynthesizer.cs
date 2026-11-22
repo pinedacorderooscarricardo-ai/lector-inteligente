@@ -17,10 +17,20 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private SpeechSynthesizer _synthesizer = new();
-    private string? _voiceId;
+    private volatile string? _voiceId;
     private double _rate = 1.0;
     private double _volume = 1.0;
     private double _pitch = 1.0;
+
+    /// <summary>
+    /// Windows sintetiza con voces instaladas, sin servicios remotos. La prueba de
+    /// síntesis de VoiceManager sigue siendo obligatoria para marcar una voz local.
+    /// </summary>
+    public bool RequiresInternet => false;
+
+    public string? CurrentVoiceId => _voiceId;
+
+    public double Volume => _volume;
 
     public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
     {
@@ -122,8 +132,9 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
+            // No se recrea el sintetizador: eso dejaría una instancia viva sin Liberar
+            // justo al disponer del motor.
             _synthesizer.Dispose();
-            _synthesizer = new SpeechSynthesizer();
         }
         finally
         {

@@ -25,35 +25,64 @@ public sealed class VoiceManager
         _defaultVoiceId = store.GetSetting<string>("DefaultVoiceId");
     }
 
+    /// <summary>Señal de incidencias de enumeración; la UI puede informar al usuario.</summary>
+    public event EventHandler<SpeechError>? ErrorOccurred;
+
     public void RegisterEngine(ISpeechEngine engine)
     {
         ArgumentNullException.ThrowIfNull(engine);
+        // El mismo motor puede entregarse varias veces desde el contenedor de DI.
+        if (_engines.TryGetValue(engine.Id, out var existing) && ReferenceEquals(existing, engine))
+            return;
         _engines[engine.Id] = engine;
     }
 
     public async Task<IReadOnlyList<VoiceAvailability>> GetVoicesAsync(CancellationToken ct = default)
     {
         var result = new List<VoiceAvailability>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var (engineId, engine) in _engines)
         {
-            var voices = await engine.GetAvailableVoicesAsync(ct).ConfigureAwait(false);
+            IReadOnlyList<SpeechVoice> voices;
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                voices = await engine.GetAvailableVoicesAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Un motor que no inicializa no impide ver las voces de los demás.
+                ErrorOccurred?.Invoke(this, new SpeechError(engineId,
+                    $"No se pudieron enumerar las voces de '{engineId}': {ex.Message}", true, ex));
+                continue;
+            }
+
             foreach (var voice in voices)
             {
-                var offline = await IsAvailableOfflineAsync(voice, engine, ct).ConfigureAwait(false);
-                result.Add(new VoiceAvailability(voice, engineId, offline));
-            }
-        }
+                if (string.IsNullOrWhiteSpace(voice.Id) || !seen.Add($"{engineId}:{voice.Id}"))
+                    continue;
 
-        // La verificación cambia temporalmente la voz del motor; se restaura la voz
-        // por defecto para no alterar la selección del usuario.
-        if (_defaultVoiceId is not null)
-        {
-            var match = result.FirstOrDefault(v => v.Voice.Id == _defaultVoiceId);
-            if (match is not null && _engines.TryGetValue(match.EngineId, out var engine))
-            {
-                try { await engine.SelectVoiceAsync(_defaultVoiceId, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { }
-                catch { /* la restauración es best-effort */ }
+                var offline = false;
+                try
+                {
+                    offline = await IsAvailableOfflineAsync(voice, engine, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    ErrorOccurred?.Invoke(this, new SpeechError(engineId,
+                        $"No se pudo verificar la voz '{voice.Id}': {ex.Message}", true, ex));
+                }
+
+                result.Add(new VoiceAvailability(voice, engineId, offline));
             }
         }
 
@@ -74,22 +103,25 @@ public sealed class VoiceManager
         if (_offlineCache.TryGetValue(key, out var cached))
             return cached;
 
+        // La prueba selecciona la voz candidata en el motor. Hay que devolver la voz
+        // que había antes, incluso si la síntesis falla o se cancela: verificar una
+        // voz nunca debe cambiar la configuración de reproducción del usuario.
+        var previousVoice = engine.CurrentVoiceId;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(ProbeTimeout);
 
+        Stream? audio = null;
         var verified = false;
         try
         {
             await engine.SelectVoiceAsync(voice.Id, timeout.Token).ConfigureAwait(false);
-            var audio = await engine.SynthesizeAsync(
+            audio = await engine.SynthesizeAsync(
                 new SpeechRequest(ProbeText, voice.Id, Culture: voice.Culture), timeout.Token)
                 .ConfigureAwait(false);
 
             verified = audio is { CanRead: true };
-            if (verified && audio!.CanSeek)
+            if (verified && audio.CanSeek)
                 verified = audio.Length > 0;
-            if (audio is not null)
-                await audio.DisposeAsync().ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -99,9 +131,41 @@ public sealed class VoiceManager
         {
             verified = false;
         }
+        finally
+        {
+            if (audio is not null)
+            {
+                try { await audio.DisposeAsync().ConfigureAwait(false); }
+                catch { /* la liberación nunca debe ocultar el resultado de la prueba */ }
+            }
+            await RestoreVoiceAsync(engine, previousVoice).ConfigureAwait(false);
+        }
 
         _offlineCache[key] = verified;
         return verified;
+    }
+
+    private async Task RestoreVoiceAsync(ISpeechEngine engine, string? previousVoice)
+    {
+        if (string.IsNullOrWhiteSpace(previousVoice) ||
+            string.Equals(previousVoice, engine.CurrentVoiceId, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        // Se usa un token propio: aunque el llamador cancelara la prueba, la voz del
+        // motor debe quedar como estaba. La restauración es best-effort y acotada.
+        using var restore = new CancellationTokenSource();
+        restore.CancelAfter(ProbeTimeout);
+        try
+        {
+            await engine.SelectVoiceAsync(previousVoice, restore.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            // Se reporta en lugar de silenciar un fallo de restauración.
+            ErrorOccurred?.Invoke(this, new SpeechError(engine.Id,
+                $"No se pudo restaurar la voz anterior '{previousVoice}': {ex.Message}", true, ex));
+        }
     }
 
     /// <summary>Compatibilidad con el contrato anterior: usa la información declarada por el motor.</summary>

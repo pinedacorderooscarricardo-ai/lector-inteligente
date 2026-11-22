@@ -15,6 +15,7 @@ public sealed class WindowsAudioOutput : IAudioOutput
     private readonly MediaPlayer _player = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private TaskCompletionSource? _ended;
+    private MemoryStream? _ownedBuffer;
     private bool _disposed;
 
     public WindowsAudioOutput()
@@ -39,7 +40,15 @@ public sealed class WindowsAudioOutput : IAudioOutput
         {
             StopInternal();
 
-            var memory = audio as MemoryStream ?? await CopyAsync(audio, ct).ConfigureAwait(false);
+            // Si el stream no es un MemoryStream se copia una vez. Esa copia es
+            // propiedad de esta salida y debe liberarse al cambiar de fragmento;
+            // el stream del llamador lo libera el motor de reproducción.
+            var memory = audio as MemoryStream;
+            if (memory is null)
+            {
+                memory = await CopyAsync(audio, ct).ConfigureAwait(false);
+                _ownedBuffer = memory;
+            }
             memory.Position = 0;
 
             var source = MediaSource.CreateFromStream(memory.AsRandomAccessStream(), "audio/wav");
@@ -90,6 +99,13 @@ public sealed class WindowsAudioOutput : IAudioOutput
         if (_player.PlaybackSession.PlaybackState != MediaPlaybackState.None)
             _player.Stop();
         Complete();
+        ReleaseOwnedBuffer();
+    }
+
+    private void ReleaseOwnedBuffer()
+    {
+        var buffer = Interlocked.Exchange(ref _ownedBuffer, null);
+        buffer?.Dispose();
     }
 
     private void Complete()

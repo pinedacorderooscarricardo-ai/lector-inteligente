@@ -55,6 +55,40 @@ public class SegmenterAndPlaybackTests
     }
 
     [Fact]
+    public async Task Playback_PreservesFragmentOrderWithoutLossOrDuplication()
+    {
+        var engine = new FakeSpeechEngine();
+        var output = new FakeAudioOutput();
+        var playback = new SpeechPlaybackEngine(engine, output);
+        var text = string.Join(" ", Enumerable.Range(1, 60).Select(i => $"frag{i}"));
+        var expected = new LinguisticSegmenter().Segment(text, 60)
+            .Select(s => "WAV:" + s.Text).ToArray();
+
+        await playback.PlayAsync(new PlaybackRequest(text, MaxFragmentLength: 60));
+        await WaitForStateAsync(playback, PlaybackState.Stopped);
+
+        Assert.Equal(expected, output.Played);
+        Assert.Equal(expected.Length, output.Played.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public async Task Playback_SynthesizesNextFragmentWhileCurrentIsPlaying()
+    {
+        var engine = new FakeSpeechEngine { SynthesisDelay = TimeSpan.FromMilliseconds(1) };
+        var output = new FakeAudioOutput { PlayDelay = TimeSpan.FromMilliseconds(300) };
+        var playback = new SpeechPlaybackEngine(engine, output);
+        var text = string.Join(" ", Enumerable.Repeat("fragmento", 120));
+
+        await playback.PlayAsync(new PlaybackRequest(text, MaxFragmentLength: 60, PrefetchFragments: 2));
+        await WaitForConditionAsync(() => output.Played.Count == 1, "No empezó el primer fragmento.");
+        await WaitForConditionAsync(() => engine.SynthesisCount >= 2,
+            $"No se pregeneró el siguiente fragmento mientras sonaba el actual (síntesis={engine.SynthesisCount}).");
+
+        Assert.True(output.Played.Count <= 2, "Se avanzó de fragmento antes de tiempo.");
+        await playback.StopAsync();
+    }
+
+    [Fact]
     public async Task Playback_RecoversFromSynthesisError()
     {
         var engine = new FakeSpeechEngine { FailuresRemaining = 1 };
@@ -149,7 +183,8 @@ public class SegmenterAndPlaybackTests
     public async Task Playback_ReportsPositionAndPauseResumeOnAudioOutput()
     {
         var engine = new FakeSpeechEngine();
-        var output = new FakeAudioOutput { PlayDelay = TimeSpan.FromMilliseconds(60) };
+        // Un fragmento lo bastante largo evita que termine antes de medir la pausa.
+        var output = new FakeAudioOutput { PlayDelay = TimeSpan.FromMilliseconds(500) };
         var playback = new SpeechPlaybackEngine(engine, output);
 
         await playback.PlayAsync(new PlaybackRequest(string.Join(' ', Enumerable.Repeat("texto", 50))));
@@ -198,6 +233,7 @@ public class SegmenterAndPlaybackTests
         public string Id => "fake";
         public string DisplayName => "Motor falso";
         public bool RequiresInternet => false;
+        public string? CurrentVoiceId { get; private set; }
         public int SynthesisCount => _synthesisCount;
         public int SynthesisAttempts => _synthesisAttempts;
         public int DisposedStreams => _disposedStreams;
@@ -211,7 +247,11 @@ public class SegmenterAndPlaybackTests
         public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<SpeechVoice>>(Array.Empty<SpeechVoice>());
 
-        public Task SelectVoiceAsync(string voiceId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
+        {
+            CurrentVoiceId = voiceId;
+            return Task.CompletedTask;
+        }
 
         public async Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
         {

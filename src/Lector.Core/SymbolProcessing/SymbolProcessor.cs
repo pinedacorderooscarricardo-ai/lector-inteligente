@@ -97,6 +97,9 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
 
         return options.Mode switch
         {
+            // El interruptor de símbolos desactivado usa este modo: el símbolo
+            // permanece en el texto y el motor de voz decide cómo leerlo.
+            SymbolMode.Verbatim => token.Value,
             SymbolMode.Literal => definition.Literal(options.Culture),
             SymbolMode.Omit => definition.CanOmit || (symbol == '-' && IsBetweenLetters(token))
                 ? (symbol == '-' ? " " : string.Empty)

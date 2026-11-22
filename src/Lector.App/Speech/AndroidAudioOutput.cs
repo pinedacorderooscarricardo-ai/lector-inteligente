@@ -6,19 +6,40 @@ using Lector.Core.Abstractions;
 namespace Lector.App.Speech;
 
 /// <summary>
-/// Salida de audio de Android basada en <c>MediaPlayer</c>. Mantiene la posición
-/// real del fragmento y permite pausar/reanudar sin reconstruir el audio. Acepta
-/// tanto streams temporales generados por el sintetizador como streams en memoria.
+/// Salida de audio de Android basada en <c>MediaPlayer</c>. El reproductor se reutiliza
+/// entre fragmentos (Reset + PrepareAsync) en lugar de crearse y liberarse en cada
+/// transición, lo que elimina la latencia de construcción del reproductor. Los
+/// listeners se crean una sola vez para no acumular referencias Java por fragmento.
+/// Acepta temporales acotados del sintetizador y streams en memoria.
 /// </summary>
 public sealed class AndroidAudioOutput : IAudioOutput
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private MediaPlayer? _player;
-    private TaskCompletionSource? _ended;
-    private bool _disposed;
-    private double _volume = 1.0;
+    private readonly IPlatformAudioSynthesizer? _synthesizer;
+    private readonly PreparedListener _preparedListener;
+    private readonly CompletionListener _completionListener;
+    private readonly ErrorListener _errorListener;
 
-    public AndroidAudioOutput(double volume = 1.0) => _volume = Math.Clamp(volume, 0, 1);
+    private MediaPlayer? _player;
+    private TaskCompletionSource? _prepared;
+    private TaskCompletionSource? _ended;
+    private double _volume = 1.0;
+    private bool _disposed;
+
+    public AndroidAudioOutput(IPlatformAudioSynthesizer? synthesizer = null, double volume = 1.0)
+    {
+        _synthesizer = synthesizer;
+        _volume = Math.Clamp(volume, 0, 1);
+        _preparedListener = new PreparedListener(() => Interlocked.Exchange(ref _prepared, null)?.TrySetResult());
+        _completionListener = new CompletionListener(Complete);
+        _errorListener = new ErrorListener((_, _, _) =>
+        {
+            Interlocked.Exchange(ref _prepared, null)
+                ?.TrySetException(new InvalidOperationException("Error del reproductor de audio de Android."));
+            Complete();
+            return true;
+        });
+    }
 
     public bool IsPlaying => _player?.IsPlaying == true;
     public TimeSpan Position => TimeSpan.FromMilliseconds(_player?.CurrentPosition ?? 0);
@@ -30,38 +51,41 @@ public sealed class AndroidAudioOutput : IAudioOutput
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            // Reutiliza el reproductor: Stop + Reset conserva el objeto nativo y evita
+            // el coste de Create/Release en cada cambio de fragmento.
             StopInternal();
 
-            var player = new MediaPlayer();
-            _player = player;
+            var player = _player ??= new MediaPlayer();
 
             if (audio is TempAudioFileStream temporary)
                 player.SetDataSource(temporary.FilePath);
             else
                 player.SetDataSource(new StreamMediaDataSource(audio));
 
-            player.SetVolume((float)_volume, (float)_volume);
+            var volume = Math.Clamp(_synthesizer?.Volume ?? _volume, 0, 1);
+            player.SetVolume((float)volume, (float)volume);
+
+            // Los listeners se vuelven a asignar tras Reset para no depender de si
+            // la plataforma los conserva entre estados.
+            player.SetOnPreparedListener(_preparedListener);
+            player.SetOnCompletionListener(_completionListener);
+            player.SetOnErrorListener(_errorListener);
 
             var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _prepared = prepared;
             _ended = completed;
-
-            player.SetOnPreparedListener(new PreparedListener(_ => prepared.TrySetResult()));
-            player.SetOnCompletionListener(new CompletionListener(_ => Complete()));
-            player.SetOnErrorListener(new ErrorListener((_, _, _) =>
-            {
-                Complete();
-                prepared.TrySetException(new InvalidOperationException("Error del reproductor de audio de Android."));
-                return true;
-            }));
 
             using var registration = ct.Register(Complete);
             player.PrepareAsync();
             await prepared.Task.WaitAsync(ct).ConfigureAwait(false);
 
-            if (!ct.IsCancellationRequested)
-                player.Start();
+            // Si se detuvo mientras se preparaba, Complete() ya señalizó 'completed':
+            // no se inicia un fragmento que el usuario canceló.
+            if (ct.IsCancellationRequested || completed.Task.IsCompleted)
+                return;
 
+            player.Start();
             await completed.Task.WaitAsync(ct).ConfigureAwait(false);
         }
         finally
@@ -103,25 +127,39 @@ public sealed class AndroidAudioOutput : IAudioOutput
     {
         Complete();
         var player = _player;
-        _player = null;
         if (player is null) return;
 
         try
         {
             if (player.IsPlaying)
                 player.Stop();
+            player.Reset();
+        }
+        catch (Java.Lang.IllegalStateException)
+        {
+            ReleasePlayer(player);
+        }
+    }
+
+    private void ReleasePlayer(MediaPlayer player)
+    {
+        try
+        {
+            player.Release();
+            player.Dispose();
         }
         catch (Java.Lang.IllegalStateException) { }
         finally
         {
-            player.Release();
+            if (ReferenceEquals(_player, player))
+                _player = null;
         }
     }
 
     private void Complete()
     {
-        var pending = Interlocked.Exchange(ref _ended, null);
-        pending?.TrySetResult();
+        Interlocked.Exchange(ref _ended, null)?.TrySetResult();
+        Interlocked.Exchange(ref _prepared, null)?.TrySetResult();
     }
 
     public async ValueTask DisposeAsync()
@@ -129,6 +167,14 @@ public sealed class AndroidAudioOutput : IAudioOutput
         if (_disposed) return;
         _disposed = true;
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
+
+        var player = _player;
+        if (player is not null)
+            ReleasePlayer(player);
+
+        _preparedListener.Dispose();
+        _completionListener.Dispose();
+        _errorListener.Dispose();
         _gate.Dispose();
     }
 
@@ -157,16 +203,16 @@ public sealed class AndroidAudioOutput : IAudioOutput
 
     private sealed class PreparedListener : Java.Lang.Object, MediaPlayer.IOnPreparedListener
     {
-        private readonly Action<MediaPlayer> _action;
-        public PreparedListener(Action<MediaPlayer> action) => _action = action;
-        public void OnPrepared(MediaPlayer mp) => _action(mp);
+        private readonly Action _action;
+        public PreparedListener(Action action) => _action = action;
+        public void OnPrepared(MediaPlayer mp) => _action();
     }
 
     private sealed class CompletionListener : Java.Lang.Object, MediaPlayer.IOnCompletionListener
     {
-        private readonly Action<MediaPlayer> _action;
-        public CompletionListener(Action<MediaPlayer> action) => _action = action;
-        public void OnCompletion(MediaPlayer mp) => _action(mp);
+        private readonly Action _action;
+        public CompletionListener(Action action) => _action = action;
+        public void OnCompletion(MediaPlayer mp) => _action();
     }
 
     private sealed class ErrorListener : Java.Lang.Object, MediaPlayer.IOnErrorListener

@@ -33,7 +33,14 @@ public sealed class MauiSpeechEngine : ISpeechEngine
     public string DisplayName => _native is null
         ? "Voces locales del dispositivo (reproducción directa)"
         : "Voces locales del dispositivo";
-    public bool RequiresInternet => false;
+    /// <summary>
+    /// No se fija a un valor constante: refleja la capacidad real del adaptador nativo.
+    /// Aun así, una voz solo se presenta como local cuando VoiceManager verifica su
+    /// síntesis, de modo que la afirmación del motor nunca basta por sí sola.
+    /// </summary>
+    public bool RequiresInternet => _native?.RequiresInternet ?? false;
+
+    public string? CurrentVoiceId => _native?.CurrentVoiceId ?? _voiceId;
 
     public async Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
     {

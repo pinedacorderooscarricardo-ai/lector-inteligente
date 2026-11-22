@@ -9,7 +9,16 @@ public interface ISpeechEngine : IAsyncDisposable
 {
     string Id { get; }
     string DisplayName { get; }
+
+    /// <summary>
+    /// Indica si el motor depende de la red para sintetizar. No sustituye a la
+    /// verificación real de cada voz: una voz solo se considera local tras una
+    /// síntesis de prueba correcta (FASE 1).
+    /// </summary>
     bool RequiresInternet { get; }
+
+    /// <summary>Voz actualmente aplicada al motor; se usa para restaurarla tras una prueba.</summary>
+    string? CurrentVoiceId { get; }
 
     Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default);
     Task SelectVoiceAsync(string voiceId, CancellationToken ct = default);

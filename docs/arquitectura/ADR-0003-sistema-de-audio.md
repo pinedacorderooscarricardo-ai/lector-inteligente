@@ -37,6 +37,19 @@ pregeneración) estaba desconectado y `MauiSpeechEngine.SynthesizeAsync` lanzaba
 5. **Voces:** una voz solo se marca offline tras sintetizar una muestra corta con
    esa voz concreta; el resultado se cachea por motor+voz.
 
+## Actualización (2026-11-21, segunda revisión)
+
+- Android reutiliza un único `MediaPlayer` (`Stop + Reset + PrepareAsync`) en lugar de
+  crear y liberar uno por fragmento. Los listeners se crean una vez. El volumen se lee de
+  `IPlatformAudioSynthesizer.Volume` en cada fragmento, porque `TextToSpeech` no puede
+  aplicarlo al búfer.
+- Windows libera la copia intermedia del stream al cambiar de fragmento.
+- Se evaluó `MediaPlayer.SetNextMediaPlayer` (Android) y `MediaPlaybackList` (Windows)
+  para eliminar por completo el hueco entre fragmentos. No se implementan sin compilación
+  ni prueba en dispositivo: la máquina de estados nativa adicional es un riesgo mayor que
+  la latencia residual de `PrepareAsync`. La decisión queda registrada y pendiente de
+  validación real, no documentada como implementada.
+
 ## Consecuencias
 
 - Positivo: una sola secuencia de reproducción, sin reconstrucción de streams,
