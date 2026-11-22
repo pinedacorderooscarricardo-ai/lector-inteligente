@@ -87,14 +87,37 @@ internal static class StatementNarrator
                 break;
 
             case "for":
-                var parts = (statement.Parts ?? Array.Empty<string>())
-                    .Select(p => ExpressionNarrator.Narrate(p, options.Culture)).ToArray();
-                var init = parts.Length > 0 ? parts[0] : string.Empty;
-                var condition = parts.Length > 1 ? parts[1] : string.Empty;
-                natural = es ? $"Bucle para: {init}; mientras {condition}."
-                    : $"For loop: {init}; while {condition}.";
-                explanation = es ? $"Se repite un bloque comenzando con {init} mientras se cumpla {condition}."
-                    : $"A block repeats starting with {init} while {condition} holds.";
+                // Las tres expresiones del bucle se narran con la MISMA política que
+                // el resto de construcciones: antes se usaba la API histórica con
+                // opciones por defecto y se descartaba la tercera expresión.
+                var forParts = new List<string>();
+                var partCount = Math.Max(statement.PartTokens?.Count ?? 0, statement.Parts?.Count ?? 0);
+                for (var p = 0; p < partCount; p++)
+                {
+                    var partTokens = statement.PartTokens is not null && p < statement.PartTokens.Count
+                        ? statement.PartTokens[p]
+                        : null;
+                    var partText = statement.Parts is not null && p < statement.Parts.Count
+                        ? statement.Parts[p]
+                        : null;
+                    forParts.Add(ExpressionNarrator.NarratePart(partTokens, partText, options.Language,
+                        options.Culture, policy));
+                }
+                var init = forParts.Count > 0 ? forParts[0] : string.Empty;
+                var condition = forParts.Count > 1 ? forParts[1] : string.Empty;
+                var step = forParts.Count > 2 ? forParts[2] : string.Empty;
+                var forClauses = new List<string>();
+                if (!string.IsNullOrWhiteSpace(init))
+                    forClauses.Add(es ? $"comienza con {init}" : $"starts with {init}");
+                if (!string.IsNullOrWhiteSpace(condition))
+                    forClauses.Add(es ? $"continúa mientras {condition}" : $"continues while {condition}");
+                if (!string.IsNullOrWhiteSpace(step))
+                    forClauses.Add(es ? $"en cada iteración {step}" : $"on each iteration {step}");
+                var forBody = forClauses.Count > 0
+                    ? string.Join("; ", forClauses)
+                    : (es ? "sin expresiones reconocidas" : "with no recognized expressions");
+                natural = es ? $"Bucle para: {forBody}." : $"For loop: {forBody}.";
+                explanation = es ? $"Se repite un bloque: {forBody}." : $"A block repeats: {forBody}.";
                 break;
 
             case "foreach":
@@ -191,7 +214,7 @@ internal static class StatementNarrator
                 break;
 
             case "html":
-                natural = NarrateHtml(statement, options.Culture, es);
+                natural = NarrateHtml(statement, options, es);
                 explanation = es
                     ? $"Se {(statement.IsClosingTag ? "cierra" : "abre")} el elemento {statement.Tag}."
                     : $"The {statement.Tag} element is {(statement.IsClosingTag ? "closed" : "opened")}.";
@@ -307,8 +330,12 @@ internal static class StatementNarrator
         };
     }
 
-    private static string NarrateHtml(ParsedStatement statement, ProcessingCulture culture, bool spanish)
+    private static string NarrateHtml(ParsedStatement statement, CodeReadingOptions options, bool spanish)
     {
+        var culture = options.Culture;
+        var policy = new NarrationPolicy(options.ReadStrings, options.SymbolMode,
+            options.SymbolExceptions, options.IdentifierStyle);
+        var language = options.Language ?? "html";
         var tag = statement.Tag ?? string.Empty;
         if (statement.IsClosingTag)
             return spanish ? $"Cierre de etiqueta {tag}." : $"Closing {tag} tag.";
@@ -319,11 +346,14 @@ internal static class StatementNarrator
 
         if (!string.IsNullOrWhiteSpace(statement.Attributes))
         {
-            var attributes = ExpressionNarrator.Narrate(statement.Attributes, culture);
+            var attributes = ExpressionNarrator.NarratePart(null, statement.Attributes, language, culture, policy);
             text += spanish ? $" con atributos {attributes}" : $" with attributes {attributes}";
         }
         if (!string.IsNullOrWhiteSpace(statement.Content))
-            text += spanish ? $", contenido {statement.Content}" : $", content {statement.Content}";
+        {
+            var content = ExpressionNarrator.NarratePart(null, statement.Content, language, culture, policy);
+            text += spanish ? $", contenido {content}" : $", content {content}";
+        }
         text += ".";
 
         if (statement.HasClosingTag)

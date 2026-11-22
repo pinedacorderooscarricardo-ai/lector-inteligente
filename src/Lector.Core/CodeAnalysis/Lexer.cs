@@ -33,14 +33,19 @@ internal sealed class LexerProfile
     public (string Open, string Close)[] BlockComments { get; init; } = [("/*", "*/")];
     public char[] Quotes { get; init; } = ['"', '\''];
     public bool TripleQuotes { get; init; }
+    public bool MultiLineQuotes { get; init; }
     public bool DollarVariables { get; init; }
 
     public static LexerProfile For(string? languageId) => languageId?.ToLowerInvariant() switch
     {
+        // Python no tiene comentarios de bloque: las comillas triples son cadenas
+        // (docstrings incluidos). Registrarlas como BlockComments hacía que el
+        // reconocimiento de comentarios, que va antes que el de cadenas, se las
+        // apropiara y que desaparecieran cuando ReadComments=false.
         "python" => new LexerProfile
         {
             LineComments = ["#"],
-            BlockComments = [("\"\"\"", "\"\"\""), ("'''", "'''")],
+            BlockComments = [],
             TripleQuotes = true
         },
         "sql" => new LexerProfile
@@ -91,7 +96,8 @@ internal sealed class LexerProfile
         {
             LineComments = ["//"],
             BlockComments = [("/*", "*/")],
-            Quotes = ['"', '\'', '`']
+            Quotes = ['"', '\'', '`'],
+            MultiLineQuotes = true // plantillas `...` pueden abarcar líneas
         },
         _ => new LexerProfile
         {
@@ -269,33 +275,111 @@ internal static class SourceLexer
         return tokens;
     }
 
-    /// <summary>Agrupa tokens en instrucciones lógicas sin perder el texto original.</summary>
+    /// <summary>
+    /// Palabras que abren un bloque. Se usan para decidir si una llave pertenece a una
+    /// estructura (y por tanto separa el encabezado del cuerpo) o a un literal (objeto,
+    /// inicializador), que debe permanecer en una sola instrucción.
+    /// </summary>
+    private static readonly HashSet<string> BlockHeaderWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "if", "else", "elif", "for", "while", "do", "switch", "case", "default", "try",
+        "catch", "except", "finally", "with", "class", "interface", "struct", "enum",
+        "record", "def", "function", "fn"
+    };
+
+    /// <summary>
+    /// Agrupa tokens en instrucciones lógicas sin perder el texto original. La separación
+    /// es contextual: respeta paréntesis, corchetes, llaves, cadenas y comentarios (estos
+    /// últimos ya son tokens indivisibles) y distingue el encabezado de un bloque de su
+    /// cuerpo, incluso cuando ambos están en la misma línea.
+    /// </summary>
     public static List<CodeStatementSpan> SplitStatements(string source, IReadOnlyList<CodeToken> tokens)
     {
         var statements = new List<CodeStatementSpan>();
         var current = new List<CodeToken>();
-        var depth = 0;
+        var parenDepth = 0;
+        // Por cada '{' se guarda si abre un bloque de control/función o un literal.
+        var braces = new List<bool>();
+        var literalBraces = 0;
 
         foreach (var token in tokens)
         {
             if (token.Kind == CodeTokenKind.NewLine)
             {
                 var meaningful = LastMeaningful(current);
-                if (depth == 0 && (meaningful is null || !Continues(meaningful)))
+                if (parenDepth == 0 && (meaningful is null || !Continues(meaningful)))
                     Flush(source, current, statements);
                 continue;
             }
 
             if (token.Is("(") || token.Is("["))
-                depth++;
+                parenDepth++;
             else if (token.Is(")") || token.Is("]"))
-                depth = Math.Max(0, depth - 1);
+                parenDepth = Math.Max(0, parenDepth - 1);
+
+            if (token.Is("{"))
+            {
+                var isBlock = IsBlockHeader(current);
+                braces.Add(isBlock);
+                if (!isBlock) literalBraces++;
+                current.Add(token);
+                if (isBlock)
+                    Flush(source, current, statements); // el encabezado termina en '{'
+                continue;
+            }
+
+            if (token.Is("}"))
+            {
+                var wasBlock = braces.Count > 0 && braces[^1];
+                if (braces.Count > 0) braces.RemoveAt(braces.Count - 1);
+                if (!wasBlock && literalBraces > 0) literalBraces--;
+                // El cuerpo de un bloque de una sola línea se cierra antes de la llave:
+                // 'if (a) { uno(); }' -> encabezado, 'uno();' y '}'.
+                if (wasBlock && HasMeaningful(current))
+                    Flush(source, current, statements);
+                current.Add(token);
+                if (wasBlock)
+                    Flush(source, current, statements);
+                continue;
+            }
+
+            // ';' separa instrucciones salvo dentro de paréntesis (for) o de literales.
+            if (token.Is(";") && parenDepth == 0 && literalBraces == 0)
+            {
+                current.Add(token);
+                Flush(source, current, statements);
+                continue;
+            }
 
             current.Add(token);
         }
 
         Flush(source, current, statements);
         return statements;
+    }
+
+    private static bool IsBlockHeader(List<CodeToken> current)
+    {
+        var first = FirstMeaningful(current);
+        if (first is null) return false;
+        if (BlockHeaderWords.Contains(first.Text)) return true;
+        var last = LastMeaningful(current);
+        // Funciones, métodos, switch y flechas: '... ) {' / '... => {' / '... : {'.
+        return last is not null && (last.Is(")") || last.Is(":") || last.Is("=>"));
+    }
+
+    private static bool HasMeaningful(List<CodeToken> tokens)
+    {
+        foreach (var token in tokens)
+            if (token.Kind != CodeTokenKind.Comment) return true;
+        return false;
+    }
+
+    private static CodeToken? FirstMeaningful(List<CodeToken> tokens)
+    {
+        foreach (var token in tokens)
+            if (token.Kind != CodeTokenKind.Comment) return token;
+        return null;
     }
 
     private static void Flush(string source, List<CodeToken> current, List<CodeStatementSpan> statements)
@@ -349,7 +433,10 @@ internal static class SourceLexer
         var i = start;
         var prefixEnd = i;
         while (prefixEnd < source.Length && StringPrefixCharacters.IndexOf(source[prefixEnd]) >= 0) prefixEnd++;
-        var verbatim = source[start..prefixEnd].Contains('@');
+        var prefix = source[start..prefixEnd];
+        // '@' (C#) y 'r' (Python) desactivan las secuencias de escape.
+        var verbatim = prefix.Contains('@');
+        var raw = verbatim || prefix.Contains('r') || prefix.Contains('R');
         var quote = source[prefixEnd];
         var triple = profile.TripleQuotes && prefixEnd + 2 < source.Length &&
                      source[prefixEnd + 1] == quote && source[prefixEnd + 2] == quote;
@@ -359,9 +446,16 @@ internal static class SourceLexer
 
         while (i < source.Length)
         {
-            if (source[i] == '\\' && i + 1 < source.Length)
+            if (!raw && source[i] == '\\' && i + 1 < source.Length)
             {
                 if (source[i + 1] == '\r' || source[i + 1] == '\n') newLines++;
+                i += 2;
+                continue;
+            }
+            // En cadenas textuales de C# una comilla doblada es una comilla literal,
+            // no el final de la cadena (@"di ""hola""").
+            if (verbatim && source[i] == quote && i + 1 < source.Length && source[i + 1] == quote)
+            {
                 i += 2;
                 continue;
             }
@@ -371,7 +465,8 @@ internal static class SourceLexer
                 i += quoteLength;
                 return (source[start..i], i, newLines);
             }
-            if (!triple && !verbatim && (source[i] == '\r' || source[i] == '\n'))
+            if (!triple && !verbatim && !profile.MultiLineQuotes &&
+                (source[i] == '\r' || source[i] == '\n'))
                 break; // cadena sin cerrar: se conserva el contenido disponible
             if (source[i] == '\n') newLines++;
             i++;

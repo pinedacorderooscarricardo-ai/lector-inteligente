@@ -14,6 +14,7 @@ internal sealed record ParsedStatement(
     string? Value = null,
     IReadOnlyList<CodeToken>? ValueTokens = null,
     IReadOnlyList<string>? Parts = null,
+    IReadOnlyList<IReadOnlyList<CodeToken>>? PartTokens = null,
     string? Target = null,
     string? Operator = null,
     IReadOnlyList<string>? Parameters = null,
@@ -65,8 +66,8 @@ internal static class CodeStructureParser
 
     private static readonly HashSet<string> BlockKinds = new(StringComparer.Ordinal)
     {
-        "if", "elseif", "else", "for", "while", "switch", "case", "def", "function", "class",
-        "try", "catch", "with", "property"
+        "if", "elseif", "else", "for", "foreach", "while", "do", "switch", "case", "def",
+        "function", "class", "try", "catch", "finally", "with", "property"
     };
 
     public static List<ParsedStatement> Parse(string source, IReadOnlyList<CodeStatementSpan> spans,
@@ -79,8 +80,9 @@ internal static class CodeStructureParser
         var pendingBlock = false;
         var lineStarts = BuildLineStarts(source);
 
-        foreach (var span in spans)
+        for (var spanIndex = 0; spanIndex < spans.Count; spanIndex++)
         {
+            var span = spans[spanIndex];
             var indent = IndentOf(source, lineStarts, span.Line);
             var allComment = span.Tokens.Count > 0 && span.Tokens.All(t => t.Kind == CodeTokenKind.Comment);
             var codeTokens = allComment
@@ -119,6 +121,7 @@ internal static class CodeStructureParser
             }
 
             ParsedStatement? parsed;
+            ParsedStatement? inlineSuite = null;
             if (span.Line == 1 && span.Text.TrimStart().StartsWith("#!", StringComparison.Ordinal))
             {
                 parsed = new ParsedStatement(span.Line, span.Text, "shebang", span.Tokens,
@@ -144,14 +147,32 @@ internal static class CodeStructureParser
                     var skip = 0;
                     while (skip < classifyTokens.Length && classifyTokens[skip].Is("}")) skip++;
                     if (skip > 0) classifyTokens = Slice(classifyTokens, skip, classifyTokens.Length).ToArray();
+
+                    // Un método puede cerrar su cabecera con ')' en una línea y abrir
+                    // la llave en la siguiente. La llave sintética solo se usa para
+                    // clasificar; la profundidad real se calcula con los tokens reales.
+                    if (classifyTokens.Length > 0 && classifyTokens[^1].Is(")") &&
+                        NextSpanOpensBlock(spans, spanIndex))
+                    {
+                        var previous = classifyTokens[^1];
+                        var extended = new CodeToken[classifyTokens.Length + 1];
+                        for (var k = 0; k < classifyTokens.Length; k++) extended[k] = classifyTokens[k];
+                        extended[^1] = new CodeToken(CodeTokenKind.Delimiter, "{", previous.Line,
+                            previous.End, previous.End);
+                        classifyTokens = extended;
+                    }
                 }
                 parsed = Classify(span, classifyTokens, language);
                 if (parsed is null) continue; // estructura puramente estructural
                 parsed = parsed with { CommentTail = span.CommentTail is null ? null : CommentText(span.CommentTail) };
+                if (indentation)
+                    inlineSuite = TryInlineSuite(source, span, codeTokens, parsed, language);
             }
 
             parsed = parsed with { Depth = depth };
             result.Add(parsed);
+            if (inlineSuite is not null)
+                result.Add(inlineSuite with { Depth = depth + 1 });
 
             if (indentation && BlockKinds.Contains(parsed.Kind) && span.Tokens.Count > 0 &&
                 span.Tokens[span.Tokens.Count - 1].Is(":"))
@@ -159,6 +180,50 @@ internal static class CodeStructureParser
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// En Python y Bash una estructura puede llevar su cuerpo en la misma línea después
+    /// de ':' ('if activo: ejecutar()'). Esa instrucción interior se conserva como una
+    /// estructura anidada en lugar de descartarse al narrar el encabezado.
+    /// </summary>
+    private static ParsedStatement? TryInlineSuite(string source, CodeStatementSpan span,
+        IReadOnlyList<CodeToken> codeTokens, ParsedStatement header, string? language)
+    {
+        if (!BlockKinds.Contains(header.Kind) || codeTokens.Count == 0) return null;
+
+        var depth = 0;
+        var colon = -1;
+        for (var i = 0; i < codeTokens.Count; i++)
+        {
+            if (codeTokens[i].Is("(") || codeTokens[i].Is("[") || codeTokens[i].Is("{")) depth++;
+            else if (codeTokens[i].Is(")") || codeTokens[i].Is("]") || codeTokens[i].Is("}"))
+                depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && codeTokens[i].Is(":")) { colon = i; break; }
+        }
+        if (colon <= 0 || colon >= codeTokens.Count - 1) return null;
+
+        var inline = Slice(codeTokens, colon + 1, codeTokens.Count);
+        if (inline.Count == 0 || inline.All(t => t.Kind == CodeTokenKind.Delimiter)) return null;
+
+        var first = inline[0];
+        var last = inline[^1];
+        var text = last.End <= source.Length && first.Start <= last.End
+            ? source[first.Start..last.End]
+            : string.Join(" ", inline.Select(t => t.Text));
+        return Classify(new CodeStatementSpan(span.Line, text, inline), inline, language);
+    }
+
+    /// <summary>Indica si la siguiente instrucción comienza con la llave de apertura del bloque.</summary>
+    private static bool NextSpanOpensBlock(IReadOnlyList<CodeStatementSpan> spans, int index)
+    {
+        if (index + 1 >= spans.Count) return false;
+        foreach (var token in spans[index + 1].Tokens)
+        {
+            if (token.Kind == CodeTokenKind.Comment) continue;
+            return token.Is("{");
+        }
+        return false;
     }
 
     private static ParsedStatement? Classify(CodeStatementSpan span, IReadOnlyList<CodeToken> tokens,
@@ -232,9 +297,10 @@ internal static class CodeStructureParser
                     var separator = inside.FirstOrDefault(t => t.Is(";"));
                     if (separator is not null)
                     {
-                        var parts = SplitParts(inside, ";");
+                        var parts = SplitParts(inside, ";").Take(3).ToArray();
                         return new ParsedStatement(span.Line, span.Text, "for", tokens,
-                            Parts: parts.Take(3).Select(p => JoinSpaced(p)).ToArray());
+                            Parts: parts.Select(p => JoinSpaced(p)).ToArray(),
+                            PartTokens: parts);
                     }
                     var ofIndex = FindIndex(inside, t => t.IsWord("of") || t.IsWord("in"));
                     if (ofIndex >= 0)

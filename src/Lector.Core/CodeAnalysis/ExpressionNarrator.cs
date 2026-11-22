@@ -148,6 +148,20 @@ public static class ExpressionNarrator
     }
 
     /// <summary>
+    /// Narra una parte ya separada por el parser (por ejemplo, las tres expresiones de un
+    /// bucle) reutilizando exactamente la política del llamador. Si no hay tokens se
+    /// tokeniza el texto con el perfil del lenguaje para no perder cadenas ni operadores.
+    /// </summary>
+    internal static string NarratePart(IReadOnlyList<CodeToken>? tokens, string? text, string? language,
+        ProcessingCulture culture, NarrationPolicy policy)
+    {
+        var source = tokens ?? (string.IsNullOrWhiteSpace(text)
+            ? Array.Empty<CodeToken>()
+            : SourceLexer.Tokenize(text, language));
+        return NarrateTokens(source, culture, policy);
+    }
+
+    /// <summary>
     /// Pronuncia un identificador respetando mayúsculas, acrónimos y números, sin
     /// cambiar su significado. Los nombres muy largos se conservan para no generar
     /// una lectura interminable.

@@ -125,3 +125,26 @@ Informe detallado: [`informes/analizador-inteligente-codigo.md`](informes/analiz
 analizador es léxico/estructural y heurístico; las limitaciones por lenguaje están
 en la matriz del informe. No se ejecuta código en ningún caso.
 
+---
+
+## Actualización PROMPT 04.1 (2026-11-22) — reparación integral del analizador
+
+Informe detallado: [`informes/reparacion-analizador-prompt04-1.md`](informes/reparacion-analizador-prompt04-1.md).
+
+| Área | Estado | Evidencia |
+|---|---|---|
+| Lexer | ✅ Corregido | Los docstrings triples de Python son `String` (no `Comment`) y sobreviven a `ReadComments=false`; nueva separación contextual por `;` y llaves; cadenas crudas, multilínea y con escapes conservadas. |
+| Parser estructural | ✅ Corregido | Bucles con tres expresiones en `PartTokens`; bloques y suites de una línea; llave sintética para métodos multilínea; `foreach` añadido a `BlockKinds` con anidamiento correcto. |
+| Narrador | ✅ Corregido | La tercera expresión del `for` ya se narra; todas las expresiones usan la política real (`SymbolMode`, `SymbolExceptions`, `ReadStrings`, `IdentifierStyle`, cultura); HTML usa la misma política. |
+| Integridad | ✅ Corregido | Contenido no reconocido con reserva; instrucciones interiores conservadas en `Original` y narradas; sin pérdidas silenciosas documentadas. |
+| Compilación | ✅ Verificada | `dotnet build src/Lector.Core/Lector.Core.csproj`: **0 errores, 0 advertencias**. |
+| Reproducción de defectos | ✅ Realizada | Suite nueva ejecutada contra las versiones `HEAD`: **15/23 fallos**; con las correcciones: **23/23**. Archivos restaurados automáticamente. |
+| Pruebas núcleo | ✅ **214/214** | Antes: 191/191. Nuevas: 23 en `CodeAnalysisRepairTests`. |
+| Pruebas infraestructura | ✅ **38/38** | Sin cambios (38/38). |
+| Offline / multiplataforma | ✅ Intacto | Sin nuevas dependencias ni llamadas de red; sin cambios en adaptadores Windows/Android ni en el motor de audio. |
+| Plataformas y audio real | ⚠️ Sin verificar | Sigue sin haber workloads MAUI/Android, JDK ni dispositivo; limitación preexistente, no introducida por esta reparación. |
+
+**Advertencia transitoria resuelta:** al ejecutar las dos suites en paralelo apareció
+`MSB3026` por bloqueo del `Lector.Core.dll` compartido; la compilación secuencial
+posterior dio 0 advertencias. No es un defecto del código.
+
