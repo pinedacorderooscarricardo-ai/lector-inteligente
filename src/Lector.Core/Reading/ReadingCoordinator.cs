@@ -47,13 +47,23 @@ public sealed class ReadingCoordinator
     public PreparedReading Prepare(ReadingRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var detection = LanguageDetector.DetectDetailed(request.Content, request.CodeOptions?.FileName);
+        // En modo automático solo se interpreta como código si la evidencia supera el
+        // umbral: la prosa que menciona palabras clave no debe cambiar de modalidad.
         var isCode = request.Kind == ReadingInputKind.Code ||
-                     (request.Kind == ReadingInputKind.Auto && LanguageDetector.Detect(request.Content) != "text");
+                     (request.Kind == ReadingInputKind.Auto &&
+                      (detection.IsCodeLike || LanguageDetector.LooksLikeCode(request.Content)));
 
         if (isCode)
         {
-            var codeOptions = request.CodeOptions ?? new CodeReadingOptions();
+            var codeOptions = (request.CodeOptions ?? new CodeReadingOptions()).Clone();
             codeOptions.Mode = request.CodeMode;
+            if (request.TextOptions is not null)
+            {
+                codeOptions.Culture = request.TextOptions.Culture;
+                codeOptions.SymbolMode = request.TextOptions.SymbolMode;
+                codeOptions.SymbolExceptions = request.TextOptions.SymbolExceptions;
+            }
             var result = _codeEngine.Read(request.Content, codeOptions);
             var processed = _textProcessor.Process(result.Narration, request.TextOptions);
             var notes = result.Notes.Concat(processed.Notes).ToArray();
@@ -64,16 +74,26 @@ public sealed class ReadingCoordinator
         return new PreparedReading(plain.SpokenText, "text", plain.Notes, false, request.Playback);
     }
 
+    /// <summary>Preparación fuera del hilo de interfaz para documentos extensos.</summary>
+    public async Task<PreparedReading> PrepareAsync(ReadingRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Content.Length < 16_000)
+            return Prepare(request);
+        return await Task.Run(() => Prepare(request), ct).ConfigureAwait(false);
+    }
+
     public Task PlayAsync(PreparedReading reading, CancellationToken ct = default)
     {
         var playback = reading.PlaybackRequest ?? new PlaybackRequest(reading.SpokenText);
         return _playback.PlayAsync(playback with { SpokenText = reading.SpokenText }, ct);
     }
 
-    public Task PlayAsync(ReadingRequest request, CancellationToken ct = default)
+    public async Task PlayAsync(ReadingRequest request, CancellationToken ct = default)
     {
-        var prepared = Prepare(request);
+        ArgumentNullException.ThrowIfNull(request);
+        var prepared = await PrepareAsync(request, ct).ConfigureAwait(false);
         var playback = request.Playback ?? new PlaybackRequest(prepared.SpokenText);
-        return _playback.PlayAsync(playback with { SpokenText = prepared.SpokenText }, ct);
+        await _playback.PlayAsync(playback with { SpokenText = prepared.SpokenText }, ct).ConfigureAwait(false);
     }
 }

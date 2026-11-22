@@ -28,7 +28,7 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 | 4. Sistema de voces | ✅ Implementado | `VoiceId` resuelto contra el motor nativo; velocidad/tono/volumen aplicados; verificación real por síntesis de prueba con caché; perfiles persistidos y aplicables desde la UI; voces de red no marcadas como offline. |
 | 5. Símbolos | ✅ Implementado y probado | Catálogo ampliado (paréntesis, corchetes, llaves, comillas, barras, guiones, operadores y signos matemáticos); tres modos coherentes; negativos, decimales, identificadores, URLs, correos y cadenas protegidos; prueba por carácter. |
 | 6. Configuración en UI | ✅ Implementado | `SymbolMode`, `EmojiMode`, `NumberMode`, `CodeReadingMode`, `SelectedVoice`, `ReadingRate`, `ReadingCulture` enlazados y propagados a los procesadores; botones Pausa/Reanudación. |
-| 7. Analizador de código | ✅ Mejorado | Unión de instrucciones multilínea, profundidad de bloques, declaraciones de variables, operadores compuestos, fallback técnico sin inventar significados; mantiene modos natural/explicación y ADR-0002. |
+| 7. Analizador de código | ✅ Mejorado (PROMPT 04) | Lexer propio, parser estructural sobre tokens, detección con confianza/ambigüedad para 14 lenguajes, cadenas y comentarios indivisibles, modos natural/explicación/técnico, caché LRU y lectura asíncrona. Ver [`informes/analizador-inteligente-codigo.md`](informes/analizador-inteligente-codigo.md). |
 | 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode); archivo original intacto. PDF escaneado/cifrado se rechaza con mensaje explícito. |
 | 9. Pruebas | ✅ Ampliadas | 138 pruebas automatizadas (122 núcleo + 16 infraestructura): audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline y perfiles. |
 | 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` y script actualizados; **10 directorios bin/obj eliminados** (0 restantes). |
@@ -103,3 +103,25 @@ Informe detallado: [`informes/motor-audio-continuo.md`](informes/motor-audio-con
 
 **No se afirma ausencia de silencios:** no hay captura de audio real. Las mediciones
 registradas son de lógica de motor con reproductores simulados.
+
+---
+
+## Actualización PROMPT 04 (2026-11-22) — analizador inteligente de código
+
+Informe detallado: [`informes/analizador-inteligente-codigo.md`](informes/analizador-inteligente-codigo.md).
+
+| Área | Estado | Evidencia |
+|---|---|---|
+| Detección de lenguaje | ✅ Implementado | Evidencias ponderadas (extensión, shebang, palabras, sintaxis, contexto), confianza, segundo candidato y ambigüedad para 14 lenguajes; sin evidencia devuelve `text`. |
+| Lexer | ✅ Implementado | Cadenas y comentarios como tokens indivisibles; operadores por longitud; perfiles por lenguaje; agrupación de instrucciones con equilibrio de paréntesis. |
+| Parser estructural | ✅ Implementado | Clases, funciones, condicionales, bucles, excepciones, importaciones, variables, asignaciones, llamadas, SQL, HTML/XML, CSS, JSON y Bash; profundidad por llaves o indentación; reserva sin inventar significado. |
+| Narración | ✅ Implementado | Modos natural, explicación y técnico; pronunciación de identificadores; tabla de operadores; respeto de `ReadComments`, `ReadStrings`, `SymbolMode` y `SymbolExceptions`. |
+| Rendimiento | ✅ Implementado | Caché LRU de 8 resultados con clave SHA-256 de todas las opciones; `ReadAsync` para fuentes ≥ 16 000 caracteres; `ReadingCoordinator.PrepareAsync`. |
+| Importación | ✅ Implementado | `.sh`, `.bash` y `.zsh` aceptados como texto/código. |
+| Pruebas | ✅ Completadas en `net10.0` | Núcleo **191/191** (antes 149), infraestructura **38/38**. Filtro de código: 122/122. |
+| Plataformas | ⚠️ Sin verificar | Sigue sin haber workloads MAUI/Android, JDK ni dispositivo; no se probó audio real. |
+
+**Soporte honesto:** no se declara ningún lenguaje con soporte “completo”. El
+analizador es léxico/estructural y heurístico; las limitaciones por lenguaje están
+en la matriz del informe. No se ejecuta código en ningún caso.
+

@@ -109,8 +109,7 @@ public class RequirementsCoverageTests
         var result = _code.Read(code, new CodeReadingOptions { Language = "python" });
 
         Assert.Contains("resultado", result.Narration);
-        Assert.Contains(" a ", result.Narration);
-        Assert.Contains(" b ", result.Narration);
+        Assert.Contains("funcion a b", result.Narration);
     }
 
     [Theory]
@@ -118,6 +117,10 @@ public class RequirementsCoverageTests
     [InlineData("x: int = 3;", "x")]
     [InlineData("int total = 5;", "total")]
     [InlineData("var nombre = \"Ana\";", "nombre")]
+    [InlineData("public int total = 5;", "total")]
+    [InlineData("private readonly string nombre = \"Ana\";", "nombre")]
+    [InlineData("List<int> datos = new();", "datos")]
+    [InlineData("int[] valores = new int[3];", "valores")]
     public void DetectsVariableDeclarations(string code, string name)
     {
         var result = _code.Read(code, new CodeReadingOptions { Language = "csharp" });

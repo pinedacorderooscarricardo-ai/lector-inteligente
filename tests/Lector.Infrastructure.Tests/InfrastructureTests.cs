@@ -73,6 +73,23 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public async Task DocumentImporter_DetectsBashCode()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.sh");
+        File.WriteAllText(path, "#!/bin/bash\necho \"hola\"");
+        try
+        {
+            var document = await DocumentImporter.ImportAsync(path);
+            Assert.True(document.IsCode);
+            Assert.Contains("echo", document.Content);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task VoiceManager_RejectsRemoteVoicesAsDefault()
     {
         using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));

@@ -59,9 +59,35 @@ public sealed class CodeReadingOptions
     /// <summary>Lenguaje forzado; si es null se detecta automáticamente.</summary>
     public string? Language { get; set; }
 
+    /// <summary>Nombre de archivo opcional: la extensión se usa como evidencia de detección.</summary>
+    public string? FileName { get; set; }
+
     /// <summary>Si se leen los comentarios como texto normal.</summary>
     public bool ReadComments { get; set; } = true;
 
     /// <summary>Si se narran las cadenas de texto literalmente.</summary>
     public bool ReadStrings { get; set; } = true;
+
+    /// <summary>Preferencia del usuario para pronunciar identificadores compuestos.</summary>
+    public IdentifierPronunciation IdentifierStyle { get; set; } = IdentifierPronunciation.Natural;
+
+    /// <summary>Modo de símbolos configurado por el usuario, aplicado también al código.</summary>
+    public SymbolMode SymbolMode { get; set; } = Lector.Shared.Enums.SymbolMode.Interpret;
+
+    /// <summary>Símbolos que el usuario quiere pronunciar literalmente.</summary>
+    public IReadOnlySet<string> SymbolExceptions { get; set; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Copia independiente para no mutar las opciones del llamador.</summary>
+    public CodeReadingOptions Clone() => new()
+    {
+        Mode = Mode,
+        Culture = Culture,
+        Language = Language,
+        FileName = FileName,
+        ReadComments = ReadComments,
+        ReadStrings = ReadStrings,
+        IdentifierStyle = IdentifierStyle,
+        SymbolMode = SymbolMode,
+        SymbolExceptions = SymbolExceptions
+    };
 }

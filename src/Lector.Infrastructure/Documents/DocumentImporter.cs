@@ -11,7 +11,7 @@ public static class DocumentImporter
     {
         ".txt", ".md", ".markdown", ".csv", ".log", ".json", ".xml", ".html", ".htm", ".css",
         ".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".c", ".h", ".cpp", ".hpp", ".cs",
-        ".php", ".sql", ".yml", ".yaml", ".ini", ".cfg"
+        ".php", ".sql", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".ini", ".cfg"
     };
 
     private static readonly HashSet<string> StructuredExtensions = new(StringComparer.OrdinalIgnoreCase)

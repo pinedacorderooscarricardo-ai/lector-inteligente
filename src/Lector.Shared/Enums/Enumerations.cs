@@ -36,6 +36,16 @@ public enum NumberMode
     Verbatim
 }
 
+/// <summary>Estrategia para pronunciar identificadores del código fuente.</summary>
+public enum IdentifierPronunciation
+{
+    /// <summary>Separa palabras en nombres compuestos: 'nombreUsuario' -> 'nombre usuario'.</summary>
+    Natural,
+
+    /// <summary>Conserva el identificador original sin dividirlo.</summary>
+    Verbatim
+}
+
 /// <summary>Modo de narración del código fuente.</summary>
 public enum CodeReadingMode
 {
