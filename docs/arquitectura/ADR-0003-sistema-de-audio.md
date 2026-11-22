@@ -16,10 +16,12 @@ pregeneración) estaba desconectado y `MauiSpeechEngine.SynthesizeAsync` lanzaba
 1. **Windows:** `IPlatformAudioSynthesizer` se implementa con
    `Windows.Media.SpeechSynthesis.SpeechSynthesizer.SynthesizeTextToStreamAsync`.
    El audio se devuelve como `System.IO.Stream` sobre el `IRandomAccessStream`
-   nativo, sin archivos temporales. `SpeechSynthesizerOptions.AppendedSilence` y
-   `PunctuationSilence` se fijan en cero para eliminar pausas artificiales entre
-   fragmentos. La salida usa `Windows.Media.Playback.MediaPlayer`, que expone
-   posición real, pausa y reanudación.
+   nativo, sin archivos temporales. `SpeechSynthesizerOptions.AppendedSilence` se
+   fija en cero para eliminar el silencio artificial añadido tras cada síntesis.
+   `PunctuationSilence` **no se modifica**: es una pausa lingüística exigida por la
+   puntuación del texto (corrección de PROMPT 03; ver enmienda al final).
+   La salida usa `Windows.Media.Playback.MediaPlayer`, que expone posición real,
+   pausa y reanudación.
 2. **Android:** `TextToSpeech` no ofrece búfer, por lo que se usa
    `SynthesizeToFile` en la carpeta de caché de la app. El archivo se entrega como
    `TempAudioFileStream` (se borra al liberarse) y se barren los huérfanos al
@@ -61,3 +63,17 @@ pregeneración) estaba desconectado y `MauiSpeechEngine.SynthesizeAsync` lanzaba
 - Negativo: los adaptadores nativos no se han compilado ni probado en dispositivo
   porque este entorno no tiene workloads MAUI/Android ni JDK. No se declaran
   terminados.
+
+## Enmienda (PROMPT 03, 2026-11-21)
+
+- Se sustituye la máquina de estados implícita por `PlaybackStateMachine` con
+  generación por sesión y estados explícitos (`Initializing`, `Buffering`,
+  `Stopping`, `Completed`, `Error`). `Completed` solo se publica si no queda audio
+  en la cola.
+- Se añade `AdaptivePrefetchController`: el número de fragmentos preparados se
+  adapta a `ceil(Ts/Tp)` dentro de 1…8, con el canal acotado como límite duro.
+- La cancelación del token del llamador también detiene la salida y la síntesis
+  nativas; antes solo cancelaba los `await`.
+- Los errores de `MediaPlayer` (Android `OnError`, Windows `MediaFailed`) se
+  propagan al motor en lugar de interpretarse como finalización correcta.
+- Detalle completo y mediciones: [`../informes/motor-audio-continuo.md`](../informes/motor-audio-continuo.md).

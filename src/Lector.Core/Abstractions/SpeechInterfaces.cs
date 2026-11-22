@@ -76,6 +76,16 @@ public interface ISpeechPlaybackEngine : IAsyncDisposable
     event EventHandler<SpeechError>? ErrorOccurred;
 }
 
+/// <summary>
+/// Capacidad opcional de un reproductor para exponer mediciones de su última sesión.
+/// No se añade a <see cref="ISpeechPlaybackEngine"/> para no romper implementaciones
+/// existentes: los consumidores que quieran métricas consultan esta interfaz.
+/// </summary>
+public interface IPlaybackMetricsProvider
+{
+    PlaybackMetrics CurrentMetrics { get; }
+}
+
 /// <summary>Solicitud de reproducción continua.</summary>
 public sealed record PlaybackRequest(
     string SpokenText,

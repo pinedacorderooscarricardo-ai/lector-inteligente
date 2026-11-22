@@ -1,4 +1,5 @@
 #if WINDOWS
+using System.Diagnostics;
 using Lector.Core.Abstractions;
 using Windows.Media.Core;
 using Windows.Media.Playback;
@@ -16,11 +17,21 @@ public sealed class WindowsAudioOutput : IAudioOutput
     private readonly SemaphoreSlim _gate = new(1, 1);
     private TaskCompletionSource? _ended;
     private MemoryStream? _ownedBuffer;
+    private MediaSource? _currentSource;
     private bool _disposed;
+    private long _prepareTicks;
+    private long _startTicks;
+    private int _playbackErrors;
 
     public WindowsAudioOutput()
     {
         _player.MediaEnded += (_, _) => Complete();
+        _player.MediaFailed += (_, args) =>
+        {
+            Interlocked.Increment(ref _playbackErrors);
+            Fail(new InvalidOperationException(
+                $"Error del reproductor de Windows: {args.ErrorMessage} (código {args.ErrorCode})."));
+        };
         _player.PlaybackSession.PlaybackStateChanged += (session, _) =>
         {
             if (session.PlaybackState == MediaPlaybackState.Ended)
@@ -31,6 +42,15 @@ public sealed class WindowsAudioOutput : IAudioOutput
     public bool IsPlaying => _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
     public TimeSpan Position => _player.PlaybackSession.Position;
     public TimeSpan Duration => _player.PlaybackSession.NaturalDuration;
+
+    /// <summary>Duración de la última preparación de fuente (medición en dispositivo).</summary>
+    public TimeSpan LastPrepareDuration => TimeSpan.FromTicks(Interlocked.Read(ref _prepareTicks));
+
+    /// <summary>Duración del último inicio de reproducción.</summary>
+    public TimeSpan LastStartLatency => TimeSpan.FromTicks(Interlocked.Read(ref _startTicks));
+
+    /// <summary>Errores notificados por MediaPlayer desde el inicio.</summary>
+    public int PlaybackErrors => Volatile.Read(ref _playbackErrors);
 
     public async Task PlayAsync(Stream audio, CancellationToken ct = default)
     {
@@ -51,12 +71,19 @@ public sealed class WindowsAudioOutput : IAudioOutput
             }
             memory.Position = 0;
 
+            var prepareClock = Stopwatch.StartNew();
             var source = MediaSource.CreateFromStream(memory.AsRandomAccessStream(), "audio/wav");
             _player.SetMediaSource(source);
+            _currentSource = source;
+            prepareClock.Stop();
+            Interlocked.Exchange(ref _prepareTicks, prepareClock.ElapsedTicks);
 
             _ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var registration = ct.Register(Complete);
+            var startClock = Stopwatch.StartNew();
             _player.Play();
+            startClock.Stop();
+            Interlocked.Exchange(ref _startTicks, startClock.ElapsedTicks);
             await _ended.Task.WaitAsync(ct).ConfigureAwait(false);
         }
         finally
@@ -83,6 +110,9 @@ public sealed class WindowsAudioOutput : IAudioOutput
 
     public async Task StopAsync(CancellationToken ct = default)
     {
+        // Igual que en Android: se libera la espera antes de tomar el gate para
+        // evitar un bloqueo mutuo con un PlayAsync esperando el final del fragmento.
+        Complete();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -99,6 +129,8 @@ public sealed class WindowsAudioOutput : IAudioOutput
         if (_player.PlaybackSession.PlaybackState != MediaPlaybackState.None)
             _player.Stop();
         Complete();
+        var source = Interlocked.Exchange(ref _currentSource, null);
+        source?.Dispose();
         ReleaseOwnedBuffer();
     }
 
@@ -112,6 +144,12 @@ public sealed class WindowsAudioOutput : IAudioOutput
     {
         var pending = Interlocked.Exchange(ref _ended, null);
         pending?.TrySetResult();
+    }
+
+    private void Fail(Exception error)
+    {
+        var pending = Interlocked.Exchange(ref _ended, null);
+        pending?.TrySetException(error);
     }
 
     private static async Task<MemoryStream> CopyAsync(Stream source, CancellationToken ct)

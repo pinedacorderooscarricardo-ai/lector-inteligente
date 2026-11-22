@@ -192,9 +192,13 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         options.AudioPitch = _pitch;
         options.AudioVolume = _volume;
 
-        // Clave para la continuidad: el motor no añade silencios entre fragmentos.
+        // AppendedSilence es un silencio artificial AÑADIDO tras cada síntesis: se
+        // elimina porque provoca un hueco entre fragmentos.
         options.AppendedSilence = TimeSpan.Zero;
-        options.PunctuationSilence = TimeSpan.Zero;
+
+        // PunctuationSilence NO se toca: es pausa lingüística (la puntuación del
+        // texto debe seguir sonando natural). Anularla aceleraba la lectura y
+        // eliminaba pausas exigidas por la estructura del contenido.
     }
 
     private void ApplyVoice(string? requestVoiceId = null, string? culture = null)

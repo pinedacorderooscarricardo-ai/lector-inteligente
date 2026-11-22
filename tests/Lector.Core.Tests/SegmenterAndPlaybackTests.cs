@@ -51,7 +51,7 @@ public class SegmenterAndPlaybackTests
         Assert.True(engine.SynthesisCount == output.Played.Count,
             $"Síntesis={engine.SynthesisCount}, reproducciones={output.Played.Count}, eventos={string.Join(" | ", events)}");
         Assert.Equal(1, engine.MaxConcurrentSynthesis);
-        await WaitForStateAsync(playback, PlaybackState.Stopped);
+        await WaitForTerminalAsync(playback);
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public class SegmenterAndPlaybackTests
             .Select(s => "WAV:" + s.Text).ToArray();
 
         await playback.PlayAsync(new PlaybackRequest(text, MaxFragmentLength: 60));
-        await WaitForStateAsync(playback, PlaybackState.Stopped);
+        await WaitForTerminalAsync(playback);
 
         Assert.Equal(expected, output.Played);
         Assert.Equal(expected.Length, output.Played.Distinct(StringComparer.Ordinal).Count());
@@ -96,7 +96,7 @@ public class SegmenterAndPlaybackTests
         var playback = new SpeechPlaybackEngine(engine, output);
 
         await playback.PlayAsync(new PlaybackRequest("uno dos tres", MaxFragmentLength: 60));
-        await WaitForStateAsync(playback, PlaybackState.Stopped);
+        await WaitForTerminalAsync(playback);
 
         Assert.NotEmpty(output.Played);
         Assert.True(engine.SynthesisAttempts >= 2);
@@ -133,7 +133,7 @@ public class SegmenterAndPlaybackTests
 
         await Task.Delay(20);
         await playback.ResumeAsync();
-        await WaitForStateAsync(playback, PlaybackState.Stopped);
+        await WaitForTerminalAsync(playback);
 
         lock (engine.SpokenTexts)
         {
@@ -217,6 +217,17 @@ public class SegmenterAndPlaybackTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (playback.State != state)
+        {
+            cts.Token.ThrowIfCancellationRequested();
+            await Task.Delay(10, cts.Token);
+        }
+    }
+
+    /// <summary>El motor distingue finalización natural (Completed) de detención (Stopped).</summary>
+    private static async Task WaitForTerminalAsync(ISpeechPlaybackEngine playback)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!PlaybackStateMachine.IsTerminal(playback.State))
         {
             cts.Token.ThrowIfCancellationRequested();
             await Task.Delay(10, cts.Token);

@@ -79,7 +79,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _playback.ErrorOccurred += (_, e) => Status = e.Message;
 
         PlayCommand = new Command(async () => await PlayAsync(), () => !string.IsNullOrWhiteSpace(Text));
-        PauseCommand = new Command(async () => await _playback.PauseAsync(), () => _playback.State == PlaybackState.Playing);
+        PauseCommand = new Command(async () => await _playback.PauseAsync(),
+            () => _playback.State is PlaybackState.Playing or PlaybackState.Buffering or PlaybackState.Preparing);
         ResumeCommand = new Command(async () => await _playback.ResumeAsync(), () => _playback.State == PlaybackState.Paused);
         StopCommand = new Command(async () => await _playback.StopAsync());
         PasteCommand = new Command(async () => await PasteAsync());

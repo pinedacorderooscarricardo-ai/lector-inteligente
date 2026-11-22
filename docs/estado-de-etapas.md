@@ -84,3 +84,22 @@ Diagnóstico previo y detalle de cambios:
 
 **No se declara terminada ninguna plataforma:** el único entorno verificable sigue siendo
 `net10.0` (núcleo, infraestructura y pruebas).
+
+---
+
+## Actualización PROMPT 03 (2026-11-21) — motor de reproducción continua
+
+Informe detallado: [`informes/motor-audio-continuo.md`](informes/motor-audio-continuo.md).
+
+| Área | Estado | Evidencia |
+|---|---|---|
+| Cola y pregeneración | ✅ Implementado | Canal acotado + `AdaptivePrefetchController` (objetivo 1…8) con límite duro de `PrefetchFragments + 1`. |
+| Máquina de estados | ✅ Implementado | `PlaybackStateMachine` con generación; estados nuevos `Initializing`, `Buffering`, `Stopping`, `Completed`, `Error`. |
+| Cancelación y limpieza | ✅ Implementado | `ISpeechEngine.Stop()`, salida nativa detenida también ante cancelación del llamador, drenaje integral de streams. |
+| Métricas | ✅ Implementado | `PlaybackMetrics` + `IPlaybackMetricsProvider`; latencias de preparación/inicio en adaptadores. |
+| Android / Windows | ⚠️ Implementado, sin verificar | Errores nativos propagados, bloqueo mutuo evitado, `MediaSource` liberado, pausa lingüística restaurada; **sin workload ni dispositivo**. |
+| Handoff nativo gapless | ⚠️ No implementado | `SetNextMediaPlayer` / `MediaPlaybackList` requieren validación en dispositivo; riesgo superior al beneficio a ciegas. |
+| Pruebas `Lector.Core.Tests` | ✅ **149/149** | Antes: 131/131. 18 pruebas nuevas de cola, estados, pausa (incluido el último fragmento), cancelación (incluida la del llamador), generaciones, concurrencia y métricas. |
+
+**No se afirma ausencia de silencios:** no hay captura de audio real. Las mediciones
+registradas son de lógica de motor con reproductores simulados.

@@ -49,15 +49,33 @@ public enum CodeReadingMode
     TechnicalFallback
 }
 
-/// <summary>Estado del motor de reproducción.</summary>
+/// <summary>
+/// Estado del motor de reproducción. Los valores originales conservan su numeración para no
+/// romper consumidores ya compilados; los estados nuevos se añaden al final.
+/// </summary>
 public enum PlaybackState
 {
-    Idle,
-    Preparing,
-    Playing,
-    Paused,
-    Stopped,
-    Failed
+    Idle = 0,
+    Preparing = 1,
+    Playing = 2,
+    Paused = 3,
+    Stopped = 4,
+    Failed = 5,
+
+    /// <summary>Se ha aceptado una lectura y se están creando sus recursos.</summary>
+    Initializing = 6,
+
+    /// <summary>La cola se está llenando; todavía no hay audio en salida.</summary>
+    Buffering = 7,
+
+    /// <summary>Detención en curso: se están cancelando síntesis y salida.</summary>
+    Stopping = 8,
+
+    /// <summary>Todos los fragmentos se reprodujeron y no queda audio pendiente.</summary>
+    Completed = 9,
+
+    /// <summary>Error terminal del motor (equivalente semántico de <see cref="Failed"/>).</summary>
+    Error = 10
 }
 
 /// <summary>Género de una voz de síntesis.</summary>

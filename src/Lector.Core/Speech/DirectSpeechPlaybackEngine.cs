@@ -118,7 +118,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 }
             }
             if (!ct.IsCancellationRequested)
-                SetState(PlaybackState.Stopped, string.Empty, _currentFragment, _totalFragments);
+                SetState(PlaybackState.Completed, string.Empty, _currentFragment, _totalFragments);
         }
         catch (OperationCanceledException)
         {

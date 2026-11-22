@@ -1,4 +1,5 @@
 #if ANDROID
+using System.Diagnostics;
 using Android.Media;
 using Lector.Core.Audio;
 using Lector.Core.Abstractions;
@@ -25,6 +26,9 @@ public sealed class AndroidAudioOutput : IAudioOutput
     private TaskCompletionSource? _ended;
     private double _volume = 1.0;
     private bool _disposed;
+    private long _prepareTicks;
+    private long _startTicks;
+    private int _playbackErrors;
 
     public AndroidAudioOutput(IPlatformAudioSynthesizer? synthesizer = null, double volume = 1.0)
     {
@@ -32,11 +36,12 @@ public sealed class AndroidAudioOutput : IAudioOutput
         _volume = Math.Clamp(volume, 0, 1);
         _preparedListener = new PreparedListener(() => Interlocked.Exchange(ref _prepared, null)?.TrySetResult());
         _completionListener = new CompletionListener(Complete);
-        _errorListener = new ErrorListener((_, _, _) =>
+        // Un error durante la reproducción debe fallar la tarea de PlayAsync; señalarla
+        // como "completada" ocultaba el fallo al motor de reproducción.
+        _errorListener = new ErrorListener((_, what, extra) =>
         {
-            Interlocked.Exchange(ref _prepared, null)
-                ?.TrySetException(new InvalidOperationException("Error del reproductor de audio de Android."));
-            Complete();
+            Interlocked.Increment(ref _playbackErrors);
+            Fail(new InvalidOperationException($"Error del reproductor de audio de Android ({what}, extra={extra})."));
             return true;
         });
     }
@@ -44,6 +49,15 @@ public sealed class AndroidAudioOutput : IAudioOutput
     public bool IsPlaying => _player?.IsPlaying == true;
     public TimeSpan Position => TimeSpan.FromMilliseconds(_player?.CurrentPosition ?? 0);
     public TimeSpan Duration => TimeSpan.FromMilliseconds(_player?.Duration ?? 0);
+
+    /// <summary>Duración de la última preparación (medición de latencia en dispositivo).</summary>
+    public TimeSpan LastPrepareDuration => TimeSpan.FromTicks(Interlocked.Read(ref _prepareTicks));
+
+    /// <summary>Duración del último inicio de reproducción.</summary>
+    public TimeSpan LastStartLatency => TimeSpan.FromTicks(Interlocked.Read(ref _startTicks));
+
+    /// <summary>Errores notificados por el reproductor nativo desde el inicio.</summary>
+    public int PlaybackErrors => Volatile.Read(ref _playbackErrors);
 
     public async Task PlayAsync(Stream audio, CancellationToken ct = default)
     {
@@ -77,15 +91,21 @@ public sealed class AndroidAudioOutput : IAudioOutput
             _ended = completed;
 
             using var registration = ct.Register(Complete);
+            var prepareClock = Stopwatch.StartNew();
             player.PrepareAsync();
             await prepared.Task.WaitAsync(ct).ConfigureAwait(false);
+            prepareClock.Stop();
+            Interlocked.Exchange(ref _prepareTicks, prepareClock.ElapsedTicks);
 
             // Si se detuvo mientras se preparaba, Complete() ya señalizó 'completed':
             // no se inicia un fragmento que el usuario canceló.
             if (ct.IsCancellationRequested || completed.Task.IsCompleted)
                 return;
 
+            var startClock = Stopwatch.StartNew();
             player.Start();
+            startClock.Stop();
+            Interlocked.Exchange(ref _startTicks, startClock.ElapsedTicks);
             await completed.Task.WaitAsync(ct).ConfigureAwait(false);
         }
         finally
@@ -112,6 +132,10 @@ public sealed class AndroidAudioOutput : IAudioOutput
 
     public async Task StopAsync(CancellationToken ct = default)
     {
+        // Se despierta primero a la reproducción en curso: si esta espera a que
+        // termine el fragmento, solo puede liberar el semáforo si se le señaliza
+        // antes de intentar tomarlo aquí.
+        Complete();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -160,6 +184,12 @@ public sealed class AndroidAudioOutput : IAudioOutput
     {
         Interlocked.Exchange(ref _ended, null)?.TrySetResult();
         Interlocked.Exchange(ref _prepared, null)?.TrySetResult();
+    }
+
+    private void Fail(Exception error)
+    {
+        Interlocked.Exchange(ref _ended, null)?.TrySetException(error);
+        Interlocked.Exchange(ref _prepared, null)?.TrySetException(error);
     }
 
     public async ValueTask DisposeAsync()

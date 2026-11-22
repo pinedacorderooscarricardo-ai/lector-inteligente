@@ -8,14 +8,36 @@ namespace Lector.Core.Audio;
 /// </summary>
 public sealed class TempAudioFileStream : FileStream
 {
+    private static int _activeCount;
+    private static long _activeBytes;
+    private int _accounted;
+    private long _sizeBytes;
+
     public TempAudioFileStream(string path)
         : base(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.DeleteOnClose)
     {
         FilePath = Path.GetFullPath(path);
+        long size = 0;
+        try { size = new FileInfo(FilePath).Length; }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+
+        if (Interlocked.Exchange(ref _accounted, 1) == 0)
+        {
+            _sizeBytes = Math.Max(0, size);
+            Interlocked.Increment(ref _activeCount);
+            Interlocked.Add(ref _activeBytes, _sizeBytes);
+        }
     }
 
     /// <summary>Ruta del archivo mientras el stream está abierto.</summary>
     public string FilePath { get; }
+
+    /// <summary>Número de temporales vivos en este proceso (diagnóstico de memoria/disco).</summary>
+    public static int ActiveCount => Volatile.Read(ref _activeCount);
+
+    /// <summary>Bytes totales de temporales vivos en este proceso.</summary>
+    public static long ActiveBytes => Volatile.Read(ref _activeBytes);
 
     public override async ValueTask DisposeAsync()
     {
@@ -32,6 +54,7 @@ public sealed class TempAudioFileStream : FileStream
 
     private void DeleteFile()
     {
+        ReleaseAccounting();
         try
         {
             if (File.Exists(FilePath))
@@ -39,13 +62,21 @@ public sealed class TempAudioFileStream : FileStream
         }
         catch (IOException)
         {
-            // El archivo puede estar en uso por el reproductor; se limpiará en el
-            // Barrido inicial de la siguiente sesión.
+            // El archivo puede estar en uso por el reproductor; DeleteOnClose y el
+            // barrido de temporales huérfanos al iniciar la sesión lo terminan limpiando.
         }
         catch (UnauthorizedAccessException)
         {
             // Best-effort: nunca se propaga desde Dispose.
         }
+    }
+
+    private void ReleaseAccounting()
+    {
+        if (Interlocked.Exchange(ref _accounted, 0) != 1)
+            return;
+        Interlocked.Decrement(ref _activeCount);
+        Interlocked.Add(ref _activeBytes, -_sizeBytes);
     }
 
     /// <summary>Elimina temporales huérfanos de sesiones anteriores.</summary>
