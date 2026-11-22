@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             x:Class="Lector.App.Views.MainPage"
+             Title="Lector Inteligente"
+             BackgroundColor="{StaticResource Background}">
+    <ScrollView>
+        <VerticalStackLayout Padding="20" Spacing="12">
+
+            <Label Text="Texto o código a leer" FontAttributes="Bold" />
+            <Editor x:Name="TextEditor"
+                    Placeholder="Pega aquí tu texto o código fuente…"
+                    AutoSize="TextChanges"
+                    MinimumHeightRequest="180"
+                    Text="{Binding Text}" />
+
+            <HorizontalStackLayout Spacing="10">
+                <Button Text="Pegar" Command="{Binding PasteCommand}" />
+                <Button Text="Importar archivo" Command="{Binding ImportCommand}" />
+            </HorizontalStackLayout>
+
+            <Label Text="Modo de lectura" FontAttributes="Bold" />
+            <Picker ItemsSource="{Binding ReadingModes}" SelectedItem="{Binding ReadingMode}" />
+
+            <Label Text="Procesamiento lingüístico" FontAttributes="Bold" />
+            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="6">
+                <Label Text="Símbolos" Grid.Row="0" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="0" Grid.Column="1" ItemsSource="{Binding SymbolModes}" SelectedItem="{Binding SymbolMode}" />
+                <Label Text="Emojis" Grid.Row="1" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="1" Grid.Column="1" ItemsSource="{Binding EmojiModes}" SelectedItem="{Binding EmojiMode}" />
+                <Label Text="Números" Grid.Row="2" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="2" Grid.Column="1" ItemsSource="{Binding NumberModes}" SelectedItem="{Binding NumberMode}" />
+                <Label Text="Código" Grid.Row="3" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="3" Grid.Column="1" ItemsSource="{Binding CodeReadingModes}" SelectedItem="{Binding CodeReadingMode}" />
+            </Grid>
+
+            <Label Text="Voz y reproducción" FontAttributes="Bold" />
+            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="6">
+                <Label Text="Voz local" Grid.Row="0" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="0" Grid.Column="1" ItemsSource="{Binding Voices}" SelectedItem="{Binding SelectedVoice}" />
+                <Label Text="Idioma" Grid.Row="1" Grid.Column="0" VerticalOptions="Center" />
+                <Picker Grid.Row="1" Grid.Column="1" ItemsSource="{Binding ReadingCultures}" SelectedItem="{Binding ReadingCulture}" />
+                <Label Text="Velocidad" Grid.Row="2" Grid.Column="0" VerticalOptions="Center" />
+                <Slider Grid.Row="2" Grid.Column="1" Minimum="0.5" Maximum="2.0" Value="{Binding ReadingRate}" />
+            </Grid>
+
+            <HorizontalStackLayout Spacing="10">
+                <Button Text="Leer" Command="{Binding PlayCommand}" BackgroundColor="{StaticResource PrimaryColor}" TextColor="White" />
+                <Button Text="Pausar" Command="{Binding PauseCommand}" />
+                <Button Text="Reanudar" Command="{Binding ResumeCommand}" />
+                <Button Text="Detener" Command="{Binding StopCommand}" />
+            </HorizontalStackLayout>
+
+            <ProgressBar Progress="{Binding Progress}" />
+            <Label Text="{Binding Status}" FontSize="13" TextColor="Gray" />
+            <Label Text="{Binding CurrentText}" FontSize="14" LineBreakMode="TailTruncation" />
+        </VerticalStackLayout>
+    </ScrollView>
+</ContentPage>

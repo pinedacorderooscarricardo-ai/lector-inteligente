@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lector.Infrastructure</RootNamespace>
+    <AssemblyName>Lector.Infrastructure</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 10.0.15 corrige la dependencia vulnerable de SQLitePCLRaw (CVE-2025-6965). -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lector.Core\Lector.Core.csproj" />
+    <ProjectReference Include="..\Lector.Shared\Lector.Shared.csproj" />
+  </ItemGroup>
+</Project>

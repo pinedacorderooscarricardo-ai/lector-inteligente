@@ -1,0 +1,146 @@
+using System.Text.Json;
+
+namespace Lector.Infrastructure.Storage;
+
+/// <summary>Almacenamiento local SQLite para ajustes, perfiles, historial y posiciones.</summary>
+public sealed class LocalStore : IDisposable
+{
+    private readonly string _connectionString;
+
+    public LocalStore(string databasePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+        var directory = Path.GetDirectoryName(databasePath);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+
+        _connectionString = $"Data Source={databasePath}";
+        Initialize();
+    }
+
+    private void Initialize()
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS Settings (
+                Key TEXT PRIMARY KEY,
+                Value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS Documents (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                Path TEXT NOT NULL UNIQUE,
+                Title TEXT NOT NULL,
+                LastPosition INTEGER NOT NULL DEFAULT 0,
+                AddedAt TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS VoiceProfiles (
+                Id TEXT PRIMARY KEY,
+                Name TEXT NOT NULL,
+                VoiceId TEXT NOT NULL,
+                EngineId TEXT NOT NULL,
+                Rate REAL NOT NULL,
+                Volume REAL NOT NULL,
+                Pitch REAL NOT NULL
+            );
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    public void SetSetting(string key, object value) =>
+        Execute("INSERT INTO Settings(Key, Value) VALUES($k, $v) ON CONFLICT(Key) DO UPDATE SET Value=$v",
+            ("$k", key), ("$v", JsonSerializer.Serialize(value)));
+
+    public T? GetSetting<T>(string key)
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Value FROM Settings WHERE Key=$k";
+        command.Parameters.AddWithValue("$k", key);
+        var value = command.ExecuteScalar() as string;
+        return value is null ? default : JsonSerializer.Deserialize<T>(value);
+    }
+
+    /// <summary>Claves de ajustes que empiezan por un prefijo (para registrar voces locales).</summary>
+    public IReadOnlyList<string> GetSettingKeys(string prefix)
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Key FROM Settings WHERE Key LIKE $p";
+        command.Parameters.AddWithValue("$p", prefix + "%");
+        using var reader = command.ExecuteReader();
+        var keys = new List<string>();
+        while (reader.Read())
+            keys.Add(reader.GetString(0));
+        return keys;
+    }
+
+    public void DeleteSetting(string key) =>
+        Execute("DELETE FROM Settings WHERE Key=$k", ("$k", key));
+
+    public void SaveDocument(string path, string title, int lastPosition = 0) =>
+        Execute("""
+            INSERT INTO Documents(Path, Title, LastPosition, AddedAt)
+            VALUES($p, $t, $l, $d)
+            ON CONFLICT(Path) DO UPDATE SET Title=$t, LastPosition=$l
+            """,
+            ("$p", path), ("$t", title), ("$l", lastPosition), ("$d", DateTimeOffset.UtcNow.ToString("O")));
+
+    public IReadOnlyList<DocumentRecord> GetDocuments()
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Id, Path, Title, LastPosition, AddedAt FROM Documents ORDER BY AddedAt DESC";
+        using var reader = command.ExecuteReader();
+        var result = new List<DocumentRecord>();
+        while (reader.Read())
+            result.Add(new DocumentRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2),
+                reader.GetInt32(3), reader.GetString(4)));
+        return result;
+    }
+
+    public void SaveProfile(VoiceProfile profile) =>
+        Execute("""
+            INSERT INTO VoiceProfiles(Id, Name, VoiceId, EngineId, Rate, Volume, Pitch)
+            VALUES($id, $n, $v, $e, $r, $vo, $p)
+            ON CONFLICT(Id) DO UPDATE SET Name=$n, VoiceId=$v, EngineId=$e, Rate=$r, Volume=$vo, Pitch=$p
+            """,
+            ("$id", profile.Id), ("$n", profile.Name), ("$v", profile.VoiceId),
+            ("$e", profile.EngineId), ("$r", profile.Rate), ("$vo", profile.Volume), ("$p", profile.Pitch));
+
+    public IReadOnlyList<VoiceProfile> GetProfiles()
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Id, Name, VoiceId, EngineId, Rate, Volume, Pitch FROM VoiceProfiles";
+        using var reader = command.ExecuteReader();
+        var result = new List<VoiceProfile>();
+        while (reader.Read())
+            result.Add(new VoiceProfile(reader.GetString(0), reader.GetString(1), reader.GetString(2),
+                reader.GetString(3), reader.GetDouble(4), reader.GetDouble(5), reader.GetDouble(6)));
+        return result;
+    }
+
+    private void Execute(string sql, params (string Name, object? Value)[] parameters)
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters)
+            command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        command.ExecuteNonQuery();
+    }
+
+    public void Dispose() { }
+}
+
+public sealed record DocumentRecord(long Id, string Path, string Title, int LastPosition, string AddedAt);
+
+public sealed record VoiceProfile(string Id, string Name, string VoiceId, string EngineId,
+    double Rate, double Volume, double Pitch);

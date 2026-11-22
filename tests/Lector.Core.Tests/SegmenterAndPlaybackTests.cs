@@ -1,0 +1,315 @@
+using Lector.Core.Abstractions;
+using Lector.Core.Speech;
+using Lector.Shared.Enums;
+using Lector.Shared.Models;
+using Xunit;
+
+namespace Lector.Core.Tests;
+
+public class SegmenterAndPlaybackTests
+{
+    [Fact]
+    public void Segmenter_NeverSplitsWords()
+    {
+        var segmenter = new LinguisticSegmenter();
+        var text = string.Join(" ", Enumerable.Repeat("palabra", 300));
+        var segments = segmenter.Segment(text, 60);
+
+        Assert.All(segments, s =>
+        {
+            Assert.True(s.StartIndex >= 0);
+            // Ningún fragmento debe contener una palabra parcial.
+            Assert.All(s.Text.Split(' '), word => Assert.Equal("palabra", word));
+        });
+    }
+
+    [Fact]
+    public void Segmenter_CoversWholeText()
+    {
+        var segmenter = new LinguisticSegmenter();
+        var text = "Primera oración. Segunda oración, con cláusula; y más texto final.";
+        var segments = segmenter.Segment(text, 20);
+        Assert.Equal(text.Replace(" ", ""), string.Concat(segments.Select(s => s.Text.Replace(" ", ""))));
+    }
+
+    [Fact]
+    public async Task Playback_PlaysEveryFragmentWithSingleSynthesisTask()
+    {
+        var engine = new FakeSpeechEngine();
+        var output = new FakeAudioOutput();
+        var playback = new SpeechPlaybackEngine(engine, output);
+        var events = new List<string>();
+        playback.StatusChanged += (_, s) => events.Add($"STATE:{s.State}:{s.CurrentFragment}/{s.TotalFragments}");
+        playback.ErrorOccurred += (_, e) => events.Add($"ERROR:{e.Message}");
+
+        var text = string.Join(" ", Enumerable.Repeat("fragmento", 120));
+        var expectedFragments = new LinguisticSegmenter().Segment(text, 60).Count;
+        await playback.PlayAsync(new PlaybackRequest(text, MaxFragmentLength: 60, PrefetchFragments: 2));
+        await WaitForConditionAsync(() => output.Played.Count >= expectedFragments,
+            $"Síntesis={engine.SynthesisCount}, reproducciones={output.Played.Count}, eventos={string.Join(" | ", events)}");
+
+        Assert.True(engine.SynthesisCount == output.Played.Count,
+            $"Síntesis={engine.SynthesisCount}, reproducciones={output.Played.Count}, eventos={string.Join(" | ", events)}");
+        Assert.Equal(1, engine.MaxConcurrentSynthesis);
+        await WaitForStateAsync(playback, PlaybackState.Stopped);
+    }
+
+    [Fact]
+    public async Task Playback_RecoversFromSynthesisError()
+    {
+        var engine = new FakeSpeechEngine { FailuresRemaining = 1 };
+        var output = new FakeAudioOutput();
+        var playback = new SpeechPlaybackEngine(engine, output);
+
+        await playback.PlayAsync(new PlaybackRequest("uno dos tres", MaxFragmentLength: 60));
+        await WaitForStateAsync(playback, PlaybackState.Stopped);
+
+        Assert.NotEmpty(output.Played);
+        Assert.True(engine.SynthesisAttempts >= 2);
+    }
+
+    [Fact]
+    public async Task Playback_StopCancelsPromptly()
+    {
+        var engine = new FakeSpeechEngine();
+        var output = new FakeAudioOutput { PlayDelay = TimeSpan.FromMilliseconds(20) };
+        var playback = new SpeechPlaybackEngine(engine, output);
+
+        await playback.PlayAsync(new PlaybackRequest(string.Join(' ', Enumerable.Repeat("texto", 200))));
+        await Task.Delay(30);
+        await playback.StopAsync();
+
+        Assert.Equal(PlaybackState.Stopped, playback.State);
+    }
+
+    [Fact]
+    public async Task DirectPlayback_PauseDoesNotRestartCurrentFragment()
+    {
+        var engine = new FakeSpeechEngine { SpeakDelay = TimeSpan.FromMilliseconds(30) };
+        var playback = new DirectSpeechPlaybackEngine(engine);
+        // Textos distintos por fragmento para poder detectar repeticiones reales.
+        var text = string.Join(" ", Enumerable.Range(1, 60).Select(i => $"frag{i}"));
+        var expected = new LinguisticSegmenter().Segment(text, 60).Count;
+
+        await playback.PlayAsync(new PlaybackRequest(text, MaxFragmentLength: 60));
+        await WaitForConditionAsync(() => engine.SpokenTexts.Count >= 1, "No empezó la reproducción.");
+
+        await playback.PauseAsync();
+        Assert.Equal(PlaybackState.Paused, playback.State);
+
+        await Task.Delay(20);
+        await playback.ResumeAsync();
+        await WaitForStateAsync(playback, PlaybackState.Stopped);
+
+        lock (engine.SpokenTexts)
+        {
+            Assert.Equal(expected, engine.SpokenTexts.Count);
+            Assert.Equal(expected, engine.SpokenTexts.Distinct().Count());
+        }
+    }
+
+    [Fact]
+    public async Task Playback_StopIsAsynchronousAndPrompt()
+    {
+        var engine = new FakeSpeechEngine();
+        var output = new FakeAudioOutput { PlayDelay = TimeSpan.FromMilliseconds(800) };
+        var playback = new SpeechPlaybackEngine(engine, output);
+
+        await playback.PlayAsync(new PlaybackRequest(string.Join(' ', Enumerable.Repeat("texto", 100))));
+        await WaitForConditionAsync(() => output.Played.Count >= 1, "No empezó la reproducción.");
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await playback.StopAsync();
+        sw.Stop();
+
+        Assert.Equal(PlaybackState.Stopped, playback.State);
+        Assert.True(sw.ElapsedMilliseconds < 500,
+            $"StopAsync tardó {sw.ElapsedMilliseconds} ms (esperado < 500 ms).");
+    }
+
+    [Fact]
+    public async Task Playback_DisposesEverySynthesizedStreamIncludingPrefetched()
+    {
+        var engine = new FakeSpeechEngine { SynthesisDelay = TimeSpan.FromMilliseconds(5) };
+        var output = new FakeAudioOutput { PlayDelay = TimeSpan.FromMilliseconds(60) };
+        var playback = new SpeechPlaybackEngine(engine, output);
+        var text = string.Join(" ", Enumerable.Repeat("fragmento", 120));
+
+        await playback.PlayAsync(new PlaybackRequest(text, MaxFragmentLength: 60, PrefetchFragments: 3));
+        await WaitForConditionAsync(() => engine.SynthesisCount >= 4, "No se pregeneraron fragmentos.");
+        await playback.StopAsync();
+        await Task.Delay(50);
+
+        Assert.True(engine.SynthesisCount > output.Played.Count,
+            "La prueba requiere que existan fragmentos pregenerados no reproducidos.");
+        Assert.Equal(engine.SynthesisCount, engine.DisposedStreams);
+    }
+
+    [Fact]
+    public async Task Playback_ReportsPositionAndPauseResumeOnAudioOutput()
+    {
+        var engine = new FakeSpeechEngine();
+        var output = new FakeAudioOutput { PlayDelay = TimeSpan.FromMilliseconds(60) };
+        var playback = new SpeechPlaybackEngine(engine, output);
+
+        await playback.PlayAsync(new PlaybackRequest(string.Join(' ', Enumerable.Repeat("texto", 50))));
+        await WaitForConditionAsync(() => playback.State == PlaybackState.Playing, "No pasó a Playing.");
+
+        // Simula que la salida real avanzó hasta 250 ms dentro del fragmento.
+        output.Position = TimeSpan.FromMilliseconds(250);
+        await playback.PauseAsync();
+        Assert.Equal(PlaybackState.Paused, playback.State);
+        Assert.Equal(TimeSpan.FromMilliseconds(250), playback.CurrentStatus.Position);
+        Assert.Equal(1, output.PauseCount);
+
+        await playback.ResumeAsync();
+        Assert.Equal(1, output.ResumeCount);
+        await playback.StopAsync();
+    }
+
+    private static async Task WaitForConditionAsync(Func<bool> condition, string diagnostics)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!condition())
+        {
+            if (cts.IsCancellationRequested)
+                throw new Xunit.Sdk.XunitException("La condición no se cumplió a tiempo. " + diagnostics);
+            await Task.Delay(10, cts.Token);
+        }
+    }
+
+    private static async Task WaitForStateAsync(ISpeechPlaybackEngine playback, PlaybackState state)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (playback.State != state)
+        {
+            cts.Token.ThrowIfCancellationRequested();
+            await Task.Delay(10, cts.Token);
+        }
+    }
+
+#pragma warning disable CS0067 // eventos exigidos por ISpeechEngine y no consumidos en la prueba
+    private sealed class FakeSpeechEngine : ISpeechEngine
+    {
+        private int _concurrent;
+        private int _synthesisCount;
+        private int _synthesisAttempts;
+        private int _disposedStreams;
+        public string Id => "fake";
+        public string DisplayName => "Motor falso";
+        public bool RequiresInternet => false;
+        public int SynthesisCount => _synthesisCount;
+        public int SynthesisAttempts => _synthesisAttempts;
+        public int DisposedStreams => _disposedStreams;
+        public int MaxConcurrentSynthesis { get; private set; }
+        public int FailuresRemaining { get; set; }
+        public TimeSpan SynthesisDelay { get; set; } = TimeSpan.FromMilliseconds(1);
+        public TimeSpan SpeakDelay { get; set; } = TimeSpan.FromMilliseconds(1);
+        public List<string> SpokenTexts { get; } = new();
+        public Action? OnSpeakStarted { get; set; }
+
+        public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<SpeechVoice>>(Array.Empty<SpeechVoice>());
+
+        public Task SelectVoiceAsync(string voiceId, CancellationToken ct = default) => Task.CompletedTask;
+
+        public async Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
+        {
+            var current = Interlocked.Increment(ref _concurrent);
+            MaxConcurrentSynthesis = Math.Max(MaxConcurrentSynthesis, current);
+            try
+            {
+                Interlocked.Increment(ref _synthesisAttempts);
+                if (FailuresRemaining > 0)
+                {
+                    FailuresRemaining--;
+                    throw new InvalidOperationException("Fallo simulado del motor TTS.");
+                }
+                await Task.Delay(SynthesisDelay, ct);
+                Interlocked.Increment(ref _synthesisCount);
+                return new TrackingStream(
+                    System.Text.Encoding.UTF8.GetBytes("WAV:" + request.Text),
+                    () => Interlocked.Increment(ref _disposedStreams));
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _concurrent);
+            }
+        }
+
+        public async Task SpeakAsync(SpeechRequest request, CancellationToken ct = default)
+        {
+            lock (SpokenTexts) SpokenTexts.Add(request.Text);
+            OnSpeakStarted?.Invoke();
+            await Task.Delay(SpeakDelay, ct);
+        }
+        public void SetRate(double rate) { }
+        public void SetVolume(double volume) { }
+        public void SetPitch(double pitch) { }
+        public void Stop() { }
+        public event EventHandler<SpeechProgress>? ProgressChanged;
+        public event EventHandler<SpeechError>? ErrorOccurred;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+#pragma warning restore CS0067
+
+    private sealed class FakeAudioOutput : IAudioOutput
+    {
+        public List<string> Played { get; } = new();
+        public TimeSpan PlayDelay { get; set; } = TimeSpan.FromMilliseconds(1);
+        public bool IsPlaying { get; private set; }
+        public TimeSpan Position { get; set; }
+        public TimeSpan Duration { get; set; } = TimeSpan.FromSeconds(1);
+        public int PauseCount { get; private set; }
+        public int ResumeCount { get; private set; }
+
+        public async Task PlayAsync(Stream audio, CancellationToken ct = default)
+        {
+            IsPlaying = true;
+            Position = TimeSpan.Zero;
+            using var reader = new StreamReader(audio, leaveOpen: true);
+            Played.Add(await reader.ReadToEndAsync(ct));
+            await Task.Delay(PlayDelay, ct);
+            Position = Duration;
+            IsPlaying = false;
+        }
+
+        public Task PauseAsync(CancellationToken ct = default)
+        {
+            PauseCount++;
+            IsPlaying = false;
+            return Task.CompletedTask;
+        }
+
+        public Task ResumeAsync(CancellationToken ct = default)
+        {
+            ResumeCount++;
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken ct = default)
+        {
+            IsPlaying = false;
+            Position = TimeSpan.Zero;
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class TrackingStream : MemoryStream
+    {
+        private readonly Action _onDispose;
+
+        public TrackingStream(byte[] buffer, Action onDispose) : base(buffer, writable: false)
+        {
+            _onDispose = onDispose;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _onDispose();
+            base.Dispose(disposing);
+        }
+    }
+}

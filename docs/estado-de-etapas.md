@@ -1,0 +1,49 @@
+# Estado de etapas
+
+**Convención:** los estados se actualizan solo con evidencia real de compilación/pruebas.
+Auditoría inicial: [`auditoria-tecnica-inicial.md`](auditoria-tecnica-inicial.md).
+Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
+
+## Evidencia verificada (2026-11-21, tras la corrección)
+
+| Comando | Resultado |
+|---|---|
+| `dotnet --version` | 10.0.404 |
+| `dotnet workload list` | **Sin cargas instaladas** (ni `maui`, ni `android`, ni JDK) |
+| `dotnet build src/Lector.Core/Lector.Core.csproj` (net10.0) | ✅ 0 errores, 0 advertencias |
+| `dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj` (net10.0) | ✅ 0 errores, 0 advertencias (sin NU1903 tras SQLite 10.0.15) |
+| `dotnet test tests/Lector.Core.Tests` (net10.0) | ✅ **119/119** superados |
+| `dotnet test tests/Lector.Infrastructure.Tests` (net10.0) | ✅ **13/13** superados |
+| `dotnet build src/Lector.App` (Android/Windows) | ⚠️ **No ejecutable**: faltan workloads MAUI/Android y JDK. No se declara terminado. |
+| Pruebas de audio en dispositivo | ⚠️ **No realizadas**: requiere dispositivo con la app instalada. |
+
+## Fases del documento maestro
+
+| Fase | Estado | Alcance real |
+|---|---|---|
+| 1. Auditoría | ✅ Completada | Informe con 30+ hallazgos, gravedad, archivos, dependencias y soluciones. Sin tocar código. |
+| 2. Sistema de audio | ✅ Implementado (núcleo y adaptadores) / ⚠️ sin compilar en plataforma | `SynthesizeAsync` real en Windows (stream WinRT) y Android (`SynthesizeToFile` + temporales acotados); `IAudioOutput` con `MediaPlayer`; `SpeechPlaybackEngine` conectado en DI; cola acotada, pregeneración, drenaje y liberación de streams, silencios a cero, `StopAsync` asíncrono. Ver ADR-0003. |
+| 3. Pausa / reanudación | ✅ Implementado y probado en núcleo | Máquina de estados (Idle/Preparing/Playing/Paused/Stopped/Failed), posición, pausa sin destruir el fragmento (stream) y pausa diferida (directo); pruebas de interrupción, reanudación, detención rápida y liberación. |
+| 4. Sistema de voces | ✅ Implementado | `VoiceId` resuelto contra el motor nativo; velocidad/tono/volumen aplicados; verificación real por síntesis de prueba con caché; perfiles persistidos y aplicables desde la UI; voces de red no marcadas como offline. |
+| 5. Símbolos | ✅ Implementado y probado | Catálogo ampliado (paréntesis, corchetes, llaves, comillas, barras, guiones, operadores y signos matemáticos); tres modos coherentes; negativos, decimales, identificadores, URLs, correos y cadenas protegidos; prueba por carácter. |
+| 6. Configuración en UI | ✅ Implementado | `SymbolMode`, `EmojiMode`, `NumberMode`, `CodeReadingMode`, `SelectedVoice`, `ReadingRate`, `ReadingCulture` enlazados y propagados a los procesadores; botones Pausa/Reanudación. |
+| 7. Analizador de código | ✅ Mejorado | Unión de instrucciones multilínea, profundidad de bloques, declaraciones de variables, operadores compuestos, fallback técnico sin inventar significados; mantiene modos natural/explicación y ADR-0002. |
+| 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode); archivo original intacto. PDF escaneado/cifrado se rechaza con mensaje explícito. |
+| 9. Pruebas | ✅ Ampliadas | 132 pruebas automatizadas: audio, fragmentación sin cortes, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline y perfiles. |
+| 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` y script actualizados; **10 directorios bin/obj eliminados** (0 restantes). |
+| 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 132 pruebas ✅ en net10.0. Android y Windows **no compilados** por falta de workloads/JDK; pruebas de audio reales **pendientes**. |
+
+## Condición de aceptación
+
+- ✅ Texto y código comparten el mismo motor de reproducción (`ReadingCoordinator` → `SpeechPlaybackEngine`).
+- ✅ No hay cortes de palabras por fragmentación (`LinguisticSegmenter`, probado).
+- ✅ No se eliminan operadores ni números al procesar símbolos.
+- ✅ La app no usa servicios remotos; una voz solo se declara local tras síntesis real.
+- ⚠️ **No se puede afirmar aún** que Android y Windows ofrezcan experiencia equivalente: los adaptadores están implementados pero sin compilación ni prueba en dispositivo.
+
+## Próximos pasos para cerrar la aceptación
+
+1. Instalar workloads `maui`/`android` y JDK 17 para el SDK 10.0.404.
+2. `dotnet build src/Lector.App -f net10.0-android` y `-f net10.0-windows10.0.19041.0`.
+3. Ejecutar en dispositivo: lectura larga, pausa a mitad de frase, cambio de voz, velocidad, y medición de silencios entre fragmentos.
+4. Anotar los resultados reales en este documento antes de declarar terminada cualquier plataforma.

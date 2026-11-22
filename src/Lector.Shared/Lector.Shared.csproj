@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lector.Shared</RootNamespace>
+    <AssemblyName>Lector.Shared</AssemblyName>
+  </PropertyGroup>
+</Project>

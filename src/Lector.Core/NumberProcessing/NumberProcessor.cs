@@ -1,0 +1,181 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using Lector.Core.Abstractions;
+using Lector.Core.Configuration;
+using Lector.Shared.Enums;
+
+namespace Lector.Core.NumberProcessing;
+
+/// <summary>
+/// Convierte números a lenguaje hablado según su contexto. preserva identificadores,
+/// números de versión, hexadecimales y secuencias técnicas.
+/// </summary>
+public sealed partial class NumberProcessor : INumberProcessor
+{
+    private static readonly string[] SpanishDigits =
+        { "cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve" };
+
+    private static readonly string[] EnglishDigits =
+        { "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine" };
+
+    public string Process(string text, NumberProcessingOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        options ??= new NumberProcessingOptions();
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+
+        var sb = new StringBuilder(text.Length + 64);
+        foreach (Match match in TokenPattern().Matches(text))
+        {
+            var value = Transform(match, options);
+            sb.Append(value);
+        }
+        return Regex.Replace(sb.ToString(), @"\s{2,}", " ").Trim();
+    }
+
+    private static string Transform(Match match, NumberProcessingOptions options)
+    {
+        var raw = match.Value;
+
+        if (match.Groups["ws"].Success || match.Groups["word"].Success ||
+            match.Groups["other"].Success || match.Groups["hex"].Success ||
+            match.Groups["ident"].Success)
+            return raw;
+
+        if (match.Groups["version"].Success)
+            return ReadDigits(raw.TrimStart('v', 'V'), options.Culture);
+
+        if (match.Groups["sci"].Success)
+            return ReadDigits(raw, options.Culture);
+
+        if (match.Groups["date"].Success)
+            return ReadDate(raw, options.Culture);
+
+        if (match.Groups["time"].Success)
+            return ReadTime(raw, options.Culture);
+
+        if (!match.Groups["num"].Success)
+            return raw;
+
+        if (options.Mode == NumberMode.Verbatim)
+            return raw;
+
+        var percent = raw.EndsWith('%');
+        var core = percent ? raw[..^1] : raw;
+
+        if (options.Mode == NumberMode.Digits)
+            return ReadDigits(core, options.Culture) + (percent ? " por ciento" : "");
+
+        var spoken = core.Contains('.') || core.Contains(',')
+            ? ReadDecimal(core, options.Culture)
+            : ReadInteger(core, options.Culture);
+
+        return percent ? spoken + " por ciento" : spoken;
+    }
+
+    private static string ReadInteger(string core, ProcessingCulture culture)
+    {
+        if (!long.TryParse(core, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
+            return core;
+        return culture == ProcessingCulture.Spanish
+            ? SpanishNumberConverter.Convert(value)
+            : EnglishNumberConverter.Convert(value);
+    }
+
+    private static string ReadDecimal(string core, ProcessingCulture culture)
+    {
+        var separator = core.Contains(',') ? ',' : '.';
+        var parts = core.Split(separator, 2);
+        var integer = ReadInteger(parts[0], culture);
+        var separatorWord = culture == ProcessingCulture.Spanish ? " coma " : " point ";
+        var fraction = string.Join(" ", parts[1].Select(c => DigitWord(c, culture)));
+        return $"{integer}{separatorWord}{fraction}";
+    }
+
+    private static string ReadDigits(string core, ProcessingCulture culture)
+    {
+        var sb = new StringBuilder();
+        foreach (var c in core)
+        {
+            if (char.IsDigit(c))
+                sb.Append(DigitWord(c, culture)).Append(' ');
+            else if (c == '.')
+                sb.Append(culture == ProcessingCulture.Spanish ? " punto " : " point ");
+            else if (c == ',')
+                sb.Append(culture == ProcessingCulture.Spanish ? " coma " : " comma ");
+            else if (c == '-')
+                sb.Append(culture == ProcessingCulture.Spanish ? " menos " : " minus ");
+            else
+                sb.Append(c);
+        }
+        return sb.ToString().Trim();
+    }
+
+    private static string DigitWord(char c, ProcessingCulture culture) =>
+        (culture == ProcessingCulture.Spanish ? SpanishDigits : EnglishDigits)[c - '0'];
+
+    private static string ReadDate(string raw, ProcessingCulture culture)
+    {
+        var parts = raw.Split('/', '-');
+        if (parts.Length != 3) return ReadDigits(raw, culture);
+        if (!int.TryParse(parts[0], out var first) ||
+            !int.TryParse(parts[1], out var second) ||
+            !int.TryParse(parts[2], out var year)) return ReadDigits(raw, culture);
+
+        var day = culture == ProcessingCulture.Spanish ? first : second;
+        var month = culture == ProcessingCulture.Spanish ? second : first;
+        var dayWord = culture == ProcessingCulture.Spanish
+            ? SpanishNumberConverter.Convert(day)
+            : EnglishNumberConverter.Convert(day);
+        var monthWord = culture == ProcessingCulture.Spanish
+            ? SpanishNumberConverter.Convert(month)
+            : EnglishNumberConverter.Convert(month);
+        var yearWord = year < 100 ? SpanishNumberConverter.Convert(2000 + year) : ConvertYear(year, culture);
+        return culture == ProcessingCulture.Spanish
+            ? $"{dayWord} de {monthWord} de {yearWord}"
+            : $"{monthWord} {dayWord} {yearWord}";
+    }
+
+    private static string ConvertYear(int year, ProcessingCulture culture) =>
+        culture == ProcessingCulture.Spanish
+            ? SpanishNumberConverter.Convert(year)
+            : EnglishNumberConverter.Convert(year);
+
+    private static string ReadTime(string raw, ProcessingCulture culture)
+    {
+        var parts = raw.Split(':');
+        if (parts.Length != 2 ||
+            !int.TryParse(parts[0], out var hour) ||
+            !int.TryParse(parts[1], out var minute))
+            return ReadDigits(raw, culture);
+
+        if (culture == ProcessingCulture.Spanish)
+        {
+            if (hour == 0 && minute == 0) return "medianoche";
+            if (hour == 12 && minute == 0) return "mediodía";
+            var h = SpanishNumberConverter.Convert(hour);
+            return minute == 0 ? $"las {h}" : $"las {h} y {SpanishNumberConverter.Convert(minute)}";
+        }
+
+        if (hour == 0 && minute == 0) return "midnight";
+        if (hour == 12 && minute == 0) return "noon";
+        return minute == 0
+            ? $"{EnglishNumberConverter.Convert(hour)} o'clock"
+            : $"{EnglishNumberConverter.Convert(hour)} {EnglishNumberConverter.Convert(minute)}";
+    }
+
+    [GeneratedRegex(
+        @"(?<ws>\s+)" +
+        @"|(?<version>\b[vV]?\d+(?:\.\d+){2,}\b)" +
+        @"|(?<sci>\b\d+(?:\.\d+)?[eE][+\-]?\d+\b)" +
+        @"|(?<hex>\b0[xX][0-9A-Fa-f]+\b|\b0[bB][01]+\b)" +
+        @"|(?<date>\b\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b)" +
+        @"|(?<time>\b(?:[01]?\d|2[0-3]):[0-5]\d\b)" +
+        @"|(?<ident>\b[A-Za-z_][A-Za-z0-9_]*\d[A-Za-z0-9_]*\b)" +
+        @"|(?<num>\-?\d+(?:[.,]\d+)?%?)" +
+        @"|(?<word>\p{L}+)" +
+        @"|(?<other>.)",
+        RegexOptions.Compiled | RegexOptions.Singleline)]
+    private static partial Regex TokenPattern();
+}

@@ -1,0 +1,170 @@
+using Lector.Core.Abstractions;
+using Lector.Shared.Enums;
+using Lector.Shared.Models;
+using Microsoft.Maui.Media;
+
+namespace Lector.App.Speech;
+
+/// <summary>
+/// Adaptador de voz de la aplicación. Delega la síntesis con búfer al adaptador
+/// nativo de la plataforma (Windows/Android) cuando está disponible, de modo que
+/// <see cref="SynthesizeAsync"/> funciona realmente y la selección de voz, la
+/// velocidad, el tono y el volumen tienen efecto. Si no hay adaptador nativo,
+/// conserva la reproducción directa de MAUI como fallback documentado.
+/// </summary>
+public sealed class MauiSpeechEngine : ISpeechEngine
+{
+    private readonly ITextToSpeech _textToSpeech;
+    private readonly IPlatformAudioSynthesizer? _native;
+    private readonly Dictionary<string, Locale> _locales = new(StringComparer.OrdinalIgnoreCase);
+    private bool _localesLoaded;
+    private string? _voiceId;
+    private double _rate = 1.0;
+    private double _volume = 1.0;
+    private double _pitch = 1.0;
+
+    public MauiSpeechEngine(ITextToSpeech textToSpeech, IPlatformAudioSynthesizer? native = null)
+    {
+        _textToSpeech = textToSpeech ?? throw new ArgumentNullException(nameof(textToSpeech));
+        _native = native;
+    }
+
+    public string Id => _native is null ? "maui-local" : "platform-local";
+    public string DisplayName => _native is null
+        ? "Voces locales del dispositivo (reproducción directa)"
+        : "Voces locales del dispositivo";
+    public bool RequiresInternet => false;
+
+    public async Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
+    {
+        if (_native is not null)
+            return await _native.GetAvailableVoicesAsync(ct).ConfigureAwait(false);
+
+        await EnsureLocalesAsync(ct).ConfigureAwait(false);
+
+        // Sin adaptador nativo no hay forma de comprobar que la voz genera audio
+        // localmente: no se marca ninguna como offline "por defecto".
+        return _locales.Select(pair => new SpeechVoice(
+                Id: pair.Key,
+                Name: pair.Value.Name ?? pair.Value.Language,
+                Culture: pair.Value.Language,
+                DisplayName: pair.Value.Name ?? pair.Value.Language,
+                IsOffline: false,
+                Gender: VoiceGender.Neutral,
+                IsNeural: false,
+                EngineId: Id))
+            .ToArray();
+    }
+
+    public async Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
+    {
+        _voiceId = voiceId;
+        await EnsureLocalesAsync(ct).ConfigureAwait(false);
+        if (_native is not null)
+            await _native.SelectVoiceAsync(voiceId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Genera un búfer de audio reproducible. Requiere el adaptador nativo; la API
+    /// de MAUI no expone búfer y por eso nunca se simulaba esta operación.
+    /// </summary>
+    public Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
+    {
+        if (_native is null)
+            throw new PlatformNotSupportedException(
+                "Este dispositivo no dispone de un adaptador de síntesis con búfer de audio. " +
+                "La lectura continua requiere Windows o Android.");
+
+        return _native.SynthesizeAsync(request, ct);
+    }
+
+    public async Task SpeakAsync(SpeechRequest request, CancellationToken ct = default)
+    {
+        if (_native is not null)
+        {
+            await _native.SpeakAsync(request, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var locale = await ResolveLocaleAsync(request, ct).ConfigureAwait(false);
+        var options = new SpeechOptions
+        {
+            Locale = locale,
+            Volume = (float)Math.Clamp(request.Volume, 0f, 1f),
+            Pitch = (float)Math.Clamp(request.Pitch, 0f, 2f),
+            Rate = (float)Math.Clamp(request.Rate, 0.1f, 5f)
+        };
+        await _textToSpeech.SpeakAsync(request.Text, options, ct).ConfigureAwait(false);
+    }
+
+    public void SetRate(double rate)
+    {
+        _rate = Math.Clamp(rate, 0.1, 5.0);
+        _native?.SetRate(_rate);
+    }
+
+    public void SetVolume(double volume)
+    {
+        _volume = Math.Clamp(volume, 0.0, 1.0);
+        _native?.SetVolume(_volume);
+    }
+
+    public void SetPitch(double pitch)
+    {
+        _pitch = Math.Clamp(pitch, 0.0, 2.0);
+        _native?.SetPitch(_pitch);
+    }
+
+    public void Stop()
+    {
+        _native?.Stop();
+        _textToSpeech.Cancel();
+    }
+
+    public event EventHandler<SpeechProgress>? ProgressChanged;
+    public event EventHandler<SpeechError>? ErrorOccurred;
+
+    private async Task EnsureLocalesAsync(CancellationToken ct)
+    {
+        if (_localesLoaded)
+            return;
+
+        var locales = await _textToSpeech.GetLocalesAsync().ConfigureAwait(false);
+        var index = 0;
+        foreach (var locale in locales)
+            _locales[$"{locale.Language}-{index++}"] = locale;
+        _localesLoaded = true;
+    }
+
+    private async Task<Locale?> ResolveLocaleAsync(SpeechRequest request, CancellationToken ct)
+    {
+        await EnsureLocalesAsync(ct).ConfigureAwait(false);
+
+        var voiceId = request.VoiceId ?? _voiceId;
+        if (!string.IsNullOrWhiteSpace(voiceId) && _locales.TryGetValue(voiceId, out var byId))
+            return byId;
+
+        var culture = request.Culture;
+        if (string.IsNullOrWhiteSpace(culture))
+            return null;
+
+        var prefix = culture.Split('-')[0];
+        return _locales.Values.FirstOrDefault(l =>
+            string.Equals(l.Language, culture, StringComparison.OrdinalIgnoreCase) ||
+            l.Language.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Stop();
+        if (_native is not null)
+            await _native.DisposeAsyncLike().ConfigureAwait(false);
+    }
+}
+
+/// <summary>Extensión pequeña para no exigir <c>IAsyncDisposable</c> al contrato nativo.</summary>
+internal static class NativeSynthesizerExtensions
+{
+    public static ValueTask DisposeAsyncLike(this IPlatformAudioSynthesizer synthesizer) =>
+        synthesizer is IAsyncDisposable disposable ? disposable.DisposeAsync() : ValueTask.CompletedTask;
+}

@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <!-- .NET 10 es el canal LTS instalado y mantenido en este entorno (10.0.404). -->
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+</Project>

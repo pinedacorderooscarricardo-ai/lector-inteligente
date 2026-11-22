@@ -1,0 +1,50 @@
+# ADR-0003: Sistema de audio continuo sin Internet
+
+- **Estado:** Aceptado (implementado; compilación de plataforma pendiente de workloads)
+- **Fecha:** 2026-11-21
+- **Contexto:** FASE 2 y FASE 3 del documento maestro
+
+## Contexto
+
+`ITextToSpeech` de MAUI solo reproduce directamente y no expone búfer de audio,
+posición ni pausa fiable. El motor avanzado `SpeechPlaybackEngine` (cola con
+pregeneración) estaba desconectado y `MauiSpeechEngine.SynthesizeAsync` lanzaba
+`NotSupportedException`. La pausa del motor usado cancelaba el fragmento en curso.
+
+## Decisión
+
+1. **Windows:** `IPlatformAudioSynthesizer` se implementa con
+   `Windows.Media.SpeechSynthesis.SpeechSynthesizer.SynthesizeTextToStreamAsync`.
+   El audio se devuelve como `System.IO.Stream` sobre el `IRandomAccessStream`
+   nativo, sin archivos temporales. `SpeechSynthesizerOptions.AppendedSilence` y
+   `PunctuationSilence` se fijan en cero para eliminar pausas artificiales entre
+   fragmentos. La salida usa `Windows.Media.Playback.MediaPlayer`, que expone
+   posición real, pausa y reanudación.
+2. **Android:** `TextToSpeech` no ofrece búfer, por lo que se usa
+   `SynthesizeToFile` en la carpeta de caché de la app. El archivo se entrega como
+   `TempAudioFileStream` (se borra al liberarse) y se barren los huérfanos al
+   arrancar. La cola acotada limita el número de temporales vivos a
+   `PrefetchFragments + 1`. La salida usa `MediaPlayer` con ruta de archivo
+   (compatible desde API 21). Las voces con `IsNetworkConnectionRequired` no se
+   presentan como locales.
+3. **Núcleo:** se conecta `SpeechPlaybackEngine`: un productor (síntesis) y un
+   consumidor (audio) comunicados por un canal acotado, con drenaje y liberación de
+   todos los streams al detener. `StopAsync` es totalmente asíncrono (sin
+   `GetAwaiter().GetResult()`).
+4. **Pausa:** el motor de streams pausa el reproductor conservando posición; el
+   motor directo (fallback) usa pausa *diferida* al límite del fragmento y nunca
+   llama a `Stop()` al pausar.
+5. **Voces:** una voz solo se marca offline tras sintetizar una muestra corta con
+   esa voz concreta; el resultado se cachea por motor+voz.
+
+## Consecuencias
+
+- Positivo: una sola secuencia de reproducción, sin reconstrucción de streams,
+  con pregeneración limitada y libera cuando se detiene.
+- Positivo: velocidad, tono y volumen aplicados en los adaptadores nativos
+  (`SpeakingRate`/`AudioPitch`/`AudioVolume`; `SetSpeechRate`/`SetPitch`).
+- Negativo: Android depende de un archivo temporal por fragmento, acotado y
+  autolimpiable; no es un búfer en memoria.
+- Negativo: los adaptadores nativos no se han compilado ni probado en dispositivo
+  porque este entorno no tiene workloads MAUI/Android ni JDK. No se declaran
+  terminados.

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lector.Core</RootNamespace>
+    <AssemblyName>Lector.Core</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lector.Shared\Lector.Shared.csproj" />
+  </ItemGroup>
+</Project>
