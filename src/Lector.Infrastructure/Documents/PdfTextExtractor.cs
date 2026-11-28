@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -12,18 +13,29 @@ namespace Lector.Infrastructure.Documents;
 /// </summary>
 internal static partial class PdfTextExtractor
 {
+    private const long MaxDecompressedBytes = 100L * 1024 * 1024;
+    private const string NoUnicodeMap =
+        "El PDF usa fuentes sin mapa Unicode";
+
     public static string Extract(byte[] pdf)
     {
+        var raw = Encoding.Latin1.GetString(pdf);
+        // Los glifos de Identity-H son códigos de fuente, no caracteres Latin-1:
+        // intentar leerlos directamente produce basura en vez de un error claro.
+        // Las fuentes simples (Type1/TrueType con WinAnsi, MacRoman o Standard)
+        // sí se decodifican directamente aunque no tengan /ToUnicode.
+        if (IdentityHPattern().IsMatch(raw) ||
+            (Type0Pattern().IsMatch(raw) && !ToUnicodePattern().IsMatch(raw)))
+            throw new InvalidDataException(NoUnicodeMap);
+
         var sb = new StringBuilder();
-        foreach (var (stream, filter) in EnumerateStreams(pdf))
+        foreach (var (stream, dict) in EnumerateStreams(raw, pdf))
         {
-            if (filter.Contains("DCTDecode", StringComparison.OrdinalIgnoreCase) ||
-                filter.Contains("JPXDecode", StringComparison.OrdinalIgnoreCase) ||
-                filter.Contains("CCITTFaxDecode", StringComparison.OrdinalIgnoreCase))
-                continue; // imágenes: no contienen texto extraíble
+            if (NonContentStreamPattern().IsMatch(dict))
+                continue;
 
             byte[] data = stream;
-            if (filter.Contains("FlateDecode", StringComparison.OrdinalIgnoreCase))
+            if (dict.Contains("FlateDecode", StringComparison.OrdinalIgnoreCase))
             {
                 try { data = Inflate(stream); }
                 catch (InvalidDataException) { continue; }
@@ -34,17 +46,18 @@ internal static partial class PdfTextExtractor
         return Normalize(sb.ToString());
     }
 
-    private static IEnumerable<(byte[] Data, string Filter)> EnumerateStreams(byte[] pdf)
+    private static IEnumerable<(byte[] Data, string Dict)> EnumerateStreams(string latin, byte[] pdf)
     {
-        var latin = Encoding.Latin1.GetString(pdf);
         var position = 0;
         while (position < latin.Length)
         {
             var start = latin.IndexOf("stream", position, StringComparison.Ordinal);
             if (start < 0) yield break;
 
-            var dictStart = latin.LastIndexOf("<<", start, StringComparison.Ordinal);
-            var filter = dictStart >= 0 ? latin[dictStart..start] : string.Empty;
+            // El filtro puede estar en un diccionario anidado: hay que buscar desde
+            // el 'obj' que abre el objeto, no solo desde el último '<<'.
+            var objStart = latin.LastIndexOf("obj", start, StringComparison.Ordinal);
+            var dict = objStart >= 0 ? latin[(objStart + 3)..start] : latin[..start];
 
             var dataStart = start + "stream".Length;
             if (dataStart < latin.Length && latin[dataStart] == '\r') dataStart++;
@@ -59,7 +72,7 @@ internal static partial class PdfTextExtractor
                 length--;
 
             if (length > 0)
-                yield return (pdf.AsSpan(dataStart, length).ToArray(), filter);
+                yield return (pdf.AsSpan(dataStart, length).ToArray(), dict);
 
             position = end + "endstream".Length;
         }
@@ -70,7 +83,18 @@ internal static partial class PdfTextExtractor
         using var input = new MemoryStream(data);
         using var zlib = new ZLibStream(input, CompressionMode.Decompress);
         using var output = new MemoryStream();
-        zlib.CopyTo(output);
+        var buffer = new byte[81_920];
+        long total = 0;
+        while (true)
+        {
+            var read = zlib.Read(buffer, 0, buffer.Length);
+            if (read == 0)
+                break;
+            total += read;
+            if (total > MaxDecompressedBytes)
+                throw new InvalidDataException("El flujo comprimido supera el límite de descompresión.");
+            output.Write(buffer, 0, read);
+        }
         return output.ToArray();
     }
 
@@ -85,21 +109,17 @@ internal static partial class PdfTextExtractor
     {
         foreach (Match match in ContentPattern().Matches(content))
         {
-            if (match.Groups["str"].Success)
+            if (match.Groups["tj"].Success)
+            {
+                ParseTjArray(match.Groups["tj"].Value, sb);
+            }
+            else if (match.Groups["str"].Success)
             {
                 AppendPdfString(match.Groups["str"].Value[1..^1], sb);
             }
             else if (match.Groups["hex"].Success)
             {
-                var hex = new string(match.Groups["hex"].Value
-                    .Where(Uri.IsHexDigit).ToArray());
-                if (hex.Length >= 2)
-                {
-                    var bytes = new byte[hex.Length / 2];
-                    for (var i = 0; i < bytes.Length; i++)
-                        bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
-                    sb.Append(Encoding.Latin1.GetString(bytes));
-                }
+                AppendPdfHex(match.Groups["hex"].Value, sb);
             }
             else if (match.Groups["op"].Success)
             {
@@ -111,6 +131,38 @@ internal static partial class PdfTextExtractor
                 }
             }
         }
+    }
+
+    /// <summary>Los números de un array TJ son kerning: uno muy negativo separa palabras.</summary>
+    private static void ParseTjArray(string raw, StringBuilder sb)
+    {
+        foreach (Match match in TjItemPattern().Matches(raw))
+        {
+            if (match.Groups["str"].Success)
+                AppendPdfString(match.Groups["str"].Value[1..^1], sb);
+            else if (match.Groups["hex"].Success)
+                AppendPdfHex(match.Groups["hex"].Value, sb);
+            else if (match.Groups["num"].Success &&
+                     double.TryParse(match.Groups["num"].Value, NumberStyles.Float,
+                         CultureInfo.InvariantCulture, out var kern) &&
+                     kern < -200)
+            {
+                if (sb.Length > 0 && sb[^1] != ' ' && sb[^1] != '\n')
+                    sb.Append(' ');
+            }
+        }
+    }
+
+    private static void AppendPdfHex(string rawHex, StringBuilder sb)
+    {
+        var hex = new string(rawHex.Where(Uri.IsHexDigit).ToArray());
+        if (hex.Length < 2)
+            return;
+
+        var bytes = new byte[hex.Length / 2];
+        for (var i = 0; i < bytes.Length; i++)
+            bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        sb.Append(Encoding.Latin1.GetString(bytes));
     }
 
     private static void AppendPdfString(string raw, StringBuilder sb)
@@ -137,7 +189,7 @@ internal static partial class PdfTextExtractor
                             var octal = new StringBuilder().Append(next);
                             while (octal.Length < 3 && i + 1 < raw.Length && raw[i + 1] is >= '0' and <= '7')
                                 octal.Append(raw[++i]);
-                            bytes.Add(Convert.ToByte(octal.ToString(), 8));
+                            bytes.Add((byte)(Convert.ToInt32(octal.ToString(), 8) & 0xFF));
                         }
                         else
                         {
@@ -165,7 +217,26 @@ internal static partial class PdfTextExtractor
         return string.Join("\n", lines.Where(l => l.Length > 0));
     }
 
-    [GeneratedRegex(@"(?<str>\((?:\\.|[^\\)])*\))|(?<hex><[0-9A-Fa-f\s]+>)|(?<op>Tj|TJ|Td|TD|Tm|T\*|'|"")",
+    // El alternativo 'tj' va primero para consumir el array completo y que sus
+    // cadenas no se vuelvan a contar con la alternativa 'str'.
+    [GeneratedRegex(@"(?<tj>\[(?:\\.|[^\]])*\]\s*TJ)|(?<str>\((?:\\.|[^\\)])*\))|(?<hex><[0-9A-Fa-f\s]+>)|(?<op>Tj|Td|TD|Tm|T\*|'|"")",
         RegexOptions.Compiled)]
     private static partial Regex ContentPattern();
+
+    [GeneratedRegex(@"(?<str>\((?:\\.|[^\\)])*\))|(?<hex><[0-9A-Fa-f\s]+>)|(?<num>-?\d+(?:\.\d+)?)",
+        RegexOptions.Compiled)]
+    private static partial Regex TjItemPattern();
+
+    [GeneratedRegex(@"/Subtype\s*/Image|/Length1\b|/Type\s*/XRef|/Type\s*/ObjStm",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex NonContentStreamPattern();
+
+    [GeneratedRegex(@"/Encoding\s*/Identity-H|/Identity-H", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex IdentityHPattern();
+
+    [GeneratedRegex(@"/Subtype\s*/Type0\b", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex Type0Pattern();
+
+    [GeneratedRegex(@"/ToUnicode\b", RegexOptions.Compiled)]
+    private static partial Regex ToUnicodePattern();
 }

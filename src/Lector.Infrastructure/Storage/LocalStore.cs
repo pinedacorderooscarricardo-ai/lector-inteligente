@@ -14,7 +14,12 @@ public sealed class LocalStore : IDisposable
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        _connectionString = $"Data Source={databasePath}";
+        // El constructor escapa ';' y otros caracteres especiales de la ruta:
+        // una interpolación directa permitiría alterar las propiedades de conexión.
+        _connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath
+        }.ToString();
         Initialize();
     }
 
@@ -60,7 +65,18 @@ public sealed class LocalStore : IDisposable
         command.CommandText = "SELECT Value FROM Settings WHERE Key=$k";
         command.Parameters.AddWithValue("$k", key);
         var value = command.ExecuteScalar() as string;
-        return value is null ? default : JsonSerializer.Deserialize<T>(value);
+        if (value is null)
+            return default;
+        try
+        {
+            return JsonSerializer.Deserialize<T>(value);
+        }
+        catch (JsonException)
+        {
+            // Un valor corrupto en la base de datos no debe impedir que la
+            // aplicación arranque: se trata como si la preferencia no existiera.
+            return default;
+        }
     }
 
     /// <summary>Claves de ajustes que empiezan por un prefijo (para registrar voces locales).</summary>

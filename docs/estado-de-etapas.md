@@ -31,7 +31,7 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 | 7. Analizador de código | ✅ Mejorado (PROMPT 04) | Lexer propio, parser estructural sobre tokens, detección con confianza/ambigüedad para 14 lenguajes, cadenas y comentarios indivisibles, modos natural/explicación/técnico, caché LRU y lectura asíncrona. Ver [`informes/analizador-inteligente-codigo.md`](informes/analizador-inteligente-codigo.md). |
 | 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode); archivo original intacto. PDF escaneado/cifrado se rechaza con mensaje explícito. |
 | 9. Pruebas | ✅ Ampliadas | 138 pruebas automatizadas (122 núcleo + 16 infraestructura): audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline y perfiles. |
-| 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` y script actualizados; **10 directorios bin/obj eliminados** (0 restantes). |
+| 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` excluye `bin/` y `obj/`; `scripts/empaquetar.ps1` los elimina antes de crear el zip (toda compilación posterior los regenera). |
 | 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 138 pruebas ✅ en net10.0. Windows bloqueado por descarga NuGet del SDK de Windows; Android sin carga/JDK; pruebas de audio reales **pendientes**. |
 
 ## Condición de aceptación
@@ -147,4 +147,69 @@ Informe detallado: [`informes/reparacion-analizador-prompt04-1.md`](informes/rep
 **Advertencia transitoria resuelta:** al ejecutar las dos suites en paralelo apareció
 `MSB3026` por bloqueo del `Lector.Core.dll` compartido; la compilación secuencial
 posterior dio 0 advertencias. No es un defecto del código.
+
+---
+
+## Revisión de correcciones (2026-11-22) — compilada y probada en net10.0
+
+Se aplicaron las 18 correcciones de la revisión posterior: cierre seguro del CLI,
+pausa/reanudación/detención reales con SAPI, restauración del dispositivo de audio,
+comandos de la interfaz protegidos contra excepciones, verificación de voces sin
+interrumpir la lectura, fallos de canal que cancelan a la otra mitad, eventos protegidos,
+extracción de PDF/EPUB/DOCX/TXT con límites y codificación correcta, persistencia de voz
+solo tras aplicarla, estado del CLI por comando, lexer corregido e integración de la
+consola en la solución, `verificar.ps1` y `scripts/empaquetar.ps1`.
+
+| Área | Estado | Evidencia |
+|---|---|---|
+| Correcciones aplicadas | ✅ Implementadas y verificadas | 18 puntos revisados sobre el código fuente; compilación y pruebas ejecutadas en este entorno (filas siguientes). |
+| Consola en control de calidad | ✅ Integrada | `Lector.Cli` y `Lector.Cli.Tests` añadidos a `LectorInteligente.sln`; `verificar.ps1` compila y prueba la consola. |
+| Pruebas nuevas | ✅ Escritas | Regresiones del lexer en `CodeAnalysisRepairTests` y parseo del CLI en `Lector.Cli.Tests`. |
+| Compilación | ✅ Verificada | `scripts/verificar.ps1` con .NET 10.0.404: núcleo, infraestructura y consola compilan con **0 errores, 0 advertencias**. |
+| Pruebas | ✅ Verificadas | Núcleo **221/221**, infraestructura **38/38**, consola **6/6** (265 en total). |
+| Consola en tiempo de ejecución | ⚠️ No probada con SAPI real | Las pruebas cubren el parseo; la síntesis SAPI requiere Windows con voces instaladas. |
+| Plataformas y audio real | ⚠️ Sin verificar | Sin workloads MAUI/Android, JDK ni dispositivo; limitación preexistente. |
+
+---
+
+## Corrección de regresiones (2026-11-28)
+
+Se corrigieron los defectos detectados en la revisión del árbol de trabajo y se añadieron
+pruebas de regresión. No se añadieron dependencias ni se cambió la arquitectura.
+
+| Área | Estado | Evidencia |
+|---|---|---|
+| Codificación de texto | ✅ Corregido | `DocumentImporter` respeta BOM UTF-32 LE/BE, UTF-16 LE/BE y UTF-8; sin BOM mantiene UTF-8 estricto con reserva CP1252. Pruebas con `.txt` y `.py` en UTF-16 LE y BE. |
+| EPUB | ✅ Corregido | `LoadSafe` usa `DtdProcessing.Ignore` y un reintento que elimina DOCTYPE/declaración XML y expande entidades HTML (`&nbsp;`); `AppendBlock` recorre listas y tablas anidadas sin concatenar bloques (`PrimeroSegundo`). |
+| PDF | ✅ Ajustado | Las fuentes simples Type1/TrueType con codificación estándar se aceptan sin `/ToUnicode`; Identity-H y Type0 sin mapa Unicode se rechazan con un mensaje claro. |
+| Lexer JavaScript | ✅ Corregido | La barra se reconoce como expresión regular tras `[`, `{`, `:`, `;` y palabras que esperan una expresión (`return`, `throw`, `case`, `typeof`, `await`…). |
+| Consola interactiva | ✅ Corregido | `CliPlaybackCoordinator` reproduce en segundo plano y el prompt sigue aceptando `pausa`, `reanudar`, `detener` y `estado`; la petición captura voz, velocidad y volumen al iniciar la lectura. |
+| Estado de la consola | ✅ Corregido | `CliStatusFormatter` omite la fracción cuando no hay fragmentos: en reposo muestra `Estado: Idle`, nunca `fragmento 1/0`. |
+| Pausa y reanudación | ✅ Corregido | El estado solo cambia si la salida de audio confirma la operación; si falla la pausa se reabre la compuerta (también al cancelarse) y si falla la reanudación se conserva `Paused` para reintentar. |
+| SAPI | ✅ Completado | `SynthesizeAsync` usa `SpeakAsync` cancelable, incluida la carrera entre la cancelación y el arranque; `RestoreStateAsync` restaura voz, velocidad, volumen y tono con límites. |
+| CTS retirados y UI MAUI | ✅ Corregido por inspección | Los CTS retirados se liberan cuando no hay síntesis activa y la continuación tolera `ObjectDisposedException`; los eventos y propiedades de la UI se marshalan con `MainThread`. |
+| Compilación | ✅ Verificada | Núcleo, infraestructura y consola: **0 errores, 0 advertencias**. |
+| Pruebas | ✅ Verificadas | Núcleo **228/228**, infraestructura **45/45**, consola **13/13** (**286** en total). |
+| Estabilidad de la suite | ✅ Corregido | `Playback_PausingOnLastFragmentStillCompletes` usaba un fragmento de 40 ms que podía terminar antes de que el sondeo observara `Playing` (falló en la ejecución completa con `TaskCanceledException`). Se amplió el retardo de salida a 500 ms, sin cambiar lo que verifica; la suite completa vuelve a pasar. |
+| MAUI/Android y audio real | ⚠️ Sin compilar | Sin workloads MAUI/Android ni JDK en este entorno; los cambios de UI y del sintetizador Windows quedan verificados por inspección, no en dispositivo. |
+
+---
+
+## Revisión global y correcciones (2026-11-28)
+
+Revisión de todo el árbol (código fuente, pruebas, documentación y scripts) con
+`scripts/verificar.ps1` ejecutado antes y después de los cambios.
+
+| Área | Estado | Evidencia |
+|---|---|---|
+| SAPI `SpeakAsync` | ✅ Corregido | Se añadió la comprobación posterior a `SpeakAsync`: si el token se canceló en la ventana entre la validación y el arranque, se cancela la síntesis y se aborta con `OperationCanceledException`. La limpieza del event handler y del semáforo ocurre una sola vez en `finally`. |
+| Reproductor directo | ✅ Corregido | Agotar los reintentos de `SpeakAsync` ya no publica `Completed`: se detiene la lectura y se publica `Failed`. Los eventos se invocan de forma protegida y `Stop()` tampoco puede romper la parada. |
+| Salidas nativas | ✅ Corregido por inspección | `WindowsAudioOutput`/`AndroidAudioOutput` solo pausan si hay audio sonando y lanzan si no pueden hacerlo; solo reanudan una pausa real (evitan replay del fragmento anterior en pausas diferidas). |
+| UI MAUI | ✅ Corregido | El selector de modo de código incluye "Técnico" y `PlayAsync` lo traduce a `CodeReadingMode.TechnicalFallback`. |
+| Segmentador | ✅ Corregido | Una palabra mayor que `maxLength` se parte en trozos contiguos que se vuelven a unir sin espacio (`Glue`), respetando el límite del motor sin pausas artificiales. |
+| Parseo CLI | ✅ Corregido | `--voz --codigo` ya no consume `--codigo` como nombre de voz: se informa del valor ausente y la opción siguiente se procesa normalmente. |
+| Persistencia SQLite | ✅ Corregido | La cadena de conexión se construye con `SqliteConnectionStringBuilder`, que escapa `;` y otros caracteres de la ruta. |
+| Documentación | ✅ Corregido | La fase 10 ya no afirma "0 directorios bin/obj": `.gitignore` los excluye y `scripts/empaquetar.ps1` los elimina antes de empaquetar. |
+| MAUI/Android y audio real | ⚠️ Sin verificar | Sin workloads ni dispositivo; los cambios nativos y de UI siguen verificados solo por inspección. |
+| Compilación y pruebas | ✅ Verificadas | `scripts/verificar.ps1`: núcleo, infraestructura y consola compilan con **0 errores, 0 advertencias**; núcleo **230/230**, infraestructura **46/46**, consola **14/14** (**290**). Cuatro pruebas de regresión nuevas: segmentación de palabra larga, fallo del reproductor directo, opciones de la CLI y ruta SQLite con `;`. |
 

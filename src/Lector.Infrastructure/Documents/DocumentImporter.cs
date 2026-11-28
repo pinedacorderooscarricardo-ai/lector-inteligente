@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Lector.Infrastructure.Documents;
 
 /// <summary>
@@ -41,7 +43,7 @@ public static class DocumentImporter
 
         if (TextExtensions.Contains(extension))
         {
-            content = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
+            content = await ReadTextAsync(path, ct).ConfigureAwait(false);
             format = extension.TrimStart('.').ToLowerInvariant();
         }
         else
@@ -55,6 +57,42 @@ public static class DocumentImporter
                          .Contains(extension, StringComparer.OrdinalIgnoreCase);
 
         return new ImportedDocument(Path.GetFullPath(path), Path.GetFileName(path), content, isCode, format);
+    }
+
+    /// <summary>
+    /// Respeta el BOM (UTF-8, UTF-16 LE/BE y UTF-32 LE/BE); sin BOM usa UTF-8
+    /// estricto y, si los bytes no son UTF-8 válido, Windows-1252, que es lo que
+    /// suelen usar los .txt creados en Windows.
+    /// </summary>
+    private static async Task<string> ReadTextAsync(string path, CancellationToken ct)
+    {
+        var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+        string text;
+
+        // UTF-32 LE empieza por FF FE 00 00: hay que comprobarlo antes que UTF-16 LE.
+        if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0 && bytes[3] == 0)
+            text = Encoding.UTF32.GetString(bytes, 4, bytes.Length - 4);
+        else if (bytes.Length >= 4 && bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0xFE && bytes[3] == 0xFF)
+            text = new UTF32Encoding(bigEndian: true, byteOrderMark: true)
+                .GetString(bytes, 4, bytes.Length - 4);
+        else if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+            text = Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        else if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+            text = Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+        else
+        {
+            try
+            {
+                text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes);
+            }
+            catch (DecoderFallbackException)
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                text = Encoding.GetEncoding(1252).GetString(bytes);
+            }
+        }
+
+        return text.Length > 0 && text[0] == '\uFEFF' ? text[1..] : text;
     }
 
     private static async Task<string> ExtractStructuredAsync(string path, string extension, CancellationToken ct)

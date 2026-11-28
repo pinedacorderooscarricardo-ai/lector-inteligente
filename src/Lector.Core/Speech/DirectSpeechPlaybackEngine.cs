@@ -78,13 +78,17 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         _engine.SetPitch(request.Pitch);
 
         SetState(PlaybackState.Preparing, segments[0].Text, 0, segments.Count);
-        _worker = RunAsync(segments, request, lifetime.Token);
+        // El motor de SAPI (y cualquier motor síncrono) puede bloquear al llamador
+        // dentro de RunAsync; el worker se lanza en el pool para que PlayAsync
+        // nunca se quede esperando a que termine la lectura.
+        _worker = Task.Run(() => RunAsync(segments, request, lifetime.Token));
     }
 
     private async Task RunAsync(IReadOnlyList<TextSegment> segments, PlaybackRequest request, CancellationToken ct)
     {
         try
         {
+            var failed = false;
             for (var i = 0; i < segments.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -97,12 +101,13 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                     request.Volume, request.Pitch, request.Culture).Validate();
 
                 var retries = 0;
-                while (true)
+                var spokenOk = false;
+                while (!spokenOk)
                 {
                     try
                     {
                         await _engine.SpeakAsync(spoken, ct).ConfigureAwait(false);
-                        break;
+                        spokenOk = true;
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
                     {
@@ -110,14 +115,28 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                     }
                     catch (Exception ex)
                     {
-                        ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
-                            $"Error al reproducir el fragmento {i + 1}: {ex.Message}", retries < 2, ex));
+                        Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                            $"Error al reproducir el fragmento {i + 1}: {ex.Message}", retries < 2, ex)));
                         if (retries++ >= 2) break;
                         await Task.Delay(50 * retries, ct).ConfigureAwait(false);
                     }
                 }
+
+                // Agotar los reintentos no puede presentarse como una lectura
+                // terminada correctamente: se detiene aquí y se publica el fallo.
+                if (!spokenOk)
+                {
+                    failed = true;
+                    break;
+                }
             }
-            if (!ct.IsCancellationRequested)
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            if (failed)
+                SetState(PlaybackState.Failed, _currentText, _currentFragment, _totalFragments);
+            else
                 SetState(PlaybackState.Completed, string.Empty, _currentFragment, _totalFragments);
         }
         catch (OperationCanceledException)
@@ -126,7 +145,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         }
         catch (Exception ex)
         {
-            ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, ex.Message, false, ex));
+            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, ex.Message, false, ex)));
             SetState(PlaybackState.Failed, _currentText, _currentFragment, _totalFragments);
         }
     }
@@ -188,7 +207,12 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 _resumeSignal = null;
             }
 
-            _engine.Stop();
+            try { _engine.Stop(); }
+            catch (Exception ex)
+            {
+                Safe(() => ErrorOccurred?.Invoke(this,
+                    new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex)));
+            }
 
             var worker = _worker;
             _worker = null;
@@ -198,7 +222,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 catch (Exception ex) when (ex is OperationCanceledException) { /* esperado */ }
                 catch (Exception ex)
                 {
-                    ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, ex.Message, false, ex));
+                    Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, ex.Message, false, ex)));
                 }
             }
 
@@ -220,8 +244,15 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             _currentFragment = current;
             _totalFragments = total;
         }
-        StatusChanged?.Invoke(this, new PlaybackStatus(state, current, total,
-            total == 0 ? 0 : Math.Min(1.0, (double)(current + 1) / total), text));
+        Safe(() => StatusChanged?.Invoke(this, new PlaybackStatus(state, current, total,
+            total == 0 ? 0 : Math.Min(1.0, (double)(current + 1) / total), text)));
+    }
+
+    /// <summary>Un suscriptor que lanza no debe romper el worker ni la máquina de estados.</summary>
+    private static void Safe(Action action)
+    {
+        try { action(); }
+        catch { /* un suscriptor no rompe el reproductor */ }
     }
 
     public async ValueTask DisposeAsync()

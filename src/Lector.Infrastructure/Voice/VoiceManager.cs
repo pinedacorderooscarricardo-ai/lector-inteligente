@@ -200,7 +200,7 @@ public sealed class VoiceManager
         var key = $"{engine.Id}:{voice.Id}";
         var now = DateTimeOffset.UtcNow;
         if (_verification.TryGetValue(key, out var cached) && cached.ExpiresAt > now)
-            return new VerificationOutcome(cached.Verified, cached.Error, true);
+            return new VerificationOutcome(cached.Verified, cached.Error, true, true);
 
         // Capturar el estado completo antes de tocar nada. La prueba nunca debe alterar
         // voz, velocidad, tono ni volumen del usuario, incluso si se cancela o falla.
@@ -225,7 +225,7 @@ public sealed class VoiceManager
 
             outcome = valid
                 ? VerificationOutcome.Success()
-                : new VerificationOutcome(false, "La síntesis de prueba no generó audio válido.", true);
+                : new VerificationOutcome(false, "La síntesis de prueba no generó audio válido.", true, true);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -235,13 +235,13 @@ public sealed class VoiceManager
         {
             var message = $"Tiempo de espera agotado al verificar la voz '{voice.Id}' de '{engine.Id}'.";
             ErrorOccurred?.Invoke(this, new SpeechError(engine.Id, message, true));
-            outcome = new VerificationOutcome(false, message, false);
+            outcome = new VerificationOutcome(false, message, false, false);
         }
         catch (Exception ex)
         {
             var message = $"No se pudo verificar la voz '{voice.Id}' de '{engine.Id}': {ex.Message}";
             ErrorOccurred?.Invoke(this, new SpeechError(engine.Id, message, true, ex));
-            outcome = new VerificationOutcome(false, message, attempted);
+            outcome = new VerificationOutcome(false, message, attempted, false);
         }
         finally
         {
@@ -258,8 +258,9 @@ public sealed class VoiceManager
             await RestoreAsync(engine, keeper, previousState, previousVoice).ConfigureAwait(false);
         }
 
-        // Solo se cachea un resultado concluyente (se intentó síntesis y no hubo excepción).
-        if (outcome.Attempted && outcome.Error is null)
+        // Solo se cachea un resultado concluyente. Un audio inválido también lo es:
+        // en ese caso debe aplicarse el TTL corto en lugar de repetir la prueba.
+        if (outcome.Conclusive)
         {
             var ttl = outcome.Verified ? SuccessCacheTtl : InvalidAudioCacheTtl;
             _verification[key] = new VerificationEntry(outcome.Verified, outcome.Error, now + ttl);
@@ -331,15 +332,17 @@ public sealed class VoiceManager
         if (!_engines.ContainsKey(availability.EngineId))
             throw new InvalidOperationException($"El motor '{availability.EngineId}' ya no está registrado.");
 
+        var engine = _engines[availability.EngineId];
+        // Primero se aplica el cambio en el motor: si falla, no debe quedar
+        // persistida una voz que en realidad no está activa.
+        await engine.SelectVoiceAsync(availability.Voice.Id, ct).ConfigureAwait(false);
+
         _defaultVoiceId = availability.Voice.Id;
         lock (_stateGate)
         {
             _store.SetSetting("DefaultVoiceId", availability.Voice.Id);
             _store.SetSetting("DefaultEngineId", availability.EngineId);
         }
-
-        var engine = _engines[availability.EngineId];
-        await engine.SelectVoiceAsync(availability.Voice.Id, ct).ConfigureAwait(false);
     }
 
     /// <summary>Limpia la preferencia persistida cuando la voz desaparece del dispositivo.</summary>
@@ -375,28 +378,6 @@ public sealed class VoiceManager
         _store.SetSetting("DefaultEngineId", profile.EngineId);
     }
 
-    /// <summary>Registra un paquete de voz local. El archivo queda registrado sin copiarlo.</summary>
-    public void RegisterLocalVoicePackage(string packagePath, string voiceId, string culture)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(packagePath);
-        if (!File.Exists(packagePath))
-            throw new FileNotFoundException("El paquete de voz no existe.", packagePath);
-
-        _store.SetSetting($"LocalVoice:{voiceId}", new LocalVoiceRegistration(voiceId, culture, packagePath));
-    }
-
-    public IReadOnlyList<LocalVoiceRegistration> GetRegisteredLocalVoices()
-    {
-        var result = new List<LocalVoiceRegistration>();
-        foreach (var key in _store.GetSettingKeys("LocalVoice:"))
-        {
-            var registration = _store.GetSetting<LocalVoiceRegistration>(key);
-            if (registration is not null)
-                result.Add(registration);
-        }
-        return result;
-    }
-
     /// <summary>Descarta la verificación cacheada, de un motor o de todos.</summary>
     public void InvalidateVerification(string? engineId = null)
     {
@@ -413,10 +394,15 @@ public sealed class VoiceManager
 
     private sealed record VerificationEntry(bool Verified, string? Error, DateTimeOffset ExpiresAt);
 
-    private sealed record VerificationOutcome(bool Verified, string? Error, bool Attempted)
+    /// <summary>
+    /// <c>Conclusive</c> indica que se pudo completar la prueba (con audio válido o
+    /// inválido), frente a un timeout/excepción que no dice nada de la voz.
+    /// </summary>
+    private sealed record VerificationOutcome(
+        bool Verified, string? Error, bool Attempted, bool Conclusive)
     {
-        public static VerificationOutcome NotAttempted() => new(false, null, false);
-        public static VerificationOutcome Success() => new(true, null, true);
+        public static VerificationOutcome NotAttempted() => new(false, null, false, false);
+        public static VerificationOutcome Success() => new(true, null, true, true);
     }
 }
 
@@ -431,5 +417,3 @@ public sealed record VoiceAvailability(
     bool? IsInstalled = null,
     bool? IsDownloaded = null,
     bool? RequiresInternet = null);
-
-public sealed record LocalVoiceRegistration(string VoiceId, string Culture, string PackagePath);

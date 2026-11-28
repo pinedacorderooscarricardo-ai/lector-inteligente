@@ -162,6 +162,55 @@ public class ContinuousPlaybackTests
     }
 
     [Fact]
+    public async Task Playback_PauseFailureKeepsPlayingAndDoesNotBlockThePipeline()
+    {
+        var engine = new ControlledSpeechEngine { SynthesisDelay = TimeSpan.FromMilliseconds(1) };
+        var output = new ControlledAudioOutput
+        {
+            PlayDelay = TimeSpan.FromMilliseconds(10),
+            FailPause = true
+        };
+        var playback = new SpeechPlaybackEngine(engine, output);
+        var text = string.Join(' ', Enumerable.Range(1, 80).Select(i => $"frag{i}"));
+
+        await playback.PlayAsync(new PlaybackRequest(text, MaxFragmentLength: 60));
+        await WaitForConditionAsync(
+            () => playback.State == PlaybackState.Playing && output.PlayedCount >= 1,
+            "No empezó la reproducción.");
+
+        await playback.PauseAsync();
+
+        Assert.Equal(PlaybackState.Playing, playback.State);
+        await WaitForStateAsync(playback, PlaybackState.Completed);
+    }
+
+    [Fact]
+    public async Task Playback_ResumeFailureKeepsPausedState()
+    {
+        var engine = new ControlledSpeechEngine { SynthesisDelay = TimeSpan.FromMilliseconds(1) };
+        var output = new ControlledAudioOutput
+        {
+            PlayDelay = TimeSpan.FromMilliseconds(10),
+            FailResume = true
+        };
+        var playback = new SpeechPlaybackEngine(engine, output);
+        var text = string.Join(' ', Enumerable.Range(1, 80).Select(i => $"frag{i}"));
+
+        await playback.PlayAsync(new PlaybackRequest(text, MaxFragmentLength: 60));
+        await WaitForConditionAsync(
+            () => playback.State == PlaybackState.Playing && output.PlayedCount >= 1,
+            "No empezó la reproducción.");
+
+        await playback.PauseAsync();
+        Assert.Equal(PlaybackState.Paused, playback.State);
+
+        await playback.ResumeAsync();
+        Assert.Equal(PlaybackState.Paused, playback.State);
+
+        await playback.StopAsync();
+    }
+
+    [Fact]
     public async Task Playback_StopCancelsSynthesisAndReleasesEveryPrefetchedStream()
     {
         var engine = new ControlledSpeechEngine { SynthesisDelay = TimeSpan.FromMilliseconds(2) };
@@ -349,7 +398,10 @@ public class ContinuousPlaybackTests
         // el fragmento en curso aunque la UI ya haya marcado la pausa.
         var output = new ControlledAudioOutput
         {
-            PlayDelay = TimeSpan.FromMilliseconds(40),
+            // 500 ms dan margen suficiente para observar 'Playing' y pedir la pausa
+            // incluso cuando la suite completa carga el equipo; con 40 ms el único
+            // fragmento podía terminar antes de que el sondeo viera el estado.
+            PlayDelay = TimeSpan.FromMilliseconds(500),
             BlockWhilePaused = false
         };
         var playback = new SpeechPlaybackEngine(engine, output);
@@ -508,6 +560,8 @@ public class ContinuousPlaybackTests
 
         public TimeSpan PlayDelay { get; set; } = TimeSpan.FromMilliseconds(2);
         public bool FailPlayback { get; set; }
+        public bool FailPause { get; set; }
+        public bool FailResume { get; set; }
         public bool BlockWhilePaused { get; set; } = true;
         public bool IsPlaying { get; private set; }
         public TimeSpan Position { get; set; }
@@ -568,6 +622,8 @@ public class ContinuousPlaybackTests
 
         public Task PauseAsync(CancellationToken ct = default)
         {
+            if (FailPause)
+                throw new InvalidOperationException("Fallo simulado de pausa.");
             lock (_sync)
             {
                 PauseCount++;
@@ -580,6 +636,8 @@ public class ContinuousPlaybackTests
 
         public Task ResumeAsync(CancellationToken ct = default)
         {
+            if (FailResume)
+                throw new InvalidOperationException("Fallo simulado de reanudación.");
             TaskCompletionSource? resume;
             lock (_sync)
             {

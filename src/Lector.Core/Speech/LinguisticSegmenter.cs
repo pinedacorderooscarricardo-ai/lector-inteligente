@@ -18,12 +18,12 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
 
         maxLength = Math.Clamp(maxLength, 40, int.MaxValue);
 
-        var chunks = SplitByLevel(text);
+        var chunks = SplitByLevel(text, maxLength);
         var pieces = Pack(chunks, maxLength);
         return BuildSegments(text, pieces);
     }
 
-    private static List<Chunk> SplitByLevel(string text)
+    private static List<Chunk> SplitByLevel(string text, int maxLength)
     {
         var result = new List<Chunk>();
         var paragraphs = SplitByPattern(text, ParagraphPattern(), level: 0);
@@ -37,7 +37,7 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
                     .Select(c => c.Shift(sentence.Start));
                 foreach (var clause in clauses)
                 {
-                    var words = SplitWords(clause);
+                    var words = SplitWords(clause, maxLength);
                     foreach (var word in words)
                         result.Add(word.Shift(clause.Start));
                 }
@@ -46,7 +46,7 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
         return result;
     }
 
-    private static List<Chunk> SplitWords(Chunk chunk)
+    private static List<Chunk> SplitWords(Chunk chunk, int maxLength)
     {
         var words = new List<Chunk>();
         var start = 0;
@@ -61,9 +61,12 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
                 var j = 0;
                 while (j < word.Length)
                 {
-                    var length = Math.Min(WordHardLimit, word.Length - j);
+                    // El límite duro del motor de TTS es el propio maxLength: una
+                    // palabra mayor se parte, pero sus trozos se vuelven a unir sin
+                    // espacio (Glue) para no introducir una pausa artificial.
+                    var length = Math.Min(maxLength, word.Length - j);
                     var level = j == 0 && j + length == word.Length ? 3 : 4;
-                    words.Add(new Chunk(word.Substring(j, length), start + j, level));
+                    words.Add(new Chunk(word.Substring(j, length), start + j, level, j > 0));
                     j += length;
                 }
             }
@@ -71,9 +74,6 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
         }
         return words;
     }
-
-    /// <summary>Límite absoluto para una palabra individual (caso patológico).</summary>
-    private const int WordHardLimit = 4000;
 
     private static List<Chunk> SplitByPattern(string text, Regex pattern, int level)
     {
@@ -103,7 +103,7 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
 
             var candidate = current.Length == 0
                 ? chunk.Text
-                : current + " " + chunk.Text;
+                : current + (chunk.Glue ? string.Empty : " ") + chunk.Text;
 
             // una separación de >=2 caracteres indica un salto de párrafo.
             var startsParagraph = chunk.Level == 0 || chunk.Start > currentEnd + 1;
@@ -116,6 +116,10 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
             if (current.Length == 0)
             {
                 currentStart = chunk.Start;
+                current.Append(chunk.Text);
+            }
+            else if (chunk.Glue)
+            {
                 current.Append(chunk.Text);
             }
             else
@@ -152,9 +156,10 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
             count)).ToArray();
     }
 
-    private readonly record struct Chunk(string Text, int Start, int Level)
+    /// <summary>Glue indica que este trozo continúa la palabra anterior sin espacio.</summary>
+    private readonly record struct Chunk(string Text, int Start, int Level, bool Glue = false)
     {
-        public Chunk Shift(int offset) => new(Text, Start + offset, Level);
+        public Chunk Shift(int offset) => new(Text, Start + offset, Level, Glue);
     }
 
     private readonly record struct Piece(int Start, int End);

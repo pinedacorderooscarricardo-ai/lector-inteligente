@@ -19,6 +19,7 @@ public sealed class WindowsAudioOutput : IAudioOutput
     private MemoryStream? _ownedBuffer;
     private MediaSource? _currentSource;
     private bool _disposed;
+    private bool _pausedByUs;
     private long _prepareTicks;
     private long _startTicks;
     private int _playbackErrors;
@@ -30,13 +31,10 @@ public sealed class WindowsAudioOutput : IAudioOutput
         {
             Interlocked.Increment(ref _playbackErrors);
             Fail(new InvalidOperationException(
-                $"Error del reproductor de Windows: {args.ErrorMessage} (código {args.ErrorCode})."));
+                $"Error del reproductor de Windows: {args.ErrorMessage} (código {args.Error})."));
         };
-        _player.PlaybackSession.PlaybackStateChanged += (session, _) =>
-        {
-            if (session.PlaybackState == MediaPlaybackState.Ended)
-                Complete();
-        };
+        // MediaEnded es el evento canónico de fin de reproducción: MediaPlaybackState
+        // no tiene valor 'Ended' en la API de WinRT.
     }
 
     public bool IsPlaying => _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
@@ -59,6 +57,7 @@ public sealed class WindowsAudioOutput : IAudioOutput
         try
         {
             StopInternal();
+            _pausedByUs = false;
 
             // Si el stream no es un MemoryStream se copia una vez. Esa copia es
             // propiedad de esta salida y debe liberarse al cambiar de fragmento;
@@ -73,7 +72,7 @@ public sealed class WindowsAudioOutput : IAudioOutput
 
             var prepareClock = Stopwatch.StartNew();
             var source = MediaSource.CreateFromStream(memory.AsRandomAccessStream(), "audio/wav");
-            _player.SetMediaSource(source);
+            _player.Source = source;
             _currentSource = source;
             prepareClock.Stop();
             Interlocked.Exchange(ref _prepareTicks, prepareClock.ElapsedTicks);
@@ -95,16 +94,27 @@ public sealed class WindowsAudioOutput : IAudioOutput
     public Task PauseAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (_player.PlaybackSession.CanPause)
-            _player.Pause();
+        var session = _player.PlaybackSession;
+        // Durante Preparing/Buffering (o tras MediaEnded) no hay audio sonando:
+        // la pausa es diferida y solo cierra la compuerta del productor.
+        if (session.PlaybackState != MediaPlaybackState.Playing)
+            return Task.CompletedTask;
+        if (!session.CanPause)
+            throw new InvalidOperationException("El reproductor de Windows no pudo pausar la reproducción en curso.");
+        _player.Pause();
+        _pausedByUs = true;
         return Task.CompletedTask;
     }
 
     public Task ResumeAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (_player.PlaybackSession.PlaybackState == MediaPlaybackState.Paused)
-            _player.Play();
+        // Solo se reanuda una pausa real: si la pausa fue diferida (no había audio)
+        // abrir la compuerta es suficiente y llamar a Play() replayaría el fragmento.
+        if (!_pausedByUs)
+            return Task.CompletedTask;
+        _pausedByUs = false;
+        _player.Play();
         return Task.CompletedTask;
     }
 
@@ -126,8 +136,12 @@ public sealed class WindowsAudioOutput : IAudioOutput
 
     private void StopInternal()
     {
+        _pausedByUs = false;
+        // MediaPlayer no expone Stop(): se pausa y se libera la fuente, que además
+        // es la que mantiene vivo el stream de audio del fragmento.
         if (_player.PlaybackSession.PlaybackState != MediaPlaybackState.None)
-            _player.Stop();
+            _player.Pause();
+        _player.Source = null;
         Complete();
         var source = Interlocked.Exchange(ref _currentSource, null);
         source?.Dispose();

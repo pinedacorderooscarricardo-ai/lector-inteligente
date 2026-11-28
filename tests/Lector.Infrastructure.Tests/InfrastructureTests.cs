@@ -21,6 +21,25 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public void Settings_WorkWithSemicolonInDatabasePath()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}-a;b.db");
+        try
+        {
+            using var store = new LocalStore(path);
+            store.SetSetting("Velocidad", 1.5);
+            Assert.Equal(1.5, store.GetSetting<double>("Velocidad"));
+        }
+        finally
+        {
+            // Microsoft.Data.Sqlite mantiene la conexión en su grupo: hay que
+            // liberarlo antes de borrar el archivo temporal.
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void Documents_AreSavedAndListed()
     {
         using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
@@ -162,6 +181,131 @@ public class InfrastructureTests
 
             var document = await DocumentImporter.ImportAsync(path);
             Assert.Contains("Hola PDF", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData(".txt")]
+    [InlineData(".py")]
+    public async Task DocumentImporter_DecodesUtf16LittleEndianWithBom(string extension)
+    {
+        var path = TempFile(extension);
+        try
+        {
+            await File.WriteAllTextAsync(path, "Hola ñandú", Encoding.Unicode);
+            var document = await DocumentImporter.ImportAsync(path);
+            Assert.Equal("Hola ñandú", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_DecodesUtf16BigEndianWithBom()
+    {
+        var path = TempFile(".txt");
+        try
+        {
+            await File.WriteAllTextAsync(path, "Hola ñandú", Encoding.BigEndianUnicode);
+            var document = await DocumentImporter.ImportAsync(path);
+            Assert.Equal("Hola ñandú", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_ExtractsEpubWithDoctypeAndNamedEntity()
+    {
+        var path = TempFile(".epub");
+        try
+        {
+            CreateEpub(path, """
+                <?xml version="1.0"?>
+                <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
+                <html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hola&nbsp;EPUB</p></body></html>
+                """);
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            Assert.Contains("Hola", document.Content);
+            Assert.Contains("EPUB", document.Content);
+            Assert.DoesNotContain("nbsp", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_SeparatesNestedEpubBlocks()
+    {
+        var path = TempFile(".epub");
+        try
+        {
+            CreateEpub(path, """
+                <?xml version="1.0"?>
+                <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                  <ul><li><p>Primero</p><p>Segundo</p></li></ul>
+                </body></html>
+                """);
+
+            var document = await DocumentImporter.ImportAsync(path);
+            var lines = document.Content.Split('\n',
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            Assert.Contains("Primero", lines);
+            Assert.Contains("Segundo", lines);
+            Assert.DoesNotContain("PrimeroSegundo", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_ExtractsPdfWithStandardFontWithoutToUnicode()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            const string body = "BT /F1 12 Tf 72 720 Td (Hola PDF estandar) Tj ET";
+            var pdf = "%PDF-1.4\n" +
+                      "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+                      "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " +
+                      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj\n" +
+                      $"4 0 obj << /Length {Encoding.Latin1.GetByteCount(body)} >> stream\n{body}\n" +
+                      "endstream endobj\n" +
+                      "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica " +
+                      "/Encoding /WinAnsiEncoding >> endobj\n" +
+                      "trailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            Assert.Contains("Hola PDF estandar", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_RejectsIdentityHWithoutUnicodeMap()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            const string body = "BT /F1 12 Tf 72 720 Td (Hola) Tj ET";
+            var pdf = "%PDF-1.4\n" +
+                      "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+                      "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> " +
+                      "/Contents 4 0 R >> endobj\n" +
+                      $"4 0 obj << /Length {Encoding.Latin1.GetByteCount(body)} >> stream\n{body}\n" +
+                      "endstream endobj\n" +
+                      "5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Foo /Encoding /Identity-H >> endobj\n" +
+                      "trailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(
+                () => DocumentImporter.ImportAsync(path));
+
+            Assert.Contains("mapa Unicode", error.Message);
         }
         finally { File.Delete(path); }
     }
@@ -633,6 +777,14 @@ public class InfrastructureTests
             writer.Write(content);
         }
     }
+
+    private static void CreateEpub(string path, string xhtml) =>
+        CreateZip(path,
+            ("META-INF/container.xml",
+                """<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"""),
+            ("OEBPS/content.opf",
+                """<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><manifest><item id="c1" href="cap1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"""),
+            ("OEBPS/cap1.xhtml", xhtml));
 
 #pragma warning disable CS0067 // eventos exigidos por ISpeechEngine y no consumidos en la prueba
     private sealed class FakeEngine : ISpeechEngine, ISpeechEngineStateKeeper

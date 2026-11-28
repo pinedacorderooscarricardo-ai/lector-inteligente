@@ -21,6 +21,7 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
     private readonly List<CancellationTokenSource> _retiredStopSources = new();
     private SpeechSynthesizer _synthesizer = new();
     private CancellationTokenSource _stopCts = new();
+    private int _synthesisActive;
     private volatile string? _voiceId;
     private double _rate = 1.0;
     private double _volume = 1.0;
@@ -53,7 +54,7 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return _synthesizer.AllVoices
+            return SpeechSynthesizer.AllVoices
                 .Select(v => new SpeechVoice(
                     Id: v.Id,
                     Name: v.DisplayName,
@@ -61,9 +62,11 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
                     DisplayName: v.DisplayName,
                     // Instalada, pero la verificación definitiva la hace VoiceManager.
                     IsOffline: true,
-                    Gender: v.Gender == Windows.Media.SpeechSynthesis.VoiceGender.Male ? VoiceGender.Male
-                        : v.Gender == Windows.Media.SpeechSynthesis.VoiceGender.Female ? VoiceGender.Female
-                        : VoiceGender.Neutral,
+                    Gender: v.Gender == Windows.Media.SpeechSynthesis.VoiceGender.Male
+                        ? Lector.Shared.Enums.VoiceGender.Male
+                        : v.Gender == Windows.Media.SpeechSynthesis.VoiceGender.Female
+                            ? Lector.Shared.Enums.VoiceGender.Female
+                            : Lector.Shared.Enums.VoiceGender.Neutral,
                     IsNeural: v.Description?.Contains("neural", StringComparison.OrdinalIgnoreCase) == true,
                     EngineId: EngineId,
                     Language: DisplayLanguage(v.Language),
@@ -85,7 +88,7 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var selected = _synthesizer.AllVoices.FirstOrDefault(v =>
+            var selected = SpeechSynthesizer.AllVoices.FirstOrDefault(v =>
                 string.Equals(v.Id, voiceId, StringComparison.OrdinalIgnoreCase));
             if (selected is null)
                 throw new InvalidOperationException(
@@ -104,6 +107,7 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
+        lock (_stopSync) _synthesisActive++;
         CancellationTokenSource? linked = null;
         try
         {
@@ -122,6 +126,25 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         finally
         {
             linked?.Dispose();
+
+            // Los CTS retirados solo se pueden liberar cuando ya no queda ninguna
+            // síntesis que pueda estar usando sus tokens.
+            CancellationTokenSource[]? retired = null;
+            lock (_stopSync)
+            {
+                _synthesisActive--;
+                if (_synthesisActive == 0 && _retiredStopSources.Count > 0)
+                {
+                    retired = _retiredStopSources.ToArray();
+                    _retiredStopSources.Clear();
+                }
+            }
+            if (retired is not null)
+            {
+                foreach (var source in retired)
+                    source.Dispose();
+            }
+
             _gate.Release();
         }
     }
@@ -141,14 +164,20 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
     public void Stop()
     {
         CancellationTokenSource previous;
+        bool disposeNow;
         lock (_stopSync)
         {
             previous = _stopCts;
             _stopCts = new CancellationTokenSource();
-            _retiredStopSources.Add(previous);
+            // Sin síntesis activa nadie puede estar usando el token anterior.
+            disposeNow = _synthesisActive == 0;
+            if (!disposeNow)
+                _retiredStopSources.Add(previous);
         }
         try { previous.Cancel(); }
         catch (ObjectDisposedException) { }
+        if (disposeNow)
+            previous.Dispose();
     }
 
     private CancellationToken StopToken
@@ -169,7 +198,7 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         {
             if (!string.IsNullOrWhiteSpace(state.VoiceId))
             {
-                var selected = _synthesizer.AllVoices.FirstOrDefault(v =>
+                var selected = SpeechSynthesizer.AllVoices.FirstOrDefault(v =>
                     string.Equals(v.Id, state.VoiceId, StringComparison.OrdinalIgnoreCase));
                 if (selected is not null)
                 {
@@ -193,8 +222,9 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         options.AudioVolume = _volume;
 
         // AppendedSilence es un silencio artificial AÑADIDO tras cada síntesis: se
-        // elimina porque provoca un hueco entre fragmentos.
-        options.AppendedSilence = TimeSpan.Zero;
+        // reduce al mínimo porque provoca un hueco entre fragmentos. La API de WinRT
+        // expone un enum (Default/Min), no un TimeSpan.
+        options.AppendedSilence = SpeechAppendedSilence.Min;
 
         // PunctuationSilence NO se toca: es pausa lingüística (la puntuación del
         // texto debe seguir sonando natural). Anularla aceleraba la lectura y
@@ -207,13 +237,13 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         VoiceInformation? selected = null;
 
         if (!string.IsNullOrWhiteSpace(id))
-            selected = _synthesizer.AllVoices.FirstOrDefault(v =>
+            selected = SpeechSynthesizer.AllVoices.FirstOrDefault(v =>
                 string.Equals(v.Id, id, StringComparison.OrdinalIgnoreCase));
 
         if (selected is null && !string.IsNullOrWhiteSpace(culture))
         {
             var prefix = culture.Split('-')[0];
-            selected = _synthesizer.AllVoices.FirstOrDefault(v =>
+            selected = SpeechSynthesizer.AllVoices.FirstOrDefault(v =>
                 string.Equals(v.Language, culture, StringComparison.OrdinalIgnoreCase) ||
                 v.Language.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
         }

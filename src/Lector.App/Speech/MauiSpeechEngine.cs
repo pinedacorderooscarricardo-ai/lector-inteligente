@@ -16,6 +16,8 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 {
     private readonly ITextToSpeech _textToSpeech;
     private readonly IPlatformAudioSynthesizer? _native;
+    private readonly object _fallbackStopSync = new();
+    private CancellationTokenSource _fallbackStopCts = new();
     private readonly Dictionary<string, Locale> _locales = new(StringComparer.OrdinalIgnoreCase);
     private bool _localesLoaded;
     private string? _voiceId;
@@ -108,7 +110,22 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             Pitch = (float)Math.Clamp(request.Pitch, 0f, 2f),
             Rate = (float)Math.Clamp(request.Rate, 0.1f, 5f)
         };
-        await _textToSpeech.SpeakAsync(request.Text, options, ct).ConfigureAwait(false);
+        // ITextToSpeech no expone Cancel(): la cancelación se controla con el token.
+        CancellationTokenSource? linked = null;
+        try
+        {
+            linked = CancellationTokenSource.CreateLinkedTokenSource(ct, FallbackStopToken);
+            await _textToSpeech.SpeakAsync(request.Text, options, linked.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            linked?.Dispose();
+        }
+    }
+
+    private CancellationToken FallbackStopToken
+    {
+        get { lock (_fallbackStopSync) return _fallbackStopCts.Token; }
     }
 
     public void SetRate(double rate)
@@ -132,7 +149,14 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     public void Stop()
     {
         _native?.Stop();
-        _textToSpeech.Cancel();
+        CancellationTokenSource previous;
+        lock (_fallbackStopSync)
+        {
+            previous = _fallbackStopCts;
+            _fallbackStopCts = new CancellationTokenSource();
+        }
+        try { previous.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     public SpeechEngineState CaptureState()
@@ -201,6 +225,8 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         Stop();
         if (_native is not null)
             await _native.DisposeAsyncLike().ConfigureAwait(false);
+        lock (_fallbackStopSync)
+            _fallbackStopCts.Dispose();
     }
 }
 

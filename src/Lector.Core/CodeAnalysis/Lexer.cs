@@ -33,8 +33,12 @@ internal sealed class LexerProfile
     public (string Open, string Close)[] BlockComments { get; init; } = [("/*", "*/")];
     public char[] Quotes { get; init; } = ['"', '\''];
     public bool TripleQuotes { get; init; }
+    /// <summary>Comillas que admiten forma triple cuando <see cref="TripleQuotes"/> está activo.</summary>
+    public char[] TripleQuoteChars { get; init; } = ['"', '\''];
     public bool MultiLineQuotes { get; init; }
     public bool DollarVariables { get; init; }
+    /// <summary>JS/TS: '/' es inicio de regex según el token anterior.</summary>
+    public bool RegexLiterals { get; init; }
 
     public static LexerProfile For(string? languageId) => languageId?.ToLowerInvariant() switch
     {
@@ -84,24 +88,37 @@ internal sealed class LexerProfile
             BlockComments = [("/*", "*/")],
             DollarVariables = true
         },
+        "ruby" => new LexerProfile
+        {
+            LineComments = ["#"],
+            BlockComments = [],
+            Quotes = ['"', '\'']
+        },
         "csharp" or "java" or "c" or "cpp" => new LexerProfile
         {
             // '#' y '--' no son comentarios en estos lenguajes: '#' inicia una
             // directiva del preprocesador y '--' es el operador de decremento.
             LineComments = ["//"],
             BlockComments = [("/*", "*/")],
-            Quotes = ['"', '\'']
+            Quotes = ['"', '\''],
+            TripleQuotes = true
         },
         "javascript" or "typescript" => new LexerProfile
         {
             LineComments = ["//"],
             BlockComments = [("/*", "*/")],
             Quotes = ['"', '\'', '`'],
-            MultiLineQuotes = true // plantillas `...` pueden abarcar líneas
+            // Solo comillas dobles/simples: '`' ya es multilínea por sí misma.
+            TripleQuotes = true,
+            TripleQuoteChars = ['"', '\''],
+            MultiLineQuotes = true, // plantillas `...` pueden abarcar líneas
+            RegexLiterals = true
         },
         _ => new LexerProfile
         {
-            LineComments = ["//", "#"],
+            // '#' solo se considera comentario en los perfiles que lo declaran
+            // explícitamente (Python, bash, PHP y Ruby).
+            LineComments = ["//"],
             BlockComments = [("/*", "*/"), ("<!--", "-->")],
             Quotes = ['"', '\'', '`']
         }
@@ -240,16 +257,30 @@ internal static class SourceLexer
 
             if (char.IsDigit(c) || (c == '.' && i + 1 < source.Length && char.IsDigit(source[i + 1])))
             {
+                var isHex = c == '0' && i + 1 < source.Length &&
+                            (source[i + 1] == 'x' || source[i + 1] == 'X');
                 i++;
-                while (i < source.Length && (char.IsLetterOrDigit(source[i]) || source[i] == '.')) i++;
-                // 1.2e-3: el signo del exponente pertenece al número.
-                if (i < source.Length && (source[i] == '+' || source[i] == '-') && i > startToken &&
+                // Un '.' solo pertenece al número si va seguido de dígito:
+                // en 1..10 el segundo '.' es el operador de rango.
+                while (i < source.Length && (char.IsLetterOrDigit(source[i]) ||
+                       (source[i] == '.' && i + 1 < source.Length && char.IsDigit(source[i + 1])))) i++;
+                // 1.2e-3: el signo del exponente pertenece al número. En 0xFE-1 la
+                // 'E' es un dígito hexadecimal, no un exponente.
+                if (!isHex && i < source.Length && (source[i] == '+' || source[i] == '-') && i > startToken &&
                     (source[i - 1] == 'e' || source[i - 1] == 'E'))
                 {
                     i++;
                     while (i < source.Length && char.IsDigit(source[i])) i++;
                 }
                 tokens.Add(new CodeToken(CodeTokenKind.Number, source[startToken..i], line, startToken, i));
+                continue;
+            }
+
+            if (profile.RegexLiterals && c == '/' && IsRegexStart(tokens))
+            {
+                var (regex, regexEnd) = ReadRegexLiteral(source, i);
+                tokens.Add(new CodeToken(CodeTokenKind.String, regex, line, startToken, regexEnd));
+                i = regexEnd;
                 continue;
             }
 
@@ -420,6 +451,58 @@ internal static class SourceLexer
 
     private static bool IsQuote(char c, char[] quotes) => Array.IndexOf(quotes, c) >= 0;
 
+    private static readonly HashSet<string> RegexPrefixWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "return", "throw", "case", "delete", "typeof", "void", "yield", "await",
+        "in", "of", "instanceof", "new", "else", "do"
+    };
+
+    /// <summary>
+    /// En JS/TS una barra abre una expresión regular cuando lo que viene antes no
+    /// puede ser un dividendo: operador, apertura de expresión/bloque, separador
+    /// de sentencia o una palabra que espera una expresión.
+    /// </summary>
+    private static bool IsRegexStart(List<CodeToken> tokens)
+    {
+        var previous = LastMeaningful(tokens);
+        if (previous is null)
+            return true;
+        if (previous.Kind == CodeTokenKind.Operator)
+            return true;
+        if (previous.Kind == CodeTokenKind.Delimiter &&
+            (previous.Is("(") || previous.Is(",") || previous.Is("[") ||
+             previous.Is("{") || previous.Is(":") || previous.Is(";")))
+            return true;
+        return RegexPrefixWords.Contains(previous.Text);
+    }
+
+    private static (string Text, int End) ReadRegexLiteral(string source, int start)
+    {
+        var i = start + 1;
+        var inClass = false;
+        while (i < source.Length)
+        {
+            var c = source[i];
+            if (c == '\\' && i + 1 < source.Length)
+            {
+                i += 2;
+                continue;
+            }
+            if (c == '[') inClass = true;
+            else if (c == ']') inClass = false;
+            else if (c == '/' && !inClass)
+            {
+                i++;
+                break;
+            }
+            else if ((c == '\r' || c == '\n') && !inClass)
+                break;
+            i++;
+        }
+        while (i < source.Length && char.IsLetter(source[i])) i++; // banderas: g, i, m, u…
+        return (source[start..i], i);
+    }
+
     private static bool IsPrefixedString(string source, int index, LexerProfile profile)
     {
         var i = index;
@@ -438,7 +521,8 @@ internal static class SourceLexer
         var verbatim = prefix.Contains('@');
         var raw = verbatim || prefix.Contains('r') || prefix.Contains('R');
         var quote = source[prefixEnd];
-        var triple = profile.TripleQuotes && prefixEnd + 2 < source.Length &&
+        var triple = profile.TripleQuotes && Array.IndexOf(profile.TripleQuoteChars, quote) >= 0 &&
+                     prefixEnd + 2 < source.Length &&
                      source[prefixEnd + 1] == quote && source[prefixEnd + 2] == quote;
         var quoteLength = triple ? 3 : 1;
         i = prefixEnd + quoteLength;

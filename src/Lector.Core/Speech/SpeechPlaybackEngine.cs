@@ -173,17 +173,50 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             // por productor y consumidor: ni se sintetiza ni se inicia audio en pausa.
             _resumeSignal?.TrySetResult();
             _resumeSignal = NewTcs();
-            position = _pausedPosition = SafeOutputPosition();
-            duration = _pausedDuration = SafeOutputDuration();
         }
 
+        // Leer la posición/duración de la salida puede bloquear o lanzar: se hace
+        // fuera del lock para no retenerlo mientras se consulta el dispositivo.
+        position = SafeOutputPosition();
+        duration = SafeOutputDuration();
+        lock (_sync)
+        {
+            _pausedPosition = position;
+            _pausedDuration = duration;
+        }
+
+        var paused = false;
         try
         {
             await _output.PauseAsync(ct).ConfigureAwait(false);
+            paused = true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
         {
-            ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "No se pudo pausar la salida de audio.", true, ex));
+            // La cancelación llegó antes de pausar: se reabre la compuerta para
+            // que el pipeline no quede esperando una reanudación que no existirá.
+            lock (_sync)
+            {
+                _resumeSignal?.TrySetResult();
+                _resumeSignal = null;
+            }
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "No se pudo pausar la salida de audio.", true, ex)));
+        }
+
+        if (!paused)
+        {
+            // La salida sigue sonando: se reabre la compuerta para no bloquear el
+            // pipeline y no se declara una pausa que no existe.
+            lock (_sync)
+            {
+                _resumeSignal?.TrySetResult();
+                _resumeSignal = null;
+            }
+            return;
         }
 
         var generation = _generation;
@@ -205,7 +238,9 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "No se pudo reanudar la salida de audio.", true, ex));
+            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "No se pudo reanudar la salida de audio.", true, ex)));
+            // Se conserva Paused para que el usuario pueda reintentar.
+            return;
         }
 
         lock (_sync)
@@ -266,7 +301,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
         catch (Exception ex)
         {
-            ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex));
+            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex)));
         }
 
         try
@@ -275,7 +310,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al detener la salida de audio.", true, ex));
+            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al detener la salida de audio.", true, ex)));
         }
 
         var worker = _worker;
@@ -286,7 +321,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             catch (Exception ex) when (ex is OperationCanceledException) { /* esperado */ }
             catch (Exception ex)
             {
-                ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, ex.Message, false, ex));
+                Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, ex.Message, false, ex)));
             }
         }
 
@@ -308,6 +343,28 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
     {
         var producer = ProduceAsync(channel, generation, request, ct);
         var consumer = ConsumeAsync(channel, generation, ct);
+        var sessionLifetime = _lifetime;
+
+        // Si una mitad falla, la otra debe enterarse: un productor muerto deja
+        // al consumidor esperando para siempre y viceversa.
+        _ = producer.ContinueWith(t =>
+        {
+            if (t.IsFaulted)
+                channel.Writer.TryComplete(t.Exception);
+        }, TaskScheduler.Default);
+        _ = consumer.ContinueWith(t =>
+        {
+            if (!t.IsFaulted || generation != Interlocked.Read(ref _generation))
+                return;
+            try
+            {
+                sessionLifetime?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // La sesión ya terminó y liberó su CTS: no hay nada que cancelar.
+            }
+        }, TaskScheduler.Default);
 
         try
         {
@@ -438,9 +495,9 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                             if (!mismatchReported)
                             {
                                 mismatchReported = true;
-                                ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                                Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
                                     "Los fragmentos no comparten el mismo formato WAV; cada uno se reproduce de forma independiente.",
-                                    true));
+                                    true)));
                             }
                         }
                     }
@@ -481,9 +538,9 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             }
             catch (Exception ex)
             {
-                ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
                     $"Error al sintetizar el fragmento {fragment + 1} (lectura {generation}): {ex.Message}",
-                    attempt < MaxSynthesisRetries, ex));
+                    attempt < MaxSynthesisRetries, ex)));
 
                 if (attempt == MaxSynthesisRetries)
                     return null;
@@ -568,9 +625,9 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                         catch (Exception ex)
                         {
                             _playbackFailed = true;
-                            ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
                                 $"Error al reproducir el fragmento {fragment.Segment.FragmentIndex + 1}: {ex.Message}",
-                                true, ex));
+                                true, ex)));
                         }
                         finally
                         {
@@ -658,19 +715,19 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         try { _engine.Stop(); }
         catch (Exception ex)
         {
-            ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex));
+            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex)));
         }
 
         try { await _output.StopAsync(CancellationToken.None).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al detener la salida de audio.", true, ex));
+            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al detener la salida de audio.", true, ex)));
         }
     }
 
     private void Fail(long generation, string message, Exception? exception = null)
     {
-        ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, message, false, exception));
+        Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, message, false, exception)));
         if (_states.TryTransition(generation, PlaybackState.Error))
             RaiseStatus(PlaybackState.Error, _currentText, _currentFragment, _totalFragments, null, null, message);
     }
@@ -680,8 +737,15 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
     {
         var pos = position ?? (state is PlaybackState.Paused ? _pausedPosition : TimeSpan.Zero);
         var dur = duration ?? (state is PlaybackState.Paused ? _pausedDuration : TimeSpan.Zero);
-        StatusChanged?.Invoke(this, new PlaybackStatus(state, current, total,
-            total == 0 ? 0 : Math.Min(1.0, (double)(current + 1) / total), text, message, pos, dur));
+        Safe(() => StatusChanged?.Invoke(this, new PlaybackStatus(state, current, total,
+            total == 0 ? 0 : Math.Min(1.0, (double)(current + 1) / total), text, message, pos, dur)));
+    }
+
+    /// <summary>Un suscriptor que lanza no debe romper la máquina de estados ni el worker.</summary>
+    private static void Safe(Action action)
+    {
+        try { action(); }
+        catch { /* un suscriptor no rompe el motor */ }
     }
 
     private static TaskCompletionSource NewTcs() =>

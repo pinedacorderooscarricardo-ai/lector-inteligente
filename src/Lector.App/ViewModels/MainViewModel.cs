@@ -10,6 +10,7 @@ using Lector.Infrastructure.Storage;
 using Lector.Infrastructure.Voice;
 using Lector.Shared.Enums;
 using Lector.Shared.Models;
+using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.ApplicationModel.DataTransfer;
 using Microsoft.Maui.Storage;
 
@@ -37,9 +38,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _text = string.Empty;
     private bool _codeModeEnabled;
     private bool _symbolsEnabled = true;
-    private string _symbolMode = nameof(SymbolMode.Interpret);
-    private string _emojiMode = nameof(EmojiMode.Interpret);
-    private string _numberMode = nameof(NumberMode.Contextual);
+    private string _symbolMode = nameof(Lector.Shared.Enums.SymbolMode.Interpret);
+    private string _emojiMode = nameof(Lector.Shared.Enums.EmojiMode.Interpret);
+    private string _numberMode = nameof(Lector.Shared.Enums.NumberMode.Contextual);
     private string _codeReadingMode = "Natural";
     private string _readingCulture = "Español";
     private VoiceOption? _selectedVoiceOption;
@@ -51,6 +52,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _currentText = string.Empty;
     private bool _voicesLoaded;
     private bool _suppressSelectionPersistence;
+    private bool _voiceWasReconciled;
 
     public MainViewModel(ReadingCoordinator coordinator, ISpeechPlaybackEngine playback,
         VoiceManager voices, LocalStore store)
@@ -67,25 +69,28 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _readingRate = _store.GetSetting<double?>("ReadingRate") ?? 1.0;
         _offlineOnly = _store.GetSetting<bool?>("OfflineVoicesOnly") ?? true;
 
-        _voices.ErrorOccurred += (_, e) => Status = e.Message;
-        _playback.StatusChanged += (_, s) =>
+        _voices.ErrorOccurred += (_, e) => RunOnUiThread(() => Status = e.Message);
+        _playback.StatusChanged += (_, s) => RunOnUiThread(() =>
         {
-            Status = $"{s.State} — fragmento {s.CurrentFragment + 1} de {s.TotalFragments}";
+            Status = s.TotalFragments == 0
+                ? s.State.ToString()
+                : $"{s.State} — fragmento {s.CurrentFragment + 1} de {s.TotalFragments}";
             Progress = s.Fraction;
             CurrentText = s.CurrentText ?? string.Empty;
             (PauseCommand as Command)?.ChangeCanExecute();
             (ResumeCommand as Command)?.ChangeCanExecute();
-        };
-        _playback.ErrorOccurred += (_, e) => Status = e.Message;
+        });
+        _playback.ErrorOccurred += (_, e) => RunOnUiThread(() => Status = e.Message);
 
-        PlayCommand = new Command(async () => await PlayAsync(), () => !string.IsNullOrWhiteSpace(Text));
-        PauseCommand = new Command(async () => await _playback.PauseAsync(),
+        PlayCommand = new Command(async () => await SafeAsync(PlayAsync), () => !string.IsNullOrWhiteSpace(Text));
+        PauseCommand = new Command(async () => await SafeAsync(() => _playback.PauseAsync()),
             () => _playback.State is PlaybackState.Playing or PlaybackState.Buffering or PlaybackState.Preparing);
-        ResumeCommand = new Command(async () => await _playback.ResumeAsync(), () => _playback.State == PlaybackState.Paused);
-        StopCommand = new Command(async () => await _playback.StopAsync());
-        PasteCommand = new Command(async () => await PasteAsync());
-        ImportCommand = new Command(async () => await ImportAsync());
-        RefreshVoicesCommand = new Command(async () => await LoadVoicesAsync(forceRefresh: true));
+        ResumeCommand = new Command(async () => await SafeAsync(() => _playback.ResumeAsync()),
+            () => _playback.State == PlaybackState.Paused);
+        StopCommand = new Command(async () => await SafeAsync(() => _playback.StopAsync()));
+        PasteCommand = new Command(async () => await SafeAsync(PasteAsync));
+        ImportCommand = new Command(async () => await SafeAsync(ImportAsync));
+        RefreshVoicesCommand = new Command(async () => await SafeAsync(() => LoadVoicesAsync(forceRefresh: true)));
     }
 
     public ICommand PlayCommand { get; }
@@ -98,11 +103,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     // 'Verbatim' es el modo interno que usa el interruptor desactivado; no se ofrece
     // como opción del selector para no duplicar el mismo control con otro nombre.
-    public string[] SymbolModes { get; } = Enum.GetNames<SymbolMode>()
-        .Where(n => n != nameof(SymbolMode.Verbatim)).ToArray();
+    public string[] SymbolModes { get; } = Enum.GetNames<Lector.Shared.Enums.SymbolMode>()
+        .Where(n => n != nameof(Lector.Shared.Enums.SymbolMode.Verbatim)).ToArray();
     public string[] EmojiModes { get; } = Enum.GetNames<EmojiMode>();
     public string[] NumberModes { get; } = Enum.GetNames<NumberMode>();
-    public string[] CodeReadingModes { get; } = { "Natural", "Explicación" };
+    public string[] CodeReadingModes { get; } = { "Natural", "Explicación", "Técnico" };
     public string[] ReadingCultures { get; } = { "Español", "English" };
 
     public ObservableCollection<VoiceOption> Voices { get; } = new();
@@ -273,7 +278,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (_voicesLoaded && !forceRefresh)
                 return;
 
+            // La verificación prueba cada voz sintetizando audio y cambiando la voz
+            // del motor: hacerlo durante una lectura la interrumpiría.
+            if (_playback.State is PlaybackState.Playing or PlaybackState.Buffering
+                               or PlaybackState.Paused or PlaybackState.Preparing)
+            {
+                VoiceStatus = "Detén la lectura para actualizar las voces.";
+                return;
+            }
+
             VoiceStatus = "Verificando voces…";
+            _voiceWasReconciled = false;
             if (forceRefresh)
                 _voices.InvalidateVerification();
 
@@ -284,6 +299,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 .OrderBy(v => v.Label, StringComparer.CurrentCultureIgnoreCase)
                 .ToArray();
 
+            VoiceOption? restored = null;
             _suppressSelectionPersistence = true;
             try
             {
@@ -292,7 +308,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                     Voices.Add(option);
 
                 var persisted = _voices.DefaultVoiceId;
-                var restored = persisted is null
+                restored = persisted is null
                     ? null
                     : options.FirstOrDefault(v =>
                         string.Equals(v.VoiceId, persisted, StringComparison.OrdinalIgnoreCase));
@@ -311,7 +327,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             }
 
             _voicesLoaded = true;
-            VoiceStatus = BuildVoiceStatus(available, options, restored is not null, VoiceStatus);
+            VoiceStatus = BuildVoiceStatus(available, options, restored is not null,
+                VoiceStatus, _voiceWasReconciled);
         }
         catch (Exception ex)
         {
@@ -327,6 +344,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         var known = available.FirstOrDefault(v =>
             string.Equals(v.Voice.Id, persisted, StringComparison.OrdinalIgnoreCase));
+        _voiceWasReconciled = true;
         if (known is null)
         {
             _voices.ClearDefaultVoice();
@@ -338,9 +356,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     }
 
     private static string BuildVoiceStatus(IReadOnlyList<VoiceAvailability> available,
-        IReadOnlyList<VoiceOption> options, bool restored, string currentStatus)
+        IReadOnlyList<VoiceOption> options, bool restored, string currentStatus, bool reconciled)
     {
-        if (currentStatus.Contains("guardada", StringComparison.OrdinalIgnoreCase))
+        if (reconciled)
             return currentStatus;
 
         if (available.Count == 0 || options.Count == 0)
@@ -373,14 +391,39 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _ => "estado indeterminado"
     };
 
+    /// <summary>
+    /// Envuelve cada comando de la interfaz para que una excepción nunca se escape
+    /// hacia el bucle de eventos y cierre la aplicación.
+    /// </summary>
+    private async Task SafeAsync(Func<Task> action)
+    {
+        try
+        {
+            // Sin ConfigureAwait(false): las continuaciones deben volver al hilo
+            // de UI para actualizar propiedades enlazadas.
+            await action();
+        }
+        catch (OperationCanceledException)
+        {
+            RunOnUiThread(() => Status = "Operación cancelada.");
+        }
+        catch (Exception ex)
+        {
+            RunOnUiThread(() => Status = $"Error: {ex.Message}");
+        }
+    }
+
     private async Task PlayAsync()
     {
         // El interruptor decide la modalidad; el selector "Natural/Explicación" solo
         // elige cómo se narra el código cuando el modo código está activado.
         var kind = CodeModeEnabled ? ReadingInputKind.Code : ReadingInputKind.PlainText;
-        var mode = CodeReadingMode == "Explicación"
-            ? Lector.Shared.Enums.CodeReadingMode.Explanation
-            : Lector.Shared.Enums.CodeReadingMode.Natural;
+        var mode = CodeReadingMode switch
+        {
+            "Explicación" or "Explanation" => Lector.Shared.Enums.CodeReadingMode.Explanation,
+            "Técnico" or "Technical" => Lector.Shared.Enums.CodeReadingMode.TechnicalFallback,
+            _ => Lector.Shared.Enums.CodeReadingMode.Natural
+        };
 
         var culture = ReadingCulture == "English" ? ProcessingCulture.English : ProcessingCulture.Spanish;
         var symbolMode = SymbolsEnabled
@@ -419,15 +462,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task ImportAsync()
     {
-        var result = await FilePicker.Default.PickAsync(new PickOptions
-        {
-            PickerTitle = "Selecciona un documento de texto o código"
-        });
-        if (result is null)
-            return;
-
         try
         {
+            var result = await FilePicker.Default.PickAsync(new PickOptions
+            {
+                PickerTitle = "Selecciona un documento de texto o código"
+            });
+            if (result is null)
+                return;
+
             var document = await DocumentImporter.ImportAsync(result.FullPath);
             Text = document.Content;
             CodeModeEnabled = document.IsCode;
@@ -441,8 +484,27 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    private void OnPropertyChanged([CallerMemberName] string? name = null)
+    {
+        if (MainThread.IsMainThread)
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+            return;
+        }
+
+        // Red de seguridad: cualquier ruta que se olvide de marshalar no debe
+        // tocar controles de plataforma desde un hilo secundario.
+        MainThread.BeginInvokeOnMainThread(() =>
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name)));
+    }
+
+    private static void RunOnUiThread(Action action)
+    {
+        if (MainThread.IsMainThread)
+            action();
+        else
+            MainThread.BeginInvokeOnMainThread(action);
+    }
 
     private bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {

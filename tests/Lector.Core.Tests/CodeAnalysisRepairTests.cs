@@ -369,6 +369,88 @@ public class CodeAnalysisRepairTests
     }
 
     // ------------------------------------------------------------------
+    // F. Lexer: regresiones de comillas triples, regex, números y '#'
+    // ------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("csharp")]
+    [InlineData("java")]
+    public void TripleQuotedString_IsOneStringToken(string language)
+    {
+        var tokens = SourceLexer.Tokenize("var s = \"\"\"Hola mundo\"\"\";", language);
+        var strings = tokens.Where(t => t.Kind == CodeTokenKind.String).ToArray();
+
+        Assert.Single(strings);
+        Assert.Equal("\"\"\"Hola mundo\"\"\"", strings[0].Text);
+    }
+
+    [Fact]
+    public void JavaScriptTripleQuotes_ExcludeBackticks()
+    {
+        var doubles = SourceLexer.Tokenize("const s = \"\"\"Hola\"\"\";", "javascript")
+            .Where(t => t.Kind == CodeTokenKind.String).ToArray();
+        Assert.Contains(doubles, t => t.Text == "\"\"\"Hola\"\"\"");
+
+        var ticks = SourceLexer.Tokenize("const s = ```Hola```;", "javascript")
+            .Where(t => t.Kind == CodeTokenKind.String).ToArray();
+        Assert.True(ticks.Length >= 2); // las plantillas no se tratan como triples
+    }
+
+    [Fact]
+    public void JavaScriptRegex_IsOneStringToken_AndDivisionStillWorks()
+    {
+        var tokens = SourceLexer.Tokenize("const re = /a[b/]c+/gi; const x = 10 / 2;", "javascript");
+        var strings = tokens.Where(t => t.Kind == CodeTokenKind.String).Select(t => t.Text).ToArray();
+
+        Assert.Contains("/a[b/]c+/gi", strings);
+        Assert.Contains(tokens, t => t.Kind == CodeTokenKind.Operator && t.Is("/"));
+    }
+
+    [Fact]
+    public void JavaScriptRegex_AfterReturn_IsNotADivision()
+    {
+        var tokens = SourceLexer.Tokenize("function f() { return /x/; }", "javascript");
+        Assert.Contains(tokens, t => t.Kind == CodeTokenKind.String && t.Is("/x/"));
+    }
+
+    [Theory]
+    [InlineData("const o = { p: /a[b/]c/gi };", "/a[b/]c/gi")]
+    [InlineData("const a = [/x/, /y/];", "/x/")]
+    [InlineData("throw /x/;", "/x/")]
+    [InlineData("switch (x) { case /y/: break; }", "/y/")]
+    [InlineData("const t = typeof /z/;", "/z/")]
+    public void JavaScriptRegex_IsRecognizedInExpressionContexts(string source, string expected)
+    {
+        var tokens = SourceLexer.Tokenize(source, "javascript");
+
+        Assert.Contains(tokens, t => t.Kind == CodeTokenKind.String && t.Is(expected));
+    }
+
+    [Fact]
+    public void RangeAndHexMinus_AreSeparateTokens()
+    {
+        var tokens = SourceLexer.Tokenize("var a = 1..10; var b = 0xFE-1;", "csharp");
+        var numbers = tokens.Where(t => t.Kind == CodeTokenKind.Number).Select(t => t.Text).ToArray();
+
+        Assert.Contains("1", numbers);
+        Assert.Contains("10", numbers);
+        Assert.Contains("0xFE", numbers);
+        Assert.DoesNotContain(numbers, n => n.Contains('-'));
+        Assert.Contains(tokens, t => t.Kind == CodeTokenKind.Operator && t.Is(".."));
+        Assert.Contains(tokens, t => t.Kind == CodeTokenKind.Operator && t.Is("-"));
+    }
+
+    [Fact]
+    public void HashComment_OnlyInProfilesThatDeclareIt()
+    {
+        var csharp = SourceLexer.Tokenize("var x = 1; # nota", "csharp");
+        Assert.DoesNotContain(csharp, t => t.Kind == CodeTokenKind.Comment);
+
+        var ruby = SourceLexer.Tokenize("x = 1 # nota", "ruby");
+        Assert.Contains(ruby, t => t.Kind == CodeTokenKind.Comment && t.Text.Contains("nota"));
+    }
+
+    // ------------------------------------------------------------------
     // Stubs de integración (sin audio real, sin servicios externos)
     // ------------------------------------------------------------------
 

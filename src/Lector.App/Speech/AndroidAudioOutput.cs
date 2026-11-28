@@ -26,6 +26,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
     private TaskCompletionSource? _ended;
     private double _volume = 1.0;
     private bool _disposed;
+    private bool _pausedByUs;
     private long _prepareTicks;
     private long _startTicks;
     private int _playbackErrors;
@@ -68,6 +69,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
             // Reutiliza el reproductor: Stop + Reset conserva el objeto nativo y evita
             // el coste de Create/Release en cada cambio de fragmento.
             StopInternal();
+            _pausedByUs = false;
 
             var player = _player ??= new MediaPlayer();
 
@@ -117,16 +119,35 @@ public sealed class AndroidAudioOutput : IAudioOutput
     public Task PauseAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (_player?.IsPlaying == true)
-            _player.Pause();
+        var player = _player;
+        if (player is not null && player.IsPlaying)
+        {
+            player.Pause();
+            // Confirmación real: si sigue sonando, el motor no debe publicar Paused.
+            if (player.IsPlaying)
+                throw new InvalidOperationException("El reproductor de Android no pudo pausar la reproducción en curso.");
+            _pausedByUs = true;
+        }
+        // Si no había audio, la pausa es diferida: no hay nada que confirmar.
         return Task.CompletedTask;
     }
 
     public Task ResumeAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (_player is not null && !_player.IsPlaying)
-            _player.Start();
+        // Solo se reanuda una pausa real. Con una pausa diferida el reproductor
+        // puede estar en PlaybackCompleted: Start() replayaría el fragmento anterior.
+        if (!_pausedByUs)
+            return Task.CompletedTask;
+
+        var player = _player;
+        _pausedByUs = false;
+        if (player is null)
+            return Task.CompletedTask;
+
+        player.Start();
+        if (!player.IsPlaying)
+            throw new InvalidOperationException("El reproductor de Android no pudo reanudar la reproducción.");
         return Task.CompletedTask;
     }
 
@@ -149,6 +170,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
 
     private void StopInternal()
     {
+        _pausedByUs = false;
         Complete();
         var player = _player;
         if (player is null) return;

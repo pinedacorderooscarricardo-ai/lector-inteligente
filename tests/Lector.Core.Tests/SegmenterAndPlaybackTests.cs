@@ -33,6 +33,20 @@ public class SegmenterAndPlaybackTests
     }
 
     [Fact]
+    public void Segmenter_SplitsOverlongWordAndRejoinsItWithoutSpaces()
+    {
+        var segmenter = new LinguisticSegmenter();
+        var word = new string('a', 150);
+
+        var segments = segmenter.Segment(word, 60);
+
+        Assert.True(segments.Count > 1, "La palabra excedía maxLength y debió partirse.");
+        Assert.All(segments, s => Assert.True(s.Text.Length <= 60,
+            $"Fragmento de {s.Text.Length} caracteres supera el límite de 60."));
+        Assert.Equal(word, string.Concat(segments.Select(s => s.Text)));
+    }
+
+    [Fact]
     public async Task Playback_PlaysEveryFragmentWithSingleSynthesisTask()
     {
         var engine = new FakeSpeechEngine();
@@ -140,6 +154,25 @@ public class SegmenterAndPlaybackTests
             Assert.Equal(expected, engine.SpokenTexts.Count);
             Assert.Equal(expected, engine.SpokenTexts.Distinct().Count());
         }
+    }
+
+    [Fact]
+    public async Task DirectPlayback_ExhaustedRetriesEndInFailedNotCompleted()
+    {
+        var engine = new FakeSpeechEngine
+        {
+            SpeakFailuresRemaining = 3,
+            SpeakDelay = TimeSpan.FromMilliseconds(1)
+        };
+        var playback = new DirectSpeechPlaybackEngine(engine);
+        var errors = new List<string>();
+        playback.ErrorOccurred += (_, e) => errors.Add(e.Message);
+
+        await playback.PlayAsync(new PlaybackRequest("uno dos tres", MaxFragmentLength: 60));
+        await WaitForStateAsync(playback, PlaybackState.Failed);
+
+        Assert.Contains(errors, e => e.Contains("Fallo simulado de SAPI"));
+        await playback.DisposeAsync();
     }
 
     [Fact]
@@ -251,6 +284,7 @@ public class SegmenterAndPlaybackTests
         public int DisposedStreams => _disposedStreams;
         public int MaxConcurrentSynthesis { get; private set; }
         public int FailuresRemaining { get; set; }
+        public int SpeakFailuresRemaining { get; set; }
         public TimeSpan SynthesisDelay { get; set; } = TimeSpan.FromMilliseconds(1);
         public TimeSpan SpeakDelay { get; set; } = TimeSpan.FromMilliseconds(1);
         public List<string> SpokenTexts { get; } = new();
@@ -292,6 +326,11 @@ public class SegmenterAndPlaybackTests
         public async Task SpeakAsync(SpeechRequest request, CancellationToken ct = default)
         {
             lock (SpokenTexts) SpokenTexts.Add(request.Text);
+            if (SpeakFailuresRemaining > 0)
+            {
+                SpeakFailuresRemaining--;
+                throw new InvalidOperationException("Fallo simulado de SAPI.");
+            }
             OnSpeakStarted?.Invoke();
             await Task.Delay(SpeakDelay, ct);
         }
