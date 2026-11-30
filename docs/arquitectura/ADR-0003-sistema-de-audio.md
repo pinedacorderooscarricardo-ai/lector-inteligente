@@ -17,7 +17,8 @@ pregeneración) estaba desconectado y `MauiSpeechEngine.SynthesizeAsync` lanzaba
    `Windows.Media.SpeechSynthesis.SpeechSynthesizer.SynthesizeTextToStreamAsync`.
    El audio se devuelve como `System.IO.Stream` sobre el `IRandomAccessStream`
    nativo, sin archivos temporales. `SpeechSynthesizerOptions.AppendedSilence` se
-   fija en cero para eliminar el silencio artificial añadido tras cada síntesis.
+   fija en `SpeechAppendedSilence.Min` (el mínimo que admite WinRT, no cero) para
+   reducir el silencio artificial añadido tras cada síntesis.
    `PunctuationSilence` **no se modifica**: es una pausa lingüística exigida por la
    puntuación del texto (corrección de PROMPT 03; ver enmienda al final).
    La salida usa `Windows.Media.Playback.MediaPlayer`, que expone posición real,

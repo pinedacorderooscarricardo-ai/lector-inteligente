@@ -26,8 +26,10 @@ Android Studio ni JDK (ver `docs/entorno/analisis-inicial.md`).
    - `Lector.App`: UI (Views, ViewModels, Components) con MVVM.
    - `Lector.Shared`: contratos y modelos compartidos entre capas.
 4. **Inversión de dependencias:** el núcleo define interfaces (`ISpeechEngine`,
-   `ITextProcessor`, `ICodeReadingEngine`, `IRepository`) y la infraestructura
-   las implementa. La UI nunca accede directamente a la infraestructura.
+   `ITextProcessor`, `ICodeReadingEngine`, `INumberProcessor`, `ISymbolProcessor`,
+   `IEmojiProcessor` y los contratos de audio) y la infraestructura las implementa.
+   La UI nunca accede directamente a la infraestructura. No se define `IRepository`:
+   el almacenamiento se encapsula en `LocalStore` (infraestructura).
 5. **Base de datos:** SQLite local (Microsoft.Data.Sqlite) para configuración,
    historial, posiciones y biblioteca. Sin servicios remotos.
 6. **Pruebas:** xUnit en proyectos separados; el núcleo se prueba sin hardware ni plataforma.

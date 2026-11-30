@@ -879,7 +879,7 @@ Esperado: 0 errores de compilación; `verificar.ps1` termina con `Verificacion c
 ```powershell
 scripts/verificar.ps1
 ```
-Esperado: 0 errores; Core 259/259, Infrastructure 57/57, CLI 16/16 (332/332).
+Esperado: 0 errores; Core 285/285, Infrastructure 61/61, CLI 16/16 (362/362).
 
 - [ ] **Step 2: confirmar el límite por greps**
 

@@ -12,10 +12,12 @@ no introducir dependencias innecesarias.
 
 ## Decisión
 
-Implementar `GenericCodeAnalyzer`, un analizador léxico/estructural basado en
-expresiones regulares y reglas por construcción, con:
+Implementar `GenericCodeAnalyzer`, un analizador léxico/estructural con un lexer
+manual basado en tablas (`Lexer.cs`) y reglas por construcción, sin AST. Las
+expresiones regulares generadas se usan solo en la detección heurística de
+lenguaje (`LanguageDetector`), no en el análisis del código:
 
-- detección heurística de lenguaje (`LanguageDetector`);
+- detección heurística de lenguaje (`LanguageDetector`, `[GeneratedRegex]`);
 - interpretación de asignaciones, funciones, clases, condicionales, bucles,
   retornos, importaciones, comentarios, cadenas, operadores, SQL, HTML y CSS;
 - degradación controlada a `CodeReadingMode.TechnicalFallback` para estructuras

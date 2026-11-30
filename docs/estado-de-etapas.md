@@ -4,7 +4,37 @@
 Auditoría inicial: [`auditoria-tecnica-inicial.md`](auditoria-tecnica-inicial.md).
 Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 
-## Evidencia verificada (2026-11-21, tras la corrección)
+## Evidencia vigente (2026-11-29)
+
+| Comando | Resultado |
+|---|---|
+| `dotnet --version` | 10.0.404 (fijado en `global.json`) |
+| `dotnet build src/Lector.Core/Lector.Core.csproj` | ✅ 0 errores, 0 advertencias |
+| `dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj` | ✅ 0 errores, 0 advertencias (con `-m:1`) |
+| `dotnet build src/Lector.Cli/Lector.Cli.csproj` | ✅ 0 errores, 0 advertencias |
+| `dotnet test tests/Lector.Core.Tests` | ✅ **285/285** |
+| `dotnet test tests/Lector.Infrastructure.Tests` | ✅ **61/61** |
+| `dotnet test tests/Lector.Cli.Tests` | ✅ **16/16** |
+| Total | ✅ **362/362** |
+| `scripts/verificar.ps1` | Propaga códigos de salida (antes siempre terminaba con éxito), limpia `bin/` y `obj/` antes de compilar para evitar artefactos obsoletos (`obj/Refint` causaba 109 errores CS0246) y verifica que la UI no dependa de Infrastructure. |
+| MAUI/Android | ⚠️ Sin cargas ni dispositivo: sin compilar ni probar. |
+
+Una ejecución aislada dio un fallo intermitente (257/258) que no se reprodujo en
+diez repeticiones; la verificación final pasa 362/362. El detalle del estado de seguridad está en
+[`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md); el de la revisión y las correcciones
+de 2026-11-28, en
+[`informes/revision-codigo-2026-11-28.md`](informes/revision-codigo-2026-11-28.md).
+
+## Evidencia histórica (2026-11-28)
+
+| Comando | Resultado |
+|---|---|
+| `dotnet test tests/Lector.Core.Tests` | ✅ 238/238 |
+| `dotnet test tests/Lector.Infrastructure.Tests` | ✅ 49/49 |
+| `dotnet test tests/Lector.Cli.Tests` | ✅ 15/15 |
+| Total | ✅ 302/302 |
+
+## Evidencia histórica (2026-11-21, tras la corrección)
 
 | Comando | Resultado |
 |---|---|
@@ -27,12 +57,12 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 | 3. Pausa / reanudación | ✅ Implementado y probado en núcleo | Máquina de estados (Idle/Preparing/Playing/Paused/Stopped/Failed), posición, pausa sin destruir el fragmento (stream) y pausa diferida (directo); pruebas de interrupción, reanudación, detención rápida y liberación. |
 | 4. Sistema de voces | ✅ Implementado | `VoiceId` resuelto contra el motor nativo; velocidad/tono/volumen aplicados; verificación real por síntesis de prueba con caché; perfiles persistidos y aplicables desde la UI; voces de red no marcadas como offline. |
 | 5. Símbolos | ✅ Implementado y probado | Catálogo ampliado (paréntesis, corchetes, llaves, comillas, barras, guiones, operadores y signos matemáticos); tres modos coherentes; negativos, decimales, identificadores, URLs, correos y cadenas protegidos; prueba por carácter. |
-| 6. Configuración en UI | ✅ Implementado | `SymbolMode`, `EmojiMode`, `NumberMode`, `CodeReadingMode`, `SelectedVoice`, `ReadingRate`, `ReadingCulture` enlazados y propagados a los procesadores; botones Pausa/Reanudación. |
+| 6. Configuración en UI | ✅ Implementado | `SymbolMode`, `EmojiMode`, `NumberMode`, `CodeReadingMode`, `SelectedVoiceOption`, `ReadingRate`, `ReadingCulture` enlazados y propagados a los procesadores; botones Pausa/Reanudación. |
 | 7. Analizador de código | ✅ Mejorado (PROMPT 04) | Lexer propio, parser estructural sobre tokens, detección con confianza/ambigüedad para 14 lenguajes, cadenas y comentarios indivisibles, modos natural/explicación/técnico, caché LRU y lectura asíncrona. Ver [`informes/analizador-inteligente-codigo.md`](informes/analizador-inteligente-codigo.md). |
 | 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode); archivo original intacto. PDF escaneado/cifrado se rechaza con mensaje explícito. |
-| 9. Pruebas | ✅ Ampliadas | 138 pruebas automatizadas (122 núcleo + 16 infraestructura): audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline y perfiles. |
+| 9. Pruebas | ✅ Ampliadas | **362 pruebas automatizadas (285 núcleo + 61 infraestructura + 16 CLI)**: audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline y perfiles. Las cifras de 302, 122/16/138 que aparecen más abajo son instantáneas históricas. |
 | 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` excluye `bin/` y `obj/`; `scripts/empaquetar.ps1` los elimina antes de crear el zip (toda compilación posterior los regenera). |
-| 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 138 pruebas ✅ en net10.0. Windows bloqueado por descarga NuGet del SDK de Windows; Android sin carga/JDK; pruebas de audio reales **pendientes**. |
+| 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 362 pruebas ✅ en net10.0. Windows bloqueado por descarga NuGet del SDK de Windows; Android sin carga/JDK; pruebas de audio reales **pendientes**. |
 
 ## Condición de aceptación
 
@@ -211,5 +241,5 @@ Revisión de todo el árbol (código fuente, pruebas, documentación y scripts) 
 | Persistencia SQLite | ✅ Corregido | La cadena de conexión se construye con `SqliteConnectionStringBuilder`, que escapa `;` y otros caracteres de la ruta. |
 | Documentación | ✅ Corregido | La fase 10 ya no afirma "0 directorios bin/obj": `.gitignore` los excluye y `scripts/empaquetar.ps1` los elimina antes de empaquetar. |
 | MAUI/Android y audio real | ⚠️ Sin verificar | Sin workloads ni dispositivo; los cambios nativos y de UI siguen verificados solo por inspección. |
-| Compilación y pruebas | ✅ Verificadas | `scripts/verificar.ps1`: núcleo, infraestructura y consola compilan con **0 errores, 0 advertencias**; núcleo **230/230**, infraestructura **46/46**, consola **14/14** (**290**). Cuatro pruebas de regresión nuevas: segmentación de palabra larga, fallo del reproductor directo, opciones de la CLI y ruta SQLite con `;`. |
+| Compilación y pruebas | ✅ Verificadas (cifras históricas de 2026-11-28) | `scripts/verificar.ps1` (ahora con propagación de errores): núcleo, infraestructura y consola compilan con **0 errores, 0 advertencias**; núcleo **238/238**, infraestructura **49/49**, consola **15/15** (**302**). Pruebas de regresión añadidas desde entonces: números extremos y Unicode, fechas en inglés, pronunciaciones literales, `with` de Python, concurrencia del reproductor directo, ReDoS del PDF, escape de prefijos SQLite y valores inválidos de la CLI. El estado vigente es 285/61/16 (**362/362**), en la sección «Evidencia vigente (2026-11-29)». |
 

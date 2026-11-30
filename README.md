@@ -31,7 +31,7 @@ LectorInteligente/
 ├── tests/
 │   ├── Lector.Core.Tests/     Pruebas xUnit del núcleo
 │   ├── Lector.Infrastructure.Tests/  Pruebas de SQLite, voces y documentos
-│   └── Lector.Cli.Tests/      Pruebas del parseo de línea de comandos
+│   └── Lector.Cli.Tests/      Pruebas del parseo y del coordinator de consola
 └── docs/
     ├── arquitectura/          Decisiones arquitectónicas (ADR)
     └── entorno/               Análisis del entorno de desarrollo
@@ -57,14 +57,16 @@ dotnet --version                 # 10.0.404 (verificado); TFM objetivo: net10.0
 dotnet build src/Lector.Core/Lector.Core.csproj          # ✅ verificado
 dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verificado
 dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado
-dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 230/230
-dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 46/46
-dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 14/14
+dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 285/285
+dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 61/61
+dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 16/16
+# Total: 362/362 verificadas el 2026-11-29
 ```
 
 También está disponible `scripts/verificar.ps1`, que ejecuta estas comprobaciones
-(incluida la consola y sus pruebas). `scripts/empaquetar.ps1` elimina `bin/` y `obj/`
-antes de crear el zip del código fuente.
+(incluida la consola y sus pruebas) y limpia `bin/` y `obj/` antes de compilar para
+evitar artefactos obsoletos de compilaciones anteriores. `scripts/empaquetar.ps1`
+elimina `bin/` y `obj/` antes de crear el zip del código fuente.
 
 Las instrucciones de instalación del entorno están en
 [`docs/entorno/analisis-inicial.md`](docs/entorno/analisis-inicial.md).
@@ -83,9 +85,13 @@ Las instrucciones de instalación del entorno están en
   con codificación Identity-H y los Type0 sin mapa `/ToUnicode`, porque no
   interpreta CMaps; no procesa escaneos ni PDF cifrados.
 - La verificación de voces offline exige una síntesis de prueba real por voz y valida el
-  búfer generado. La prueba restaura voz, velocidad, tono y volumen anteriores del motor.
-  El detalle está en [`sistema-voces-implementacion.md`](docs/informes/sistema-voces-implementacion.md).
+  búfer generado. La prueba captura y restaura voz, velocidad, tono y volumen anteriores
+  del motor; en SAPI 5 el tono se conserva en el estado pero el motor no lo aplica a la
+  síntesis. El detalle está en
+  [`sistema-voces-implementacion.md`](docs/informes/sistema-voces-implementacion.md).
 - La continuidad se ha mejorado con pregeneración y un reproductor persistente, pero los
   silencios reales entre fragmentos no se han medido: requiere prueba en dispositivo.
 
-El detalle de la última auditoría y sus correcciones está en [`docs/informes/`](docs/informes/).
+El detalle de la auditoría vigente y sus correcciones está en
+[`SECURITY_AUDIT.md`](SECURITY_AUDIT.md); los informes fechados en
+[`docs/informes/`](docs/informes/) conservan el estado histórico de cada revisión.

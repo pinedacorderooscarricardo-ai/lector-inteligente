@@ -1,7 +1,7 @@
 # Diseño: corregir los límites de capas (ADR-0001)
 
 - **Fecha:** 2026-11-29
-- **Estado:** Aprobado por el usuario; pendiente de plan de implementación
+- **Estado:** Aprobado; tarea 1 ejecutada en commit 04a70f1; tareas 2-7 en curso
 - **Alcance:** primer bloque de la revisión arquitectónica de `C:\Users\cordero\Desktop\proyecto de texto`
 - **Restricción:** se trabaja sobre el árbol de trabajo existente (44 archivos modificados y ~25 nuevos sin confirmar). No se deben sobrescribir ni confirmar esos cambios; solo se añaden los de este diseño. El documento de diseño sí se confirma por separado.
 
@@ -20,7 +20,7 @@ El grafo de proyectos es acíclico (`Shared ← Core ← Infrastructure ← {Cli
 
 ## No objetivos
 
-- Reescribir `VoiceManager`, `SpeechPlaybackEngine`, el analizador de código ni el extractor de PDF (código ya auditado y con 324/324 pruebas).
+- Reescribir `VoiceManager`, `SpeechPlaybackEngine`, el analizador de código ni el extractor de PDF (código ya auditado y con 362/362 pruebas).
 - Añadir `Lector.App.Tests` ni probar la app en dispositivo (sin workloads MAUI/Android ni JDK).
 - Cambiar el catálogo de formatos de documentos ni las tablas de lenguaje (bloques posteriores).
 
@@ -105,12 +105,12 @@ En `tests/Lector.Infrastructure.Tests` (compila en este entorno):
 
 En `scripts/verificar.ps1`: nueva comprobación que recorre `src/Lector.App/ViewModels/*.cs` y falla si aparece `using Lector.Infrastructure` o una referencia a `LocalStore`, `VoiceManager` o `DocumentImporter` como tipo. Es un gate ejecutable aunque MAUI no se pueda compilar aquí.
 
-Las 324 pruebas existentes deben seguir pasando. El VM en sí queda verificado solo por inspección + los guards; no se afirmará lo contrario.
+Las 362 pruebas existentes deben seguir pasando. El VM en sí queda verificado solo por inspección + los guards; no se afirmará lo contrario.
 
 ## Criterios de aceptación
 
 - `dotnet build` de Core, Infrastructure y CLI: 0 errores.
-- `dotnet test` de las tres suites: 324/324 + las nuevas; 0 omitidas.
+- `dotnet test` de las tres suites: 362/362 + las nuevas; 0 omitidas.
 - `scripts/verificar.ps1`: 0 errores, incluido el guard nuevo.
 - `grep -R "Lector.Infrastructure" src/Lector.App/ViewModels/` → 0 coincidencias.
 - `CLI voces` usa `VoiceAvailability` del catálogo (verificación real), no la lista cruda del motor.

@@ -36,7 +36,8 @@ modular y se mejoraron las implementaciones existentes.
 ## FASE 4 — Voces
 
 - `VoiceManager.cs`: verificación por síntesis real con caché por motor+voz, restauración
-  de la voz por defecto, perfil activo persistido, arreglo de `GetRegisteredLocalVoices`.
+  de la voz por defecto, perfil activo persistido y exposición de los identificadores de
+  motor registrados (`RegisteredEngineIds`, `EngineCount`).
 - `LocalStore.cs`: `GetSettingKeys(prefix)` y `DeleteSetting`.
 - Adaptadores nativos: selección real de voz y velocidad/tono/volumen.
 
@@ -50,7 +51,7 @@ modular y se mejoraron las implementaciones existentes.
 ## FASE 6 — Interfaz
 
 - `MainViewModel.cs`: propiedades enlazadas `SymbolMode`, `EmojiMode`, `NumberMode`,
-  `CodeReadingMode`, `SelectedVoice`, `ReadingRate`, `ReadingCulture`; carga de voces
+  `CodeReadingMode`, `SelectedVoiceOption`, `ReadingRate`, `ReadingCulture`; carga de voces
   verificadas; comandos Pausa/Reanudación; propagación a `TextProcessingOptions`,
   `CodeReadingOptions` y `PlaybackRequest`.
 - `MainPage.xaml` / `.xaml.cs`: controles funcionales para todas las propiedades y
