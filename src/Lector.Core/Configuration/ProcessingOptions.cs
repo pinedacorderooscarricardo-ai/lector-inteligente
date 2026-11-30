@@ -43,6 +43,12 @@ public sealed class EmojiProcessingOptions
 {
     public EmojiMode Mode { get; set; } = EmojiMode.Interpret;
 
+    /// <summary>
+    /// Idioma de las descripciones habladas. El valor por defecto es español para
+    /// no cambiar el comportamiento de los llamadores existentes.
+    /// </summary>
+    public ProcessingCulture Culture { get; set; } = ProcessingCulture.Spanish;
+
     /// <summary>Evita repetir la descripción de un emoji que aparece varias veces seguidas.</summary>
     public bool SuppressRepeatedDescriptions { get; set; } = true;
 
@@ -88,6 +94,6 @@ public sealed class CodeReadingOptions
         ReadStrings = ReadStrings,
         IdentifierStyle = IdentifierStyle,
         SymbolMode = SymbolMode,
-        SymbolExceptions = SymbolExceptions
+        SymbolExceptions = new HashSet<string>(SymbolExceptions, StringComparer.Ordinal)
     };
 }

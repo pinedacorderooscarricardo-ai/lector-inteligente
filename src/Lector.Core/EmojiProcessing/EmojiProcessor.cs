@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text;
 using Lector.Core.Abstractions;
 using Lector.Core.Configuration;
+using Lector.Core.TextProcessing;
 using Lector.Shared.Enums;
 
 namespace Lector.Core.EmojiProcessing;
@@ -16,10 +17,6 @@ public sealed class EmojiProcessor : IEmojiProcessor
     private const int RegionalIndicatorEnd = 0x1F1FF;
     private const int SkinToneStart = 0x1F3FB;
     private const int SkinToneEnd = 0x1F3FF;
-
-    private static readonly string[] SkinTones =
-        { " tono de piel claro", " tono de piel medio claro", " tono de piel medio",
-          " tono de piel medio oscuro", " tono de piel oscuro" };
 
     public string Process(string text, EmojiProcessingOptions? options = null)
     {
@@ -62,7 +59,7 @@ public sealed class EmojiProcessor : IEmojiProcessor
                 continue;
 
             consecutive++;
-            var description = Describe(sequence);
+            var description = Describe(sequence, options.Culture);
 
             if (options.SuppressRepeatedDescriptions && description == lastDescription)
                 continue;
@@ -73,31 +70,31 @@ public sealed class EmojiProcessor : IEmojiProcessor
             lastDescription = description;
         }
 
-        return CollapseSpaces(sb.ToString());
+        return TextNormalization.CollapseWhitespace(sb.ToString());
     }
 
-    private static string Describe(string sequence)
+    private static string Describe(string sequence, ProcessingCulture culture)
     {
-        if (EmojiCatalog.TryGetSpanish(sequence, out var name))
+        if (EmojiCatalog.TryResolve(sequence, culture, out var name))
             return name;
 
         var tone = ExtractSkinTone(sequence);
         var stripped = StripModifiers(sequence);
-        if (EmojiCatalog.TryGetSpanish(stripped, out name))
-            return name + (tone is null ? "" : SkinTones[tone.Value]);
+        if (EmojiCatalog.TryResolve(stripped, culture, out name))
+            return name + (tone is null ? "" : EmojiCatalog.SkinToneSuffix(tone.Value, culture));
 
         if (sequence.Contains('\u200D'))
         {
             var parts = sequence.Split('\u200D', StringSplitOptions.RemoveEmptyEntries)
                 .Select(StripModifiers)
-                .Select(p => EmojiCatalog.TryGetSpanish(p, out var n) ? n : null)
+                .Select(p => EmojiCatalog.TryResolve(p, culture, out var n) ? n : null)
                 .Where(n => n is not null)
                 .ToArray();
             if (parts.Length > 0)
-                return string.Join(" y ", parts!);
+                return EmojiCatalog.JoinParts(parts, culture);
         }
 
-        return "emoji";
+        return EmojiCatalog.Fallback;
     }
 
     private static int? ExtractSkinTone(string sequence)
@@ -201,24 +198,4 @@ public sealed class EmojiProcessor : IEmojiProcessor
         return value is >= 0x1F000 and <= 0x1FAFF;
     }
 
-    private static string CollapseSpaces(string text)
-    {
-        var sb = new StringBuilder(text.Length);
-        var space = false;
-        foreach (var c in text)
-        {
-            if (char.IsWhiteSpace(c))
-            {
-                space = sb.Length > 0;
-                continue;
-            }
-            if (space)
-            {
-                sb.Append(' ');
-                space = false;
-            }
-            sb.Append(c);
-        }
-        return sb.ToString().Trim();
-    }
 }

@@ -56,7 +56,7 @@ internal static class CodeStructureParser
 
     private static readonly HashSet<string> SqlStarters = new(StringComparer.OrdinalIgnoreCase)
     {
-        "select", "insert", "update", "delete", "create", "alter", "drop", "with"
+        "select", "insert", "update", "delete", "create", "alter", "drop"
     };
 
     private static readonly HashSet<string> AssignmentOperators = new(StringComparer.Ordinal)
@@ -361,7 +361,18 @@ internal static class CodeStructureParser
             return new ParsedStatement(span.Line, span.Text, "type", tokens,
                 Name: tokens[1].Text);
 
-        // SQL.
+        // SQL. 'WITH' solo inicia SQL cuando va seguido de otra sentencia SQL
+        // (WITH cte AS (...)); en Python abre un bloque ('with open(...) as f:').
+        if (first.IsWord("with"))
+        {
+            var asIndex = FindIndex(tokens, t => t.IsWord("as"));
+            var cte = asIndex > 1 && asIndex + 1 < tokens.Count && tokens[asIndex + 1].Is("(");
+            var directSql = tokens.Count > 1 && SqlStarters.Contains(tokens[1].Text);
+            if (cte || directSql)
+                return new ParsedStatement(span.Line, span.Text, "sql", tokens,
+                    SqlText: span.Text.Trim().TrimEnd(';'));
+        }
+
         if ((first.Kind is CodeTokenKind.Keyword or CodeTokenKind.Identifier) &&
             SqlStarters.Contains(first.Text))
             return new ParsedStatement(span.Line, span.Text, "sql", tokens,

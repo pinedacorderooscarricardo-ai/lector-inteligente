@@ -1,5 +1,6 @@
 using Lector.Core.Abstractions;
 using Lector.Shared.Enums;
+using Lector.Shared.Errors;
 using Lector.Shared.Models;
 
 namespace Lector.Core.Speech;
@@ -18,11 +19,15 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
     private readonly ITextSegmenter _segmenter;
     private readonly object _sync = new();
     private readonly SemaphoreSlim _stopGate = new(1, 1);
+    private readonly SemaphoreSlim _sessionGate = new(1, 1);
+    // La misma máquina acotada por generación que usa el motor con búfer: evita
+    // que un evento tardío (o un Resume concurrente con un Stop) publique Playing
+    // después de Stopped/Failed.
+    private readonly PlaybackStateMachine _states = new();
 
     private CancellationTokenSource? _lifetime;
     private TaskCompletionSource? _resumeSignal;
     private Task? _worker;
-    private PlaybackState _state = PlaybackState.Idle;
     private string _currentText = string.Empty;
     private int _currentFragment;
     private int _totalFragments;
@@ -33,18 +38,16 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         _segmenter = segmenter ?? new LinguisticSegmenter();
     }
 
-    public PlaybackState State
-    {
-        get { lock (_sync) return _state; }
-    }
+    public PlaybackState State => _states.State;
 
     public PlaybackStatus CurrentStatus
     {
         get
         {
+            var state = _states.State;
             lock (_sync)
             {
-                return new PlaybackStatus(_state, _currentFragment, _totalFragments,
+                return new PlaybackStatus(state, _currentFragment, _totalFragments,
                     _totalFragments == 0 ? 0 : Math.Min(1.0, (double)(_currentFragment + 1) / _totalFragments),
                     _currentText);
             }
@@ -58,33 +61,47 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        await StopAsync(CancellationToken.None).ConfigureAwait(false);
-
-        var segments = _segmenter.Segment(request.SpokenText, request.MaxFragmentLength);
-        if (segments.Count == 0)
-            return;
-
-        var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        lock (_sync)
+        // Sin este gate, dos llamadas concurrentes podían sobrescribir _lifetime y
+        // _worker: el primer worker quedaba sin token cancelable ni referencia.
+        await _sessionGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            _lifetime = lifetime;
-            _resumeSignal = null;
-            _currentFragment = 0;
-            _totalFragments = segments.Count;
+            await StopAsync(CancellationToken.None).ConfigureAwait(false);
+
+            var segments = _segmenter.Segment(request.SpokenText, request.MaxFragmentLength);
+            if (segments.Count == 0)
+                return;
+
+            if (!_states.TryBegin(out var generation))
+                throw new InvalidOperationException("Ya hay una reproducción activa.");
+
+            var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            lock (_sync)
+            {
+                _lifetime = lifetime;
+                _resumeSignal = null;
+                _currentFragment = 0;
+                _totalFragments = segments.Count;
+            }
+
+            _engine.SetRate(request.Rate);
+            _engine.SetVolume(request.Volume);
+            _engine.SetPitch(request.Pitch);
+
+            Transition(generation, PlaybackState.Preparing, segments[0].Text, 0, segments.Count);
+            // El motor de SAPI (y cualquier motor síncrono) puede bloquear al llamador
+            // dentro de RunAsync; el worker se lanza en el pool para que PlayAsync
+            // nunca se quede esperando a que termine la lectura.
+            _worker = Task.Run(() => RunAsync(segments, request, lifetime.Token, generation));
         }
-
-        _engine.SetRate(request.Rate);
-        _engine.SetVolume(request.Volume);
-        _engine.SetPitch(request.Pitch);
-
-        SetState(PlaybackState.Preparing, segments[0].Text, 0, segments.Count);
-        // El motor de SAPI (y cualquier motor síncrono) puede bloquear al llamador
-        // dentro de RunAsync; el worker se lanza en el pool para que PlayAsync
-        // nunca se quede esperando a que termine la lectura.
-        _worker = Task.Run(() => RunAsync(segments, request, lifetime.Token));
+        finally
+        {
+            _sessionGate.Release();
+        }
     }
 
-    private async Task RunAsync(IReadOnlyList<TextSegment> segments, PlaybackRequest request, CancellationToken ct)
+    private async Task RunAsync(IReadOnlyList<TextSegment> segments, PlaybackRequest request,
+        CancellationToken ct, long generation)
     {
         try
         {
@@ -93,9 +110,10 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             {
                 ct.ThrowIfCancellationRequested();
                 await WaitWhilePausedAsync(ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
 
                 var segment = segments[i];
-                SetState(PlaybackState.Playing, segment.Text, i, segments.Count);
+                Transition(generation, PlaybackState.Playing, segment.Text, i, segments.Count);
 
                 var spoken = new SpeechRequest(segment.Text, request.VoiceId, request.Rate,
                     request.Volume, request.Pitch, request.Culture).Validate();
@@ -116,7 +134,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                     catch (Exception ex)
                     {
                         Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
-                            $"Error al reproducir el fragmento {i + 1}: {ex.Message}", retries < 2, ex)));
+                            $"Error al reproducir el fragmento {i + 1}: {UserFacingErrors.Describe(ex)}", retries < 2, ex)));
                         if (retries++ >= 2) break;
                         await Task.Delay(50 * retries, ct).ConfigureAwait(false);
                     }
@@ -131,22 +149,34 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 }
             }
 
-            if (ct.IsCancellationRequested)
-                return;
+            ct.ThrowIfCancellationRequested();
 
-            if (failed)
-                SetState(PlaybackState.Failed, _currentText, _currentFragment, _totalFragments);
-            else
-                SetState(PlaybackState.Completed, string.Empty, _currentFragment, _totalFragments);
+            var (text, current, total) = Snapshot();
+            // Una pausa diferida sobre el último fragmento deja el estado en Paused:
+            // se cierra antes de publicar el resultado para no perder la finalización.
+            if (_states.StateOf(generation) == PlaybackState.Paused)
+                _states.TryTransition(generation, PlaybackState.Playing);
+
+            Transition(generation, failed ? PlaybackState.Failed : PlaybackState.Completed,
+                failed ? text : string.Empty, current, total);
         }
         catch (OperationCanceledException)
         {
-            SetState(PlaybackState.Stopped, string.Empty, _currentFragment, _totalFragments);
+            var (_, current, total) = Snapshot();
+            // StopAsync ya ha pasado a Stopping y publicará Stopped al terminar el
+            // worker; si la cancelación vino del token del llamador, se cierra aquí.
+            if (_states.StateOf(generation) is not (PlaybackState.Stopping or PlaybackState.Stopped))
+            {
+                _states.TryBeginStop(generation);
+                Transition(generation, PlaybackState.Stopped, string.Empty, current, total);
+            }
         }
         catch (Exception ex)
         {
-            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, ex.Message, false, ex)));
-            SetState(PlaybackState.Failed, _currentText, _currentFragment, _totalFragments);
+            Safe(() => ErrorOccurred?.Invoke(this,
+                new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex)));
+            var (text, current, total) = Snapshot();
+            Transition(generation, PlaybackState.Failed, text, current, total);
         }
     }
 
@@ -168,27 +198,53 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
     /// </summary>
     public Task PauseAsync(CancellationToken ct = default)
     {
+        var generation = _states.Generation;
+        if (!PlaybackStateMachine.CanPause(_states.StateOf(generation)))
+            return Task.CompletedTask;
+
+        var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_sync)
         {
-            if (_state is not (PlaybackState.Playing or PlaybackState.Preparing))
-                return Task.CompletedTask;
             _resumeSignal?.TrySetResult();
-            _resumeSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _resumeSignal = signal;
         }
-        SetState(PlaybackState.Paused, _currentText, _currentFragment, _totalFragments);
+
+        // Un Stop concurrente puede ganar la carrera entre la comprobación y la
+        // transición: en ese caso se deshace la compuerta y no se publica Paused.
+        if (!_states.TryTransition(generation, PlaybackState.Paused))
+        {
+            lock (_sync)
+            {
+                signal.TrySetResult();
+                if (ReferenceEquals(_resumeSignal, signal))
+                    _resumeSignal = null;
+            }
+            return Task.CompletedTask;
+        }
+
+        var (text, current, total) = Snapshot();
+        Publish(PlaybackState.Paused, text, current, total);
         return Task.CompletedTask;
     }
 
     public Task ResumeAsync(CancellationToken ct = default)
     {
+        var generation = _states.Generation;
+        if (_states.StateOf(generation) != PlaybackState.Paused)
+            return Task.CompletedTask;
+
+        TaskCompletionSource? signal;
         lock (_sync)
         {
-            if (_state != PlaybackState.Paused)
-                return Task.CompletedTask;
-            _resumeSignal?.TrySetResult();
+            signal = _resumeSignal;
             _resumeSignal = null;
         }
-        SetState(PlaybackState.Playing, _currentText, _currentFragment, _totalFragments);
+        signal?.TrySetResult();
+
+        var (text, current, total) = Snapshot();
+        // Si StopAsync ya pasó a Stopping, TryTransition rechaza Paused -> Playing
+        // y no se publica el estado que aparentemente reanudó la lectura.
+        Transition(generation, PlaybackState.Playing, text, current, total);
         return Task.CompletedTask;
     }
 
@@ -197,6 +253,11 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         await _stopGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            var generation = _states.Generation;
+            var wasActive = PlaybackStateMachine.IsActive(_states.StateOf(generation));
+            if (wasActive)
+                _states.TryBeginStop(generation);
+
             var lifetime = _lifetime;
             _lifetime = null;
             lifetime?.Cancel();
@@ -222,12 +283,17 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 catch (Exception ex) when (ex is OperationCanceledException) { /* esperado */ }
                 catch (Exception ex)
                 {
-                    Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, ex.Message, false, ex)));
+                    Safe(() => ErrorOccurred?.Invoke(this,
+                new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex)));
                 }
             }
 
             lifetime?.Dispose();
-            SetState(PlaybackState.Stopped, string.Empty, _currentFragment, _totalFragments);
+            if (wasActive)
+            {
+                var (_, current, total) = Snapshot();
+                Transition(generation, PlaybackState.Stopped, string.Empty, current, total);
+            }
         }
         finally
         {
@@ -235,11 +301,24 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         }
     }
 
-    private void SetState(PlaybackState state, string text, int current, int total)
+    private (string Text, int Current, int Total) Snapshot()
+    {
+        lock (_sync)
+            return (_currentText, _currentFragment, _totalFragments);
+    }
+
+    /// <summary>Cambia de estado solo si la generación y la transición son válidas.</summary>
+    private void Transition(long generation, PlaybackState state, string text, int current, int total)
+    {
+        if (!_states.TryTransition(generation, state))
+            return;
+        Publish(state, text, current, total);
+    }
+
+    private void Publish(PlaybackState state, string text, int current, int total)
     {
         lock (_sync)
         {
-            _state = state;
             _currentText = text;
             _currentFragment = current;
             _totalFragments = total;
@@ -260,5 +339,6 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
         await _engine.DisposeAsync().ConfigureAwait(false);
         _stopGate.Dispose();
+        _sessionGate.Dispose();
     }
 }

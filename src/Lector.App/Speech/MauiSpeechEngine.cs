@@ -157,6 +157,7 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         }
         try { previous.Cancel(); }
         catch (ObjectDisposedException) { }
+        finally { previous.Dispose(); }
     }
 
     public SpeechEngineState CaptureState()
@@ -177,11 +178,15 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         if (!string.IsNullOrWhiteSpace(state.VoiceId))
         {
             await SelectVoiceAsync(state.VoiceId, ct).ConfigureAwait(false);
-            return;
+        }
+        else
+        {
+            _voiceId = null;
+            await EnsureLocalesAsync(ct).ConfigureAwait(false);
         }
 
-        _voiceId = null;
-        await EnsureLocalesAsync(ct).ConfigureAwait(false);
+        // Estos valores deben restaurarse también cuando había voz: el retorno
+        // anticipado anterior dejaba velocidad/volumen/tono del usuario sin restaurar.
         _rate = Math.Clamp(state.Rate, 0.1, 5.0);
         _volume = Math.Clamp(state.Volume, 0.0, 1.0);
         _pitch = Math.Clamp(state.Pitch, 0.0, 2.0);

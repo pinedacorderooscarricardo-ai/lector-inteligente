@@ -13,10 +13,14 @@ internal static class ZipTextExtractor
     // Un EPUB/DOCX malicioso puede declarar entradas diminutas que se expanden a GB.
     private const long MaxEntryBytes = 50 * 1024 * 1024;
 
-    public static string ExtractDocx(string path)
+    // Tope de anidación: el recorrido es iterativo, pero la profundidad la fija
+    // el documento y un valor arbitrario agota la pila o el presupuesto de CPU.
+    private const int MaxNestingDepth = 128;
+
+    public static string ExtractDocx(string path, ImportBudget budget)
     {
         using var archive = ZipFile.OpenRead(path);
-        var sb = new StringBuilder();
+        var sb = new BudgetStringBuilder(budget);
 
         foreach (var name in new[] { "word/document.xml", "word/footnotes.xml", "word/endnotes.xml" })
         {
@@ -37,10 +41,10 @@ internal static class ZipTextExtractor
         return sb.ToString().TrimEnd();
     }
 
-    public static string ExtractEpub(string path)
+    public static string ExtractEpub(string path, ImportBudget budget)
     {
         using var archive = ZipFile.OpenRead(path);
-        var sb = new StringBuilder();
+        var sb = new BudgetStringBuilder(budget);
 
         // Los documentos XHTML del EPUB se leen en orden de spine cuando es posible;
         // si no, por nombre de archivo (convención habitual OEBPS/*.xhtml).
@@ -122,39 +126,51 @@ internal static class ZipTextExtractor
         return sb.ToString().TrimEnd();
     }
 
-    private static void AppendBlock(XElement element, HashSet<string> blocks, StringBuilder sb)
+    /// <summary>
+    /// Recorrido iterativo en orden de documento. La recursión original permitía
+    /// que una anidación controlada por el archivo agotara la pila; aquí cada
+    /// nivel se controla y se rechaza explícitamente al superar el tope.
+    /// </summary>
+    private static void AppendBlock(XElement element, HashSet<string> blocks, BudgetStringBuilder sb)
     {
-        // Sin bloques hijos, Value conserva unido el texto inline (em, a, span…).
-        if (!element.Elements().Any(e => blocks.Contains(e.Name.LocalName)))
-        {
-            var value = element.Value.Trim();
-            if (value.Length > 0)
-                sb.AppendLine(value);
-            return;
-        }
+        var pending = new Stack<(XNode Node, int Depth, bool EmitOnly)>();
+        pending.Push((element, 0, false));
 
-        // Con bloques hijos se recorren los nodos en orden: el texto directo y los
-        // hijos inline se publican como líneas, y los bloques se procesan aparte.
-        foreach (var node in element.Nodes())
+        while (pending.Count > 0)
         {
-            if (node is XText text)
+            var (node, depth, emitOnly) = pending.Pop();
+            if (!emitOnly && depth > MaxNestingDepth)
+                throw new InvalidDataException("El documento tiene una anidación excesiva.");
+
+            if (emitOnly || node is XText)
             {
-                var value = text.Value.Trim();
+                var value = (node as XText)?.Value ?? (node as XElement)?.Value ?? string.Empty;
+                value = value.Trim();
                 if (value.Length > 0)
                     sb.AppendLine(value);
+                continue;
             }
-            else if (node is XElement child)
+            if (node is not XElement current)
+                continue;
+
+            // Sin bloques hijos, Value conserva unido el texto inline (em, a, span…).
+            if (!current.Elements().Any(e => blocks.Contains(e.Name.LocalName)))
             {
-                if (blocks.Contains(child.Name.LocalName))
-                {
-                    AppendBlock(child, blocks, sb);
-                }
-                else
-                {
-                    var value = child.Value.Trim();
-                    if (value.Length > 0)
-                        sb.AppendLine(value);
-                }
+                var value = current.Value.Trim();
+                if (value.Length > 0)
+                    sb.AppendLine(value);
+                continue;
+            }
+
+            // Se apila en orden inverso para pop en orden de documento. Los hijos
+            // que no son bloques se emiten como texto, igual que en la versión
+            // recursiva: no se abre un nuevo nivel de anidación para ellos.
+            var children = current.Nodes().ToArray();
+            for (var i = children.Length - 1; i >= 0; i--)
+            {
+                var child = children[i];
+                var isBlock = child is XElement childElement && blocks.Contains(childElement.Name.LocalName);
+                pending.Push((child, depth + 1, !isBlock));
             }
         }
     }
@@ -169,7 +185,7 @@ internal static class ZipTextExtractor
         {
             using var stream = entry.Open();
             using var reader = XmlReader.Create(stream, CreateSettings());
-            return XDocument.Load(reader);
+            return LoadSafeCore(reader);
         }
         catch (XmlException)
         {
@@ -182,8 +198,27 @@ internal static class ZipTextExtractor
             var markup = ReadLimited(text);
             using var sanitized = new StringReader(SanitizeMarkup(markup));
             using var reader = XmlReader.Create(sanitized, CreateSettings());
-            return XDocument.Load(reader);
+            return LoadSafeCore(reader);
         }
+    }
+
+    private static XDocument LoadSafeCore(XmlReader reader)
+    {
+        var document = XDocument.Load(reader);
+        if (document.Root is not null)
+        {
+            var pending = new Stack<(XElement Element, int Depth)>();
+            pending.Push((document.Root, 1));
+            while (pending.Count > 0)
+            {
+                var (element, depth) = pending.Pop();
+                if (depth > MaxNestingDepth)
+                    throw new InvalidDataException("El documento tiene una anidación excesiva.");
+                foreach (var child in element.Elements())
+                    pending.Push((child, depth + 1));
+            }
+        }
+        return document;
     }
 
     private static XmlReaderSettings CreateSettings() => new()
@@ -219,29 +254,41 @@ internal static class ZipTextExtractor
     /// <summary>Elimina <c>&lt;!DOCTYPE ...&gt;</c> respetando comillas y subconjuntos internos.</summary>
     private static string RemoveDoctype(string text)
     {
-        var index = text.IndexOf("<!DOCTYPE", StringComparison.OrdinalIgnoreCase);
-        while (index >= 0)
+        // Una sola pasada: Repeated string.Remove desplazaba el resto del texto
+        // y tenía coste O(n·k) con Many DOCTYPE (DoS al saneado de EPUB).
+        const string marker = "<!DOCTYPE";
+        var sb = new StringBuilder(text.Length);
+        var index = 0;
+        while (index < text.Length)
         {
-            var i = index + "<!DOCTYPE".Length;
-            var quote = '\0';
-            var brackets = 0;
-            for (; i < text.Length; i++)
+            if (text.AsSpan(index).StartsWith(marker, StringComparison.OrdinalIgnoreCase))
             {
-                var c = text[i];
-                if (quote != '\0')
-                {
-                    if (c == quote) quote = '\0';
-                    continue;
-                }
-                if (c is '"' or '\'') { quote = c; continue; }
-                if (c == '[') brackets++;
-                else if (c == ']' && brackets > 0) brackets--;
-                else if (c == '>' && brackets == 0) { i++; break; }
+                index = FindDoctypeEnd(text, index + marker.Length);
+                continue;
             }
-            text = text.Remove(index, i - index);
-            index = text.IndexOf("<!DOCTYPE", index, StringComparison.OrdinalIgnoreCase);
+            sb.Append(text[index++]);
         }
-        return text;
+        return sb.ToString();
+    }
+
+    private static int FindDoctypeEnd(string text, int start)
+    {
+        var quote = '\0';
+        var brackets = 0;
+        for (var i = start; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (quote != '\0')
+            {
+                if (c == quote) quote = '\0';
+                continue;
+            }
+            if (c is '"' or '\'') { quote = c; continue; }
+            if (c == '[') brackets++;
+            else if (c == ']' && brackets > 0) brackets--;
+            else if (c == '>' && brackets == 0) return i + 1;
+        }
+        return text.Length;
     }
 
     private static string RemoveXmlDeclaration(string text)

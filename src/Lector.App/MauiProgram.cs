@@ -6,6 +6,7 @@ using Lector.Core.CodeAnalysis;
 using Lector.Core.Reading;
 using Lector.Core.Speech;
 using Lector.Core.TextProcessing;
+using Lector.Infrastructure.Adapters;
 using Lector.Infrastructure.Storage;
 using Lector.Infrastructure.Voice;
 using Microsoft.Extensions.DependencyInjection;
@@ -54,19 +55,23 @@ public static class MauiProgram
         builder.Services.AddSingleton<ITextProcessor, TextProcessor>();
         builder.Services.AddSingleton<ICodeReadingEngine, CodeReadingEngine>();
         builder.Services.AddSingleton(_ => new LocalStore(Path.Combine(FileSystem.AppDataDirectory, "lector.db")));
+        builder.Services.AddSingleton<IPreferencesStore, PreferencesStoreAdapter>();
+        builder.Services.AddSingleton<IDocumentImportService, DocumentImportAdapter>();
 
         // El gestor de voces recibe los motores compatibles en el momento de crearse.
         // 'EnsureHasEngines' falla en el arranque si no hay ninguno: VoiceManager nunca
         // queda mudo sin que la aplicación lo sepa.
-        builder.Services.AddSingleton(sp =>
+        builder.Services.AddSingleton(sp => new VoiceManager(sp.GetRequiredService<LocalStore>()));
+        builder.Services.AddSingleton<IVoiceCatalog>(sp =>
         {
-            var manager = new VoiceManager(sp.GetRequiredService<LocalStore>());
+            var manager = sp.GetRequiredService<VoiceManager>();
+            var catalog = new VoiceCatalogAdapter(manager);
             var engine = sp.GetService<ISpeechEngine>();
-            manager.RegisterEngines(engine is null
+            catalog.RegisterEngines(engine is null
                 ? Array.Empty<ISpeechEngine>()
                 : new[] { engine });
-            manager.EnsureHasEngines();
-            return manager;
+            catalog.EnsureHasEngines();
+            return catalog;
         });
         builder.Services.AddSingleton<ReadingCoordinator>();
         builder.Services.AddSingleton<MainViewModel>();

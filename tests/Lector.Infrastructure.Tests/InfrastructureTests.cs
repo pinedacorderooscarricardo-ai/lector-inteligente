@@ -40,6 +40,61 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public void Dispose_ReleasesPooledConnections()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db");
+        try
+        {
+            using (var store = new LocalStore(path))
+                store.SetSetting("clave", 1);
+
+            // Sin ClearAllPools manual: Dispose debe liberar el grupo de esta BD.
+            File.Delete(path);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void GetSettingKeys_TreatsPrefixLiterally()
+    {
+        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
+        store.SetSetting("a_%uno", 1);
+        store.SetSetting("abXuno", 2);
+        store.SetSetting("abcuno", 3);
+
+        var keys = store.GetSettingKeys("a_%");
+        Assert.Equal(new[] { "a_%uno" }, keys);
+    }
+
+    [Fact]
+    public void ImportBudget_AppendLine_ChargesExactlyTheAppendedCharacters()
+    {
+        var budget = new ImportBudget(100);
+        var target = new StringBuilder();
+
+        budget.AppendLine(target, "abc");
+
+        Assert.Equal("abc" + Environment.NewLine, target.ToString());
+        Assert.Equal(100 - (3 + Environment.NewLine.Length), budget.RemainingChars);
+    }
+
+    [Fact]
+    public void ImportBudget_AppendLine_ExactBudgetIsNotExceeded()
+    {
+        const string value = "abc";
+        var budget = new ImportBudget(value.Length + Environment.NewLine.Length);
+        var target = new StringBuilder();
+
+        budget.AppendLine(target, value);
+
+        Assert.Equal(0, budget.RemainingChars);
+    }
+
+    [Fact]
     public void Documents_AreSavedAndListed()
     {
         using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
@@ -186,6 +241,59 @@ public class InfrastructureTests
     }
 
     [Theory]
+    [InlineData(true)]  // FF FE, Encoding.Unicode
+    [InlineData(false)] // FE FF, Encoding.BigEndianUnicode
+    public async Task DocumentImporter_ExtractsPdfWithUtf16Bom(bool littleEndian)
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            const string content = "BT /F1 12 Tf 72 720 Td (Hola UTF16 BOM) Tj ET";
+            var encoding = littleEndian ? Encoding.Unicode : Encoding.BigEndianUnicode;
+            var stream = encoding.GetPreamble().Concat(encoding.GetBytes(content)).ToArray();
+            var pdf = Encoding.Latin1.GetBytes(
+                    "%PDF-1.4\n" +
+                    "1 0 obj << /Type /Catalog >> endobj\n" +
+                    $"2 0 obj << /Length {stream.Length} >> stream\n")
+                .Concat(stream)
+                .Concat(Encoding.Latin1.GetBytes(
+                    "\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n"))
+                .ToArray();
+            await File.WriteAllBytesAsync(path, pdf);
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            Assert.Contains("Hola UTF16 BOM", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    // Regresión de seguridad: un flujo sin ')' cerrado provocaba backtracking
+    // cuadrático en el regex del extractor (ReDoS con un PDF pequeño).
+    [Fact]
+    public async Task DocumentImporter_MalformedPdfStreamDoesNotHang()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            var hostile = new string('(', 30_000);
+            var pdf = $"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n" +
+                      $"2 0 obj << /Length {hostile.Length} >> stream\n{hostile}\n" +
+                      "endstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var import = DocumentImporter.ImportAsync(path);
+            var finished = await Task.WhenAny(import,
+                Task.Delay(Timeout.InfiniteTimeSpan, timeout.Token));
+            Assert.Same(import, finished);
+            try { await import; }
+            catch (InvalidDataException) { /* esperado: el flujo malformado no tiene texto */ }
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
     [InlineData(".txt")]
     [InlineData(".py")]
     public async Task DocumentImporter_DecodesUtf16LittleEndianWithBom(string extension)
@@ -254,6 +362,46 @@ public class InfrastructureTests
             Assert.Contains("Primero", lines);
             Assert.Contains("Segundo", lines);
             Assert.DoesNotContain("PrimeroSegundo", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_RejectsExcessivelyNestedEpub()
+    {
+        var path = TempFile(".epub");
+        try
+        {
+            var xhtml = new StringBuilder("<?xml version=\"1.0\"?>" +
+                "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>");
+            for (var i = 0; i < 200; i++) xhtml.Append("<ul><li>");
+            xhtml.Append("Profundo");
+            for (var i = 0; i < 200; i++) xhtml.Append("</li></ul>");
+            xhtml.Append("</body></html>");
+            CreateEpub(path, xhtml.ToString());
+
+            var ex = await Assert.ThrowsAsync<InvalidDataException>(() => DocumentImporter.ImportAsync(path));
+            Assert.Contains("anidación", ex.Message);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_EnforcesGlobalBudgetAcrossEpubEntries()
+    {
+        var path = TempFile(".epub");
+        try
+        {
+            CreateZip(path,
+                ("META-INF/container.xml",
+                    """<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"""),
+                ("OEBPS/content.opf",
+                    """<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><manifest><item id="c1" href="cap1.xhtml"/><item id="c2" href="cap2.xhtml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"""),
+                ("OEBPS/cap1.xhtml", """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>AAAA</p></body></html>"""),
+                ("OEBPS/cap2.xhtml", """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>BBBB</p></body></html>"""));
+
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                DocumentImporter.ImportAsync(path, budget: new ImportBudget(6)));
         }
         finally { File.Delete(path); }
     }
@@ -613,7 +761,8 @@ public class InfrastructureTests
         Assert.False(await manager.IsAvailableOfflineAsync(voice, engine));
         Assert.False(await manager.IsAvailableOfflineAsync(voice, engine));
 
-        Assert.Contains(errors, m => m.Contains("fallo de síntesis", StringComparison.Ordinal));
+        Assert.Contains(errors, m => m.Contains("No se pudo verificar la voz 'x'", StringComparison.Ordinal));
+        Assert.DoesNotContain(errors, m => m.Contains("fallo de síntesis", StringComparison.Ordinal));
         Assert.Equal(2, engine.SynthesisCalls);
     }
 

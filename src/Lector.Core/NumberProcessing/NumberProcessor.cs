@@ -85,11 +85,21 @@ public sealed partial class NumberProcessor : INumberProcessor
 
     private static string ReadDecimal(string core, ProcessingCulture culture)
     {
-        var separator = core.Contains(',') ? ',' : '.';
-        var parts = core.Split(separator, 2);
-        var integer = ReadInteger(parts[0], culture);
+        // Con ambos separadores presentes, el último es el decimal y el otro es de
+        // agrupación: "1,000.50" y "1.000,50" se leen como mil con cincuenta.
+        var comma = core.LastIndexOf(',');
+        var dot = core.LastIndexOf('.');
+        var decimalIndex = Math.Max(comma, dot);
+        if (decimalIndex < 0)
+            return ReadInteger(core, culture);
+
+        var grouping = decimalIndex == comma ? '.' : ',';
+        var integerPart = core[..decimalIndex]
+            .Replace(grouping.ToString(), string.Empty, StringComparison.Ordinal);
+        var integer = ReadInteger(integerPart, culture);
         var separatorWord = culture == ProcessingCulture.Spanish ? " coma " : " point ";
-        var fraction = string.Join(" ", parts[1].Select(c => DigitWord(c, culture)));
+        var fraction = string.Join(" ", core[(decimalIndex + 1)..]
+            .Where(char.IsDigit).Select(c => DigitWord(c, culture)));
         return $"{integer}{separatorWord}{fraction}";
     }
 
@@ -112,8 +122,13 @@ public sealed partial class NumberProcessor : INumberProcessor
         return sb.ToString().Trim();
     }
 
-    private static string DigitWord(char c, ProcessingCulture culture) =>
-        (culture == ProcessingCulture.Spanish ? SpanishDigits : EnglishDigits)[c - '0'];
+    private static string DigitWord(char c, ProcessingCulture culture)
+    {
+        // \d y char.IsDigit aceptan también dígitos Unicode ( Nd ), no solo ASCII.
+        var digit = c - '0';
+        var digits = culture == ProcessingCulture.Spanish ? SpanishDigits : EnglishDigits;
+        return digit is >= 0 and <= 9 ? digits[digit] : c.ToString();
+    }
 
     private static string ReadDate(string raw, ProcessingCulture culture)
     {
@@ -131,7 +146,7 @@ public sealed partial class NumberProcessor : INumberProcessor
         var monthWord = culture == ProcessingCulture.Spanish
             ? SpanishNumberConverter.Convert(month)
             : EnglishNumberConverter.Convert(month);
-        var yearWord = year < 100 ? SpanishNumberConverter.Convert(2000 + year) : ConvertYear(year, culture);
+        var yearWord = ConvertYear(year < 100 ? 2000 + year : year, culture);
         return culture == ProcessingCulture.Spanish
             ? $"{dayWord} de {monthWord} de {yearWord}"
             : $"{monthWord} {dayWord} {yearWord}";
@@ -173,7 +188,9 @@ public sealed partial class NumberProcessor : INumberProcessor
         @"|(?<date>\b\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b)" +
         @"|(?<time>\b(?:[01]?\d|2[0-3]):[0-5]\d\b)" +
         @"|(?<ident>\b[A-Za-z_][A-Za-z0-9_]*\d[A-Za-z0-9_]*\b)" +
-        @"|(?<num>\-?\d+(?:[.,]\d+)?%?)" +
+        // El número puede traer agrupación de miles y un separador decimal:
+        // 1,000.50 / 1.000,50 deben ser un único token.
+        @"|(?<num>\-?\d+(?:[.,]\d{3})*(?:[.,]\d+)?%?)" +
         @"|(?<word>\p{L}+)" +
         @"|(?<other>.)",
         RegexOptions.Compiled | RegexOptions.Singleline)]

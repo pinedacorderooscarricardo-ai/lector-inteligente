@@ -1,4 +1,5 @@
 using System.Text;
+using Lector.Shared.Models;
 
 namespace Lector.Infrastructure.Documents;
 
@@ -9,6 +10,9 @@ namespace Lector.Infrastructure.Documents;
 /// </summary>
 public static class DocumentImporter
 {
+    /// <summary>Límite de entrada para evitar OOM con documentos manipulados.</summary>
+    public const long MaxDocumentBytes = 50L * 1024 * 1024;
+
     private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".txt", ".md", ".markdown", ".csv", ".log", ".json", ".xml", ".html", ".htm", ".css",
@@ -28,8 +32,10 @@ public static class DocumentImporter
         return TextExtensions.Contains(extension) || StructuredExtensions.Contains(extension);
     }
 
-    public static async Task<ImportedDocument> ImportAsync(string path, CancellationToken ct = default)
+    public static async Task<ImportedDocument> ImportAsync(string path, CancellationToken ct = default,
+        ImportBudget? budget = null)
     {
+        budget ??= new ImportBudget();
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!File.Exists(path))
             throw new FileNotFoundException("El documento no existe.", path);
@@ -38,17 +44,22 @@ public static class DocumentImporter
         if (!IsSupported(path))
             throw new NotSupportedException($"Formato no compatible: {extension}");
 
+        var length = new FileInfo(path).Length;
+        if (length > MaxDocumentBytes)
+            throw new InvalidDataException(
+                $"El documento supera el límite de {MaxDocumentBytes / (1024 * 1024)} MB.");
+
         string content;
         string format;
 
         if (TextExtensions.Contains(extension))
         {
-            content = await ReadTextAsync(path, ct).ConfigureAwait(false);
+            content = await ReadTextAsync(path, ct, budget).ConfigureAwait(false);
             format = extension.TrimStart('.').ToLowerInvariant();
         }
         else
         {
-            content = await ExtractStructuredAsync(path, extension, ct).ConfigureAwait(false);
+            content = await ExtractStructuredAsync(path, extension, ct, budget).ConfigureAwait(false);
             format = extension.TrimStart('.').ToLowerInvariant();
         }
 
@@ -64,7 +75,7 @@ public static class DocumentImporter
     /// estricto y, si los bytes no son UTF-8 válido, Windows-1252, que es lo que
     /// suelen usar los .txt creados en Windows.
     /// </summary>
-    private static async Task<string> ReadTextAsync(string path, CancellationToken ct)
+    private static async Task<string> ReadTextAsync(string path, CancellationToken ct, ImportBudget budget)
     {
         var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
         string text;
@@ -92,40 +103,36 @@ public static class DocumentImporter
             }
         }
 
-        return text.Length > 0 && text[0] == '\uFEFF' ? text[1..] : text;
+        var normalized = text.Length > 0 && text[0] == '\uFEFF' ? text[1..] : text;
+        // El decodificador ya entrega la cadena completa: se carga sin copiarla.
+        return BudgetStringBuilder.ChargeMaterialized(budget, normalized);
     }
 
-    private static async Task<string> ExtractStructuredAsync(string path, string extension, CancellationToken ct)
+    private static async Task<string> ExtractStructuredAsync(string path, string extension,
+        CancellationToken ct, ImportBudget budget)
     {
         if (extension.Equals(".rtf", StringComparison.OrdinalIgnoreCase))
         {
             var raw = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
-            var text = RtfTextExtractor.Extract(raw);
+            var text = RtfTextExtractor.Extract(raw, budget);
             if (text.Length == 0)
                 throw new InvalidDataException("El RTF no contiene texto extraíble.");
             return text;
         }
 
         if (extension.Equals(".docx", StringComparison.OrdinalIgnoreCase))
-            return await Task.Run(() => ZipTextExtractor.ExtractDocx(path), ct).ConfigureAwait(false);
+            return await Task.Run(() => ZipTextExtractor.ExtractDocx(path, budget), ct).ConfigureAwait(false);
 
         if (extension.Equals(".epub", StringComparison.OrdinalIgnoreCase))
-            return await Task.Run(() => ZipTextExtractor.ExtractEpub(path), ct).ConfigureAwait(false);
+            return await Task.Run(() => ZipTextExtractor.ExtractEpub(path, budget), ct).ConfigureAwait(false);
 
         if (extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
         {
             var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
-            var text = await Task.Run(() => PdfTextExtractor.Extract(bytes), ct).ConfigureAwait(false);
+            var text = await Task.Run(() => PdfTextExtractor.Extract(bytes, budget), ct).ConfigureAwait(false);
             if (text.Length == 0)
                 throw new InvalidDataException(
                     "No se pudo extraer texto del PDF (puede ser un escaneo de imágenes o estar cifrado).");
             return text;
         }
 
-        throw new NotSupportedException($"Formato no compatible: {extension}");
-    }
-}
-
-/// <summary>Documento importado. <c>Format</c> identifica el extractor utilizado.</summary>
-public sealed record ImportedDocument(string Path, string Title, string Content, bool IsCode,
-    string Format = "text");

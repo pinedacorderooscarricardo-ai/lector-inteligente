@@ -85,8 +85,11 @@ public sealed class LocalStore : IDisposable
         using var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
         connection.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT Key FROM Settings WHERE Key LIKE $p";
-        command.Parameters.AddWithValue("$p", prefix + "%");
+        command.CommandText = "SELECT Key FROM Settings WHERE Key LIKE $p ESCAPE '\\'";
+        var escaped = prefix.Replace("\\", "\\\\", StringComparison.Ordinal)
+                            .Replace("%", "\\%", StringComparison.Ordinal)
+                            .Replace("_", "\\_", StringComparison.Ordinal);
+        command.Parameters.AddWithValue("$p", escaped + "%");
         using var reader = command.ExecuteReader();
         var keys = new List<string>();
         while (reader.Read())
@@ -153,7 +156,12 @@ public sealed class LocalStore : IDisposable
         command.ExecuteNonQuery();
     }
 
-    public void Dispose() { }
+    /// <summary>Libera las conexiones en pool de esta base de datos.</summary>
+    public void Dispose()
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
+        Microsoft.Data.Sqlite.SqliteConnection.ClearPool(connection);
+    }
 }
 
 public sealed record DocumentRecord(long Id, string Path, string Title, int LastPosition, string AddedAt);

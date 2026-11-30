@@ -117,6 +117,7 @@ public sealed class AdaptivePrefetchController
 
     private void Recompute()
     {
+        TaskCompletionSource? waiter = null;
         lock (_sync)
         {
             if (_lastSynthesis == TimeSpan.Zero || _lastPlayback == TimeSpan.Zero)
@@ -134,8 +135,15 @@ public sealed class AdaptivePrefetchController
             if (_smoothedRatio > 1.0)
                 needed++;
 
+            var previous = _target;
             _target = Math.Clamp(Math.Max(1, needed), _minTarget, _maxTarget);
+
+            // Subir el objetivo crea capacidad nueva: despierta al productor que
+            // estaba esperando en WaitForCapacityAsync con el objetivo anterior.
+            if (_target > previous)
+                waiter = Interlocked.Exchange(ref _spaceAvailable, null);
         }
+        waiter?.TrySetResult();
     }
 
     private static TaskCompletionSource NewTcs() =>

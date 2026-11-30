@@ -23,5 +23,7 @@
     <!-- MAUI SDK 10 ya no agrega los paquetes automáticamente con UseMaui (MA002).
          La versión coincide con el pack instalado (10.0.110). -->
     <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.110" />
+    <!-- AddDebug() vive en este paquete; sin él el target Windows no compila en DEBUG. -->
+    <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.0" />
   </ItemGroup>
 </Project>

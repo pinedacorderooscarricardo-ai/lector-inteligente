@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace Lector.Infrastructure.Documents;
 
 /// <summary>Extrae el texto legible de un documento RTF sin modificar el archivo original.</summary>
@@ -11,9 +9,9 @@ internal static class RtfTextExtractor
         "listtable", "listoverridetable", "generator", "rsidtbl", "themedata", "xmlnstbl"
     };
 
-    public static string Extract(string rtf)
+    public static string Extract(string rtf, ImportBudget budget)
     {
-        var sb = new StringBuilder(rtf.Length / 2);
+        var sb = new BudgetStringBuilder(budget, rtf.Length / 2);
         var stack = new Stack<bool>();
         var emit = true;
         var index = 0;
@@ -48,7 +46,7 @@ internal static class RtfTextExtractor
         return Normalize(sb.ToString());
     }
 
-    private static int HandleEscape(string rtf, int index, ref bool emit, StringBuilder sb)
+    private static int HandleEscape(string rtf, int index, ref bool emit, BudgetStringBuilder sb)
     {
         index++; // consume '\'
         if (index >= rtf.Length)

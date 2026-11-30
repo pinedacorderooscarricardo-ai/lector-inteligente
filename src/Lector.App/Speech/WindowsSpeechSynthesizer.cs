@@ -91,7 +91,7 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
             var selected = SpeechSynthesizer.AllVoices.FirstOrDefault(v =>
                 string.Equals(v.Id, voiceId, StringComparison.OrdinalIgnoreCase));
             if (selected is null)
-                throw new InvalidOperationException(
+                throw new NotSupportedException(
                     $"La voz '{voiceId}' no está instalada en este dispositivo.");
 
             _synthesizer.Voice = selected;

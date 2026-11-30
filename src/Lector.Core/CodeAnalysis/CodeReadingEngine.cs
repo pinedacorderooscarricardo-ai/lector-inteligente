@@ -120,7 +120,11 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
     {
         var detection = LanguageDetector.DetectDetailed(source, options.FileName);
         var language = options.Language ?? detection.LanguageId;
-        var analyzer = _analyzers.TryGetValue(language, out var specialized) ? specialized : _fallbackAnalyzer;
+        // RegisterAnalyzer escribe bajo _cacheGate: la lectura debe usar el mismo
+        // candado para no leer un Dictionary mientras se está mutando.
+        ICodeAnalyzer analyzer;
+        lock (_cacheGate)
+            analyzer = _analyzers.TryGetValue(language, out var specialized) ? specialized : _fallbackAnalyzer;
 
         // Se evita detectar dos veces el mismo lenguaje dentro del analizador.
         var analysisOptions = options.Clone();

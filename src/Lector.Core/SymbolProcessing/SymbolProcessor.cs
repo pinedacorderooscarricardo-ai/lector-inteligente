@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Lector.Core.Abstractions;
 using Lector.Core.Configuration;
+using Lector.Core.TextProcessing;
 using Lector.Shared.Enums;
 
 namespace Lector.Core.SymbolProcessing;
@@ -56,7 +57,7 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
             }
         }
 
-        return Normalize(result.ToString());
+        return TextNormalization.CollapseWhitespace(result.ToString());
     }
 
     private static bool NeedsSeparator(StringBuilder builder, bool previousWasSpace)
@@ -142,27 +143,6 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
             return options.Culture == ProcessingCulture.Spanish ? " entre " : " over ";
 
         return definition.Interpret(options.Culture);
-    }
-
-    private static string Normalize(string text)
-    {
-        var sb = new StringBuilder(text.Length);
-        var space = false;
-        foreach (var c in text)
-        {
-            if (char.IsWhiteSpace(c))
-            {
-                space = sb.Length > 0;
-                continue;
-            }
-            if (space)
-            {
-                sb.Append(' ');
-                space = false;
-            }
-            sb.Append(c);
-        }
-        return sb.ToString().Trim();
     }
 
     private enum TokenKind { Protected, Word, Number, Pause, Symbol, Other }

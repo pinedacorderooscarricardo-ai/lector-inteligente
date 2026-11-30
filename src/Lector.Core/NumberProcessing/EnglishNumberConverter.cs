@@ -14,17 +14,27 @@ public static class EnglishNumberConverter
         "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"
     };
 
-    public static string Convert(long value)
+    public static string Convert(long value) => value switch
+    {
+        long.MinValue => "minus " + ConvertMagnitude((ulong)long.MaxValue + 1UL),
+        < 0 => "minus " + ConvertMagnitude((ulong)(-value)),
+        _ => ConvertMagnitude((ulong)value)
+    };
+
+    // La magnitud se maneja como ulong para que long.MinValue no desborde al negarse.
+    private static string ConvertMagnitude(ulong value)
     {
         if (value == 0) return "zero";
-        if (value < 0) return "minus " + Convert(-value);
 
         var parts = new List<string>();
-        var scales = new (long Value, string Word)[]
+        var scales = new (ulong Value, string Word)[]
         {
-            (1_000_000_000L, "billion"),
-            (1_000_000L, "million"),
-            (1_000L, "thousand")
+            (1_000_000_000_000_000_000UL, "quintillion"),
+            (1_000_000_000_000_000UL, "quadrillion"),
+            (1_000_000_000_000UL, "trillion"),
+            (1_000_000_000UL, "billion"),
+            (1_000_000UL, "million"),
+            (1_000UL, "thousand")
         };
 
         var rest = value;

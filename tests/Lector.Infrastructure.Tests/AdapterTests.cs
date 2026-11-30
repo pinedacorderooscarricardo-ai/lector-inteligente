@@ -1,0 +1,160 @@
+using Lector.Core.Abstractions;
+using Lector.Infrastructure.Adapters;
+using Lector.Infrastructure.Documents;
+using Lector.Infrastructure.Storage;
+using Lector.Infrastructure.Voice;
+using Lector.Shared.Models;
+using Xunit;
+
+namespace Lector.Infrastructure.Tests;
+
+public class AdapterTests
+{
+    [Fact]
+    public async Task VoiceManager_SelectWithoutPersist_LeavesDefaultsUnchanged()
+    {
+        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
+        var manager = new VoiceManager(store);
+        var engine = new FakeVoiceEngine("local");
+        manager.RegisterEngine(engine);
+        var voice = Assert.Single(await manager.GetVoicesAsync());
+
+        await manager.SelectAvailableAsync(voice, requireVerified: true, persist: false);
+
+        Assert.Equal("v-local", engine.CurrentVoiceId);
+        Assert.Null(manager.DefaultVoiceId);
+        Assert.Null(store.GetSetting<string>("DefaultVoiceId"));
+        Assert.Null(store.GetSetting<string>("DefaultEngineId"));
+    }
+
+    [Fact]
+    public async Task PreferencesStoreAdapter_RoundTripsAndFallsBackOnCorruptValue()
+    {
+        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
+        var adapter = new PreferencesStoreAdapter(store);
+
+        await adapter.SetAsync("Velocidad", 1.5);
+        Assert.Equal(1.5, adapter.Get<double>("Velocidad"));
+
+        store.SetSetting("Roto", "{no-es-json");
+        Assert.Equal(0, adapter.Get<int>("Roto"));
+    }
+
+    [Fact]
+    public async Task PreferencesStoreAdapter_WriteFailureIsSwallowedAndTraced()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db");
+        var store = new LocalStore(path);
+        var adapter = new PreferencesStoreAdapter(store);
+        store.Dispose();
+        File.Delete(path);
+        Directory.CreateDirectory(path); // la ruta de la BD pasa a ser un directorio
+
+        try
+        {
+            // No debe lanzar hacia la UI; UserFacingErrors.Describe escribe el detalle en Trace.
+            await adapter.SetAsync("Velocidad", 1.5);
+        }
+        finally
+        {
+            Directory.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void VoiceCatalogAdapter_ForwardsEngineErrors()
+    {
+        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
+        var adapter = new VoiceCatalogAdapter(new VoiceManager(store));
+        var errors = new List<string>();
+        adapter.ErrorOccurred += (_, e) => errors.Add(e.Message);
+
+        Assert.Throws<InvalidOperationException>(() => adapter.EnsureHasEngines());
+
+        Assert.Contains(errors, m => m.Contains("No hay motores", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task VoiceCatalogAdapter_VerifiesRegistersAndHonoursPersistFlag()
+    {
+        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
+        var manager = new VoiceManager(store);
+        var adapter = new VoiceCatalogAdapter(manager);
+        var engine = new FakeVoiceEngine("local");
+        Assert.Equal(1, adapter.RegisterEngines(new[] { engine }));
+        adapter.EnsureHasEngines();
+
+        var voices = await adapter.GetVoicesAsync();
+        var voice = Assert.Single(voices);
+        Assert.True(voice.IsAvailableOffline);
+
+        await adapter.SelectAvailableAsync(voice, true, persist: false);
+        Assert.Equal("v-local", engine.CurrentVoiceId);
+        Assert.Null(adapter.DefaultVoiceId);
+    }
+
+    [Fact]
+    public async Task DocumentImportAdapter_ImportsTextAndRejectsUnknownFormat()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(path, "Hola mundo");
+        var adapter = new DocumentImportAdapter();
+        try
+        {
+            var document = await adapter.ImportAsync(path);
+            Assert.Equal("Hola mundo", document.Content);
+            Assert.True(adapter.IsSupported(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        // DocumentImporter comprueba File.Exists antes que el formato: hay que crear el archivo.
+        var unknown = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.xyz");
+        File.WriteAllText(unknown, "x");
+        try
+        {
+            var error = await Assert.ThrowsAsync<NotSupportedException>(() => adapter.ImportAsync(unknown));
+            Assert.Contains("Formato no compatible", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(unknown);
+        }
+    }
+
+    private sealed class FakeVoiceEngine : ISpeechEngine, ISpeechEngineStateKeeper
+    {
+        public FakeVoiceEngine(string id) => Id = id;
+        public string Id { get; }
+        public string DisplayName => Id;
+        public string Platform => "Prueba";
+        public bool RequiresInternet => false;
+        public string? CurrentVoiceId { get; private set; }
+        public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<SpeechVoice>>(new[]
+            {
+                new SpeechVoice("v-local", "Local", "es-ES", "Local", true, EngineId: Id)
+            });
+        public Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
+        {
+            CurrentVoiceId = voiceId;
+            return Task.CompletedTask;
+        }
+        public Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default) =>
+            Task.FromResult<Stream>(new MemoryStream(new byte[] { 1, 2, 3 }));
+        public Task SpeakAsync(SpeechRequest request, CancellationToken ct = default) => Task.CompletedTask;
+        public void SetRate(double rate) { }
+        public void SetVolume(double volume) { }
+        public void SetPitch(double pitch) { }
+        public void Stop() { }
+        public SpeechEngineState CaptureState() => new(CurrentVoiceId, 1, 1, 1);
+        public Task RestoreStateAsync(SpeechEngineState state, CancellationToken ct = default) => Task.CompletedTask;
+#pragma warning disable CS0067
+        public event EventHandler<SpeechProgress>? ProgressChanged;
+        public event EventHandler<SpeechError>? ErrorOccurred;
+#pragma warning restore CS0067
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}

@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using Lector.Core.Abstractions;
 using Lector.Core.Audio;
 using Lector.Shared.Enums;
+using Lector.Shared.Errors;
 using Lector.Shared.Models;
 
 namespace Lector.Core.Speech;
@@ -47,12 +48,15 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
     private TimeSpan _interFragmentSum;
     private TimeSpan _maxInterFragmentGap;
     private int _interFragmentCount;
+    private readonly SynthesisRetry _synthesisRetry;
 
     public SpeechPlaybackEngine(ISpeechEngine engine, IAudioOutput output, ITextSegmenter? segmenter = null)
     {
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _output = output ?? throw new ArgumentNullException(nameof(output));
         _segmenter = segmenter ?? new LinguisticSegmenter();
+        _synthesisRetry = new SynthesisRetry(_engine, MaxSynthesisRetries,
+            error => Safe(() => ErrorOccurred?.Invoke(this, error)));
     }
 
     public PlaybackState State => _states.State;
@@ -148,11 +152,27 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             _states.TryTransition(generation, PlaybackState.Preparing);
             RaiseStatus(PlaybackState.Preparing, segments[0].Text, 0, segments.Count);
 
-            _engine.SetRate(request.Rate);
-            _engine.SetVolume(request.Volume);
-            _engine.SetPitch(request.Pitch);
+            try
+            {
+                _engine.SetRate(request.Rate);
+                _engine.SetVolume(request.Volume);
+                _engine.SetPitch(request.Pitch);
 
-            _worker = RunPipelineAsync(channel, generation, request, lifetime.Token);
+                _worker = RunPipelineAsync(channel, generation, request, lifetime.Token);
+            }
+            catch (Exception ex)
+            {
+                // Si la configuración falla, nadie llega a poseer el CTS ni el worker:
+                // cancelarlo y liberarlo aquí evita fugas y un estado Preparing colgado.
+                lifetime.Cancel();
+                lifetime.Dispose();
+                lock (_sync)
+                {
+                    if (ReferenceEquals(_lifetime, lifetime)) _lifetime = null;
+                }
+                Fail(generation, "No se pudo configurar la reproducción.", ex);
+                throw;
+            }
         }
         finally
         {
@@ -195,11 +215,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         {
             // La cancelación llegó antes de pausar: se reabre la compuerta para
             // que el pipeline no quede esperando una reanudación que no existirá.
-            lock (_sync)
-            {
-                _resumeSignal?.TrySetResult();
-                _resumeSignal = null;
-            }
+            ReleasePauseGate();
             throw;
         }
         catch (Exception ex)
@@ -211,11 +227,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         {
             // La salida sigue sonando: se reabre la compuerta para no bloquear el
             // pipeline y no se declara una pausa que no existe.
-            lock (_sync)
-            {
-                _resumeSignal?.TrySetResult();
-                _resumeSignal = null;
-            }
+            ReleasePauseGate();
             return;
         }
 
@@ -232,21 +244,31 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                 return;
         }
 
+        // Solo se abre la compuerta si la reanudación llegó a buen fin o si el
+        // token del llamador la canceló: en ese caso nadie va a reintentar y el
+        // pipeline debe poder avanzar hacia un estado terminal. Un fallo real de
+        // la salida conserva la pausa (y la compuerta) para permitir reintentar.
+        var releaseGate = false;
         try
         {
             await _output.ResumeAsync(ct).ConfigureAwait(false);
+            releaseGate = true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            releaseGate = true;
+            throw;
+        }
+        catch (Exception ex)
         {
             Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "No se pudo reanudar la salida de audio.", true, ex)));
             // Se conserva Paused para que el usuario pueda reintentar.
             return;
         }
-
-        lock (_sync)
+        finally
         {
-            _resumeSignal?.TrySetResult();
-            _resumeSignal = null;
+            if (releaseGate)
+                ReleasePauseGate();
         }
 
         var generation = _generation;
@@ -287,11 +309,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         _lifetime = null;
         lifetime?.Cancel();
 
-        lock (_sync)
-        {
-            _resumeSignal?.TrySetResult();
-            _resumeSignal = null;
-        }
+        ReleasePauseGate();
 
         // La síntesis pendiente se cancela en el motor nativo, no solo en el token:
         // Android y Windows pueden seguir escribiendo audio después de cancelar.
@@ -321,7 +339,8 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             catch (Exception ex) when (ex is OperationCanceledException) { /* esperado */ }
             catch (Exception ex)
             {
-                Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, ex.Message, false, ex)));
+                Safe(() => ErrorOccurred?.Invoke(this,
+                    new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex)));
             }
         }
 
@@ -413,7 +432,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         catch (Exception ex)
         {
             await CleanupAbortedSessionAsync().ConfigureAwait(false);
-            Fail(generation, ex.Message, ex);
+            Fail(generation, UserFacingErrors.Describe(ex), ex);
         }
         finally
         {
@@ -462,7 +481,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                     request.Volume, request.Pitch, request.Culture).Validate();
 
                 var clock = Stopwatch.StartNew();
-                var audio = await SynthesizeWithRetryAsync(spoken, i, generation, ct).ConfigureAwait(false);
+                var audio = await _synthesisRetry.SynthesizeAsync(spoken, i, generation, ct).ConfigureAwait(false);
                 clock.Stop();
                 _prefetch.RecordSynthesis(clock.Elapsed);
 
@@ -521,34 +540,6 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             _producerCompleted = true;
             channel.Writer.TryComplete();
         }
-    }
-
-    private async Task<Stream?> SynthesizeWithRetryAsync(SpeechRequest request, int fragment,
-        long generation, CancellationToken ct)
-    {
-        for (var attempt = 0; attempt <= MaxSynthesisRetries; attempt++)
-        {
-            try
-            {
-                return await _engine.SynthesizeAsync(request, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return null;
-            }
-            catch (Exception ex)
-            {
-                Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
-                    $"Error al sintetizar el fragmento {fragment + 1} (lectura {generation}): {ex.Message}",
-                    attempt < MaxSynthesisRetries, ex)));
-
-                if (attempt == MaxSynthesisRetries)
-                    return null;
-
-                await Task.Delay(TimeSpan.FromMilliseconds(50 * (attempt + 1)), ct).ConfigureAwait(false);
-            }
-        }
-        return null;
     }
 
     private async Task ConsumeAsync(Channel<PreparedFragment> channel, long generation, CancellationToken ct)
@@ -617,6 +608,11 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                         try
                         {
                             await _output.PlayAsync(fragment.Audio, ct).ConfigureAwait(false);
+                            // Solo un fragmento reproducido correctamente cuenta como
+                            // reproducido; un fallo no debe inflar el progreso ni métricas.
+                            Interlocked.Increment(ref _played);
+                            lock (_metricsSync)
+                                _metrics.PlayedFragments++;
                         }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested)
                         {
@@ -626,7 +622,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                         {
                             _playbackFailed = true;
                             Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
-                                $"Error al reproducir el fragmento {fragment.Segment.FragmentIndex + 1}: {ex.Message}",
+                                $"Error al reproducir el fragmento {fragment.Segment.FragmentIndex + 1}: {UserFacingErrors.Describe(ex)}",
                                 true, ex)));
                         }
                         finally
@@ -634,11 +630,9 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                             clock.Stop();
                             previousEnd = DateTimeOffset.UtcNow;
                             _prefetch.RecordPlayback(clock.Elapsed);
-                            Interlocked.Increment(ref _played);
 
                             lock (_metricsSync)
                             {
-                                _metrics.PlayedFragments++;
                                 _metrics.TotalPlaybackTime += clock.Elapsed;
                                 _metrics.ActiveAudioStreamsPeak = Math.Max(
                                     _metrics.ActiveAudioStreamsPeak, channel.Reader.Count + 1);
@@ -655,6 +649,16 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         catch (OperationCanceledException)
         {
             throw;
+        }
+    }
+
+    /// <summary>Abre la compuerta compartida por productor y consumidor, si está cerrada.</summary>
+    private void ReleasePauseGate()
+    {
+        lock (_sync)
+        {
+            _resumeSignal?.TrySetResult();
+            _resumeSignal = null;
         }
     }
 

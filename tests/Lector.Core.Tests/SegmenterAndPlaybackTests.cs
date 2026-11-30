@@ -117,6 +117,24 @@ public class SegmenterAndPlaybackTests
     }
 
     [Fact]
+    public async Task Playback_ExhaustedRetriesEndInFailedNotCompleted()
+    {
+        var engine = new FakeSpeechEngine { FailuresRemaining = 3 };
+        var output = new FakeAudioOutput();
+        var playback = new SpeechPlaybackEngine(engine, output);
+        var errors = new List<string>();
+        playback.ErrorOccurred += (_, e) => errors.Add(e.Message);
+
+        await playback.PlayAsync(new PlaybackRequest("uno dos tres", MaxFragmentLength: 60));
+        await WaitForStateAsync(playback, PlaybackState.Error);
+
+        Assert.Equal(3, engine.SynthesisAttempts);
+        Assert.Contains(errors, e => e.Contains("Error al sintetizar el fragmento"));
+        Assert.Equal(1, ((IPlaybackMetricsProvider)playback).CurrentMetrics.SkippedFragments);
+        await playback.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Playback_StopCancelsPromptly()
     {
         var engine = new FakeSpeechEngine();
@@ -157,6 +175,21 @@ public class SegmenterAndPlaybackTests
     }
 
     [Fact]
+    public async Task DirectPlayback_ConcurrentPlayCallsDoNotOverlap()
+    {
+        var engine = new FakeSpeechEngine { SpeakDelay = TimeSpan.FromMilliseconds(15) };
+        var playback = new DirectSpeechPlaybackEngine(engine);
+        var request = new PlaybackRequest(string.Join(' ', Enumerable.Repeat("frag", 20)),
+            MaxFragmentLength: 60);
+
+        await Task.WhenAll(playback.PlayAsync(request), playback.PlayAsync(request));
+        await WaitForTerminalAsync(playback);
+
+        Assert.Equal(1, engine.MaxConcurrentSpeak);
+        await playback.DisposeAsync();
+    }
+
+    [Fact]
     public async Task DirectPlayback_ExhaustedRetriesEndInFailedNotCompleted()
     {
         var engine = new FakeSpeechEngine
@@ -171,7 +204,7 @@ public class SegmenterAndPlaybackTests
         await playback.PlayAsync(new PlaybackRequest("uno dos tres", MaxFragmentLength: 60));
         await WaitForStateAsync(playback, PlaybackState.Failed);
 
-        Assert.Contains(errors, e => e.Contains("Fallo simulado de SAPI"));
+        Assert.Contains(errors, e => e.Contains("Error al reproducir el fragmento"));
         await playback.DisposeAsync();
     }
 
@@ -271,6 +304,7 @@ public class SegmenterAndPlaybackTests
     private sealed class FakeSpeechEngine : ISpeechEngine
     {
         private int _concurrent;
+        private int _concurrentSpeak;
         private int _synthesisCount;
         private int _synthesisAttempts;
         private int _disposedStreams;
@@ -283,6 +317,7 @@ public class SegmenterAndPlaybackTests
         public int SynthesisAttempts => _synthesisAttempts;
         public int DisposedStreams => _disposedStreams;
         public int MaxConcurrentSynthesis { get; private set; }
+        public int MaxConcurrentSpeak { get; private set; }
         public int FailuresRemaining { get; set; }
         public int SpeakFailuresRemaining { get; set; }
         public TimeSpan SynthesisDelay { get; set; } = TimeSpan.FromMilliseconds(1);
@@ -325,14 +360,23 @@ public class SegmenterAndPlaybackTests
 
         public async Task SpeakAsync(SpeechRequest request, CancellationToken ct = default)
         {
-            lock (SpokenTexts) SpokenTexts.Add(request.Text);
-            if (SpeakFailuresRemaining > 0)
+            var speaking = Interlocked.Increment(ref _concurrentSpeak);
+            MaxConcurrentSpeak = Math.Max(MaxConcurrentSpeak, speaking);
+            try
             {
-                SpeakFailuresRemaining--;
-                throw new InvalidOperationException("Fallo simulado de SAPI.");
+                lock (SpokenTexts) SpokenTexts.Add(request.Text);
+                if (SpeakFailuresRemaining > 0)
+                {
+                    SpeakFailuresRemaining--;
+                    throw new InvalidOperationException("Fallo simulado de SAPI.");
+                }
+                OnSpeakStarted?.Invoke();
+                await Task.Delay(SpeakDelay, ct);
             }
-            OnSpeakStarted?.Invoke();
-            await Task.Delay(SpeakDelay, ct);
+            finally
+            {
+                Interlocked.Decrement(ref _concurrentSpeak);
+            }
         }
         public void SetRate(double rate) { }
         public void SetVolume(double volume) { }

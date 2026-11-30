@@ -71,4 +71,69 @@ public class NumberProcessorTests
         var result = _processor.Process("1250", new NumberProcessingOptions { Mode = NumberMode.Digits });
         Assert.Equal("uno dos cinco cero", result);
     }
+
+    [Fact]
+    public void VerbatimModeKeepsNumbersUnchanged()
+    {
+        var result = _processor.Process("Total 1250",
+            new NumberProcessingOptions { Mode = NumberMode.Verbatim });
+
+        Assert.Equal("Total 1250", result);
+    }
+
+    [Fact]
+    public void ConvertsEnglishDecimalWithThousandsSeparator()
+    {
+        var result = _processor.Process("1,000.50",
+            new NumberProcessingOptions { Culture = ProcessingCulture.English });
+
+        Assert.Equal("one thousand point five zero", result);
+    }
+
+    // Regresión: -long.MinValue desbordaba al negarse y causaba StackOverflow.
+    [Fact]
+    public void ConvertsLongMinValueWithoutOverflow()
+    {
+        var spanish = _processor.Process(long.MinValue.ToString());
+        Assert.StartsWith("menos ", spanish);
+        Assert.Contains("trillones", spanish);
+
+        var english = _processor.Process(long.MinValue.ToString(),
+            new NumberProcessingOptions { Culture = ProcessingCulture.English });
+        Assert.StartsWith("minus ", english);
+        Assert.Contains("quintillion", english);
+    }
+
+    // Regresión: los cocientes por encima de 999 salían del índice de las tablas.
+    [Fact]
+    public void ConvertsNumbersBeyondTrillions()
+    {
+        Assert.Equal("mil billones", _processor.Process("1000000000000000"));
+        Assert.Equal("un billón", _processor.Process("1000000000000"));
+        Assert.Equal("mil millones", _processor.Process("1000000000"));
+
+        Assert.Equal("one quadrillion", _processor.Process("1000000000000000",
+            new NumberProcessingOptions { Culture = ProcessingCulture.English }));
+        Assert.Equal("one trillion", _processor.Process("1000000000000",
+            new NumberProcessingOptions { Culture = ProcessingCulture.English }));
+    }
+
+    // Regresión: \d de .NET también coincide con dígitos Unicode (Nd).
+    [Fact]
+    public void UnicodeDigitsDoNotThrow()
+    {
+        var options = new NumberProcessingOptions { Mode = NumberMode.Digits };
+        Assert.Equal("１ ２ ３", _processor.Process("１２３", options));
+        Assert.Equal("١ ٢ ٣", _processor.Process("١٢٣", options));
+        Assert.Contains("١", _processor.Process("3.١٤"));
+    }
+
+    // Regresión: el año de dos cifras se narraba siempre en español.
+    [Fact]
+    public void EnglishTwoDigitYearUsesEnglishWords()
+    {
+        var result = _processor.Process("12/25/24",
+            new NumberProcessingOptions { Culture = ProcessingCulture.English });
+        Assert.Equal("twelve twenty-five two thousand twenty-four", result);
+    }
 }

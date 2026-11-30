@@ -7,8 +7,12 @@ using Lector.Core.Configuration;
 using Lector.Core.Reading;
 using Lector.Core.Speech;
 using Lector.Core.TextProcessing;
+using Lector.Infrastructure.Adapters;
 using Lector.Infrastructure.Documents;
+using Lector.Infrastructure.Storage;
+using Lector.Infrastructure.Voice;
 using Lector.Shared.Enums;
+using Lector.Shared.Errors;
 using Lector.Shared.Models;
 
 namespace Lector.Cli;
@@ -24,6 +28,8 @@ internal static class Program
     private static SapiSpeechEngine _engine = null!;
     private static DirectSpeechPlaybackEngine _playback = null!;
     private static ReadingCoordinator _coordinator = null!;
+    private static LocalStore? _store;
+    private static VoiceCatalogAdapter _voiceCatalog = null!;
     private static readonly CliPlaybackCoordinator PlaybackCoordinator = new();
     // Preferencias que se conservan entre comandos (voz, velocidad y volumen).
     private static readonly CliState PersistentState = new();
@@ -48,7 +54,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Error: {ex.Message}");
+            Console.Error.WriteLine($"Error: {UserFacingErrors.Describe(ex)}");
             return 1;
         }
         finally
@@ -59,6 +65,8 @@ internal static class Program
                     await PlaybackCoordinator.StopAsync(() => _playback.StopAsync()).ConfigureAwait(false);
                 await _playback.DisposeAsync().ConfigureAwait(false);
             }
+            _store?.Dispose();
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         }
     }
 
@@ -79,6 +87,13 @@ internal static class Program
         _coordinator = new ReadingCoordinator(new TextProcessor(), new CodeReadingEngine(), _playback);
         _playback.ErrorOccurred += (_, error) =>
             Console.Error.WriteLine($"[aviso de {error.EngineId}] {error.Message}");
+
+        var dbPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Lector", "lector.db");
+        _store = new LocalStore(dbPath);
+        _voiceCatalog = new VoiceCatalogAdapter(new VoiceManager(_store));
+        _voiceCatalog.RegisterEngines(new[] { _engine });
+        _voiceCatalog.EnsureHasEngines();
     }
 
     private static void PrintBanner()
@@ -121,7 +136,7 @@ internal static class Program
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"Error: {ex.Message}");
+                Console.Error.WriteLine($"Error: {UserFacingErrors.Describe(ex)}");
             }
         }
     }
@@ -338,7 +353,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Error de reproducción: {ex.Message}");
+            Console.Error.WriteLine($"Error de reproducción: {UserFacingErrors.Describe(ex)}");
         }
     }
 
@@ -410,7 +425,7 @@ internal static class Program
 
     private static async Task ListVoicesAsync()
     {
-        var voices = await _engine.GetAvailableVoicesAsync().ConfigureAwait(false);
+        var voices = await _voiceCatalog.GetVoicesAsync().ConfigureAwait(false);
         if (voices.Count == 0)
         {
             Console.WriteLine("No hay voces SAPI instaladas en este equipo.");
@@ -418,26 +433,30 @@ internal static class Program
         }
         Console.WriteLine("Voces instaladas (SAPI):");
         foreach (var voice in voices)
-            Console.WriteLine($"  - {voice.DisplayName} [{voice.Gender}]{(voice.Id == State.VoiceId ? "  <-- activa" : "")}");
-        Console.WriteLine("Las voces marcadas [nube] requieren conexión; las [local] funcionan sin Internet.");
+            Console.WriteLine($"  - {voice.Voice.DisplayName} [{voice.Voice.Gender}]" +
+                $"{(voice.Voice.Id == State.VoiceId ? "  <-- activa" : "")} [{voice.State}]");
+        Console.WriteLine("Las voces marcadas [RequiresInternet] requieren conexión; " +
+            "las [VerifiedOffline] funcionan sin Internet.");
     }
 
     private static async Task SelectVoiceAsync(string name)
     {
-        var voices = await _engine.GetAvailableVoicesAsync().ConfigureAwait(false);
+        var voices = await _voiceCatalog.GetVoicesAsync().ConfigureAwait(false);
         var match = voices.FirstOrDefault(v =>
-            v.Id.Equals(name, StringComparison.OrdinalIgnoreCase) ||
-            v.Name.Contains(name, StringComparison.OrdinalIgnoreCase) ||
-            v.Culture.Contains(name, StringComparison.OrdinalIgnoreCase));
+            v.Voice.Id.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+            v.Voice.Name.Contains(name, StringComparison.OrdinalIgnoreCase) ||
+            v.Voice.Culture.Contains(name, StringComparison.OrdinalIgnoreCase));
 
         if (match is null)
         {
             Console.Error.WriteLine($"No se encontró la voz '{name}'. Usa 'voces' para listarlas.");
             return;
         }
-        await _engine.SelectVoiceAsync(match.Id).ConfigureAwait(false);
-        State.VoiceId = match.Id;
-        Console.WriteLine($"Voz seleccionada: {match.DisplayName}");
+        await _voiceCatalog.SelectAvailableAsync(match, requireVerified: false,
+            persist: false).ConfigureAwait(false);
+        // CliState sigue siendo el dueño de la persistencia en la consola.
+        State.VoiceId = match.Voice.Id;
+        Console.WriteLine($"Voz seleccionada: {match.Voice.DisplayName}");
     }
 
     private static void PrintHelp()
@@ -467,9 +486,9 @@ internal static class Program
                   --simbolos <omitir|interpretar|literal|verbatim>
                   --numeros <contextual|digitos|verbatim>
                   --emojis <omitir|interpretar>
-                  --voz <nombre>      Selecciona la voz para esta lectura
-                  --velocidad <n>     Velocidad para esta lectura
-                  --volumen <n>       Volumen para esta lectura
+                  --voz <nombre>      Selecciona la voz (persiste entre comandos)
+                  --velocidad <n>     Velocidad (persiste entre comandos)
+                  --volumen <n>       Volumen (persiste entre comandos)
                   --guardar <ruta>    Guarda el texto hablado en un archivo
 
             Ejemplos:

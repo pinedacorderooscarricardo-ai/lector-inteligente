@@ -3,12 +3,9 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using Lector.Core.Abstractions;
-using Lector.Core.Configuration;
 using Lector.Core.Reading;
-using Lector.Infrastructure.Documents;
-using Lector.Infrastructure.Storage;
-using Lector.Infrastructure.Voice;
 using Lector.Shared.Enums;
+using Lector.Shared.Errors;
 using Lector.Shared.Models;
 using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.ApplicationModel.DataTransfer;
@@ -30,8 +27,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
 {
     private readonly ReadingCoordinator _coordinator;
     private readonly ISpeechPlaybackEngine _playback;
-    private readonly VoiceManager _voices;
-    private readonly LocalStore _store;
+    private readonly IVoiceCatalog _catalog;
+    private readonly IPreferencesStore _preferences;
+    private readonly IDocumentImportService _documents;
     private readonly SemaphoreSlim _loadGate = new(1, 1);
     private readonly SemaphoreSlim _selectionGate = new(1, 1);
 
@@ -53,32 +51,34 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _voicesLoaded;
     private bool _suppressSelectionPersistence;
     private bool _voiceWasReconciled;
+    private bool _isAdvancedExpanded;
+    private bool _isBusy;
+    private string _importError = string.Empty;
 
     public MainViewModel(ReadingCoordinator coordinator, ISpeechPlaybackEngine playback,
-        VoiceManager voices, LocalStore store)
+        IVoiceCatalog catalog, IPreferencesStore preferences, IDocumentImportService documents)
     {
         _coordinator = coordinator;
         _playback = playback;
-        _voices = voices;
-        _store = store;
+        _catalog = catalog;
+        _preferences = preferences;
+        _documents = documents;
 
         // Las preferencias se recuperan al iniciar; los valores por defecto solo se
         // aplican la primera vez (símbolos interpretados, modo código desactivado).
-        _codeModeEnabled = _store.GetSetting<bool?>("CodeModeEnabled") ?? false;
-        _symbolsEnabled = _store.GetSetting<bool?>("SymbolsEnabled") ?? true;
-        _readingRate = _store.GetSetting<double?>("ReadingRate") ?? 1.0;
-        _offlineOnly = _store.GetSetting<bool?>("OfflineVoicesOnly") ?? true;
+        // La lectura es una consulta local breve y no bloquea la interfaz.
+        _codeModeEnabled = _preferences.Get<bool?>("CodeModeEnabled") ?? false;
+        _symbolsEnabled = _preferences.Get<bool?>("SymbolsEnabled") ?? true;
+        _readingRate = _preferences.Get<double?>("ReadingRate") ?? 1.0;
+        _offlineOnly = _preferences.Get<bool?>("OfflineVoicesOnly") ?? true;
 
-        _voices.ErrorOccurred += (_, e) => RunOnUiThread(() => Status = e.Message);
+        _catalog.ErrorOccurred += (_, e) => RunOnUiThread(() => Status = e.Message);
         _playback.StatusChanged += (_, s) => RunOnUiThread(() =>
         {
-            Status = s.TotalFragments == 0
-                ? s.State.ToString()
-                : $"{s.State} — fragmento {s.CurrentFragment + 1} de {s.TotalFragments}";
+            Status = PlaybackStatusFormatter.Compact(s);
             Progress = s.Fraction;
             CurrentText = s.CurrentText ?? string.Empty;
-            (PauseCommand as Command)?.ChangeCanExecute();
-            (ResumeCommand as Command)?.ChangeCanExecute();
+            RefreshPlaybackUi();
         });
         _playback.ErrorOccurred += (_, e) => RunOnUiThread(() => Status = e.Message);
 
@@ -87,10 +87,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
             () => _playback.State is PlaybackState.Playing or PlaybackState.Buffering or PlaybackState.Preparing);
         ResumeCommand = new Command(async () => await SafeAsync(() => _playback.ResumeAsync()),
             () => _playback.State == PlaybackState.Paused);
-        StopCommand = new Command(async () => await SafeAsync(() => _playback.StopAsync()));
+        StopCommand = new Command(async () => await SafeAsync(StopAsync));
         PasteCommand = new Command(async () => await SafeAsync(PasteAsync));
-        ImportCommand = new Command(async () => await SafeAsync(ImportAsync));
-        RefreshVoicesCommand = new Command(async () => await SafeAsync(() => LoadVoicesAsync(forceRefresh: true)));
+        ImportCommand = new Command(async () => await SafeAsync(ImportAsync, showBusy: true), () => !IsBusy);
+        RefreshVoicesCommand = new Command(async () => await SafeAsync(() => LoadVoicesAsync(forceRefresh: true), showBusy: true), () => !IsBusy);
+        ToggleAdvancedCommand = new Command(() => IsAdvancedExpanded = !IsAdvancedExpanded);
+        TogglePlaybackCommand = new Command(async () => await SafeAsync(TogglePlaybackAsync), CanTogglePlayback);
     }
 
     public ICommand PlayCommand { get; }
@@ -100,6 +102,33 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand PasteCommand { get; }
     public ICommand ImportCommand { get; }
     public ICommand RefreshVoicesCommand { get; }
+    public ICommand ToggleAdvancedCommand { get; }
+    public ICommand TogglePlaybackCommand { get; }
+
+    /// <summary>Error de importación mostrado junto al campo, no solo en la barra de estado.</summary>
+    public string ImportError
+    {
+        get => _importError;
+        private set
+        {
+            if (!Set(ref _importError, value)) return;
+            OnPropertyChanged(nameof(HasImportError));
+        }
+    }
+
+    public bool HasImportError => !string.IsNullOrWhiteSpace(ImportError);
+
+    /// <summary>Verdadero mientras importa un documento o actualiza el catálogo de voces.</summary>
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (!Set(ref _isBusy, value)) return;
+            (ImportCommand as Command)?.ChangeCanExecute();
+            (RefreshVoicesCommand as Command)?.ChangeCanExecute();
+        }
+    }
 
     // 'Verbatim' es el modo interno que usa el interruptor desactivado; no se ofrece
     // como opción del selector para no duplicar el mismo control con otro nombre.
@@ -115,7 +144,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string Text
     {
         get => _text;
-        set { if (Set(ref _text, value)) (PlayCommand as Command)?.ChangeCanExecute(); }
+        set
+        {
+            if (!Set(ref _text, value)) return;
+            (PlayCommand as Command)?.ChangeCanExecute();
+            (TogglePlaybackCommand as Command)?.ChangeCanExecute();
+            OnPropertyChanged(nameof(CharacterCountText));
+        }
     }
 
     /// <summary>Activado: el contenido se interpreta como código fuente.</summary>
@@ -125,7 +160,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         set
         {
             if (!Set(ref _codeModeEnabled, value)) return;
-            _store.SetSetting("CodeModeEnabled", value);
+            _ = PersistAsync("CodeModeEnabled", value);
             Status = value ? "Modo código activado" : "Lectura de texto plano";
         }
     }
@@ -137,7 +172,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         set
         {
             if (!Set(ref _symbolsEnabled, value)) return;
-            _store.SetSetting("SymbolsEnabled", value);
+            _ = PersistAsync("SymbolsEnabled", value);
             Status = value ? "Procesamiento de símbolos activado" : "Símbolos sin interpretar";
         }
     }
@@ -183,7 +218,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         set
         {
             if (!Set(ref _offlineOnly, value)) return;
-            _store.SetSetting("OfflineVoicesOnly", value);
+            _ = PersistAsync("OfflineVoicesOnly", value);
             _voicesLoaded = false;
             _ = LoadVoicesAsync();
         }
@@ -224,12 +259,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (!ReferenceEquals(_selectedVoiceOption, option))
                 return;
 
-            await _voices.SelectAvailableAsync(option.Availability, requireVerified: _offlineOnly);
+            await _catalog.SelectAvailableAsync(option.Availability, _offlineOnly, persist: true);
             VoiceStatus = $"Voz aplicada: {option.Label}";
         }
         catch (Exception ex)
         {
-            VoiceStatus = $"No se pudo aplicar la voz seleccionada: {ex.Message}";
+            VoiceStatus = $"No se pudo aplicar la voz seleccionada: {UserFacingErrors.Describe(ex)}";
         }
         finally
         {
@@ -244,7 +279,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             var clamped = Math.Clamp(value, 0.1, 5.0);
             if (!Set(ref _readingRate, clamped)) return;
-            _store.SetSetting("ReadingRate", clamped);
+            _ = PersistAsync("ReadingRate", clamped);
         }
     }
 
@@ -265,6 +300,34 @@ public sealed class MainViewModel : INotifyPropertyChanged
         get => _currentText;
         set => Set(ref _currentText, value);
     }
+
+    /// <summary>Controla el panel de ajustes avanzados de la pantalla única.</summary>
+    public bool IsAdvancedExpanded
+    {
+        get => _isAdvancedExpanded;
+        set
+        {
+            if (Set(ref _isAdvancedExpanded, value))
+                OnPropertyChanged(nameof(AdvancedToggleText));
+        }
+    }
+
+    public string AdvancedToggleText => IsAdvancedExpanded ? "Ocultar ▴" : "Opciones ▾";
+
+    public string CharacterCountText => $"{Text.Length:N0} caracteres";
+
+    private bool IsPlaying => _playback.State is PlaybackState.Playing or PlaybackState.Buffering
+        or PlaybackState.Preparing or PlaybackState.Initializing;
+
+    /// <summary>Un solo botón: pausa durante la lectura, play/reanudar en el resto de estados.</summary>
+    public string PlayButtonGlyph => IsPlaying ? "❚❚" : "▶";
+
+    public string PlayButtonLabel => IsPlaying
+        ? "Pausar lectura"
+        : _playback.State == PlaybackState.Paused ? "Reanudar lectura" : "Leer en voz alta";
+
+    /// <summary>Icono vectorial del botón de reproducción, coherente con su etiqueta accesible.</summary>
+    public string PlayButtonIcon => IsPlaying ? "pause.svg" : "play.svg";
 
     /// <summary>Carga el catálogo una sola vez; 'Actualizar' fuerza una nueva verificación.</summary>
     public async Task LoadVoicesAsync(bool forceRefresh = false)
@@ -290,9 +353,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
             VoiceStatus = "Verificando voces…";
             _voiceWasReconciled = false;
             if (forceRefresh)
-                _voices.InvalidateVerification();
+                _catalog.InvalidateVerification();
 
-            var available = await _voices.GetVoicesAsync();
+            var available = await _catalog.GetVoicesAsync();
             var options = available
                 .Where(v => !_offlineOnly || v.IsAvailableOffline)
                 .Select(v => new VoiceOption(KeyOf(v), LabelOf(v), v))
@@ -307,7 +370,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 foreach (var option in options)
                     Voices.Add(option);
 
-                var persisted = _voices.DefaultVoiceId;
+                var persisted = _catalog.DefaultVoiceId;
                 restored = persisted is null
                     ? null
                     : options.FirstOrDefault(v =>
@@ -332,7 +395,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            VoiceStatus = $"No se pudieron enumerar las voces: {ex.Message}";
+            VoiceStatus = $"No se pudieron enumerar las voces: {UserFacingErrors.Describe(ex)}";
         }
         finally
         {
@@ -347,7 +410,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _voiceWasReconciled = true;
         if (known is null)
         {
-            _voices.ClearDefaultVoice();
+            _catalog.ClearDefaultVoice();
             VoiceStatus = "La voz guardada ya no está instalada. Se propone una alternativa.";
             return;
         }
@@ -391,14 +454,30 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _ => "estado indeterminado"
     };
 
+    /// <summary>Escribe una preferencia fuera del hilo de UI y no propaga fallos de SQLite.</summary>
+    private async Task PersistAsync<T>(string key, T value)
+    {
+        try
+        {
+            await _preferences.SetAsync(key, value).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            RunOnUiThread(() =>
+                Status = $"No se pudo guardar la preferencia: {UserFacingErrors.Describe(ex)}");
+        }
+    }
+
     /// <summary>
     /// Envuelve cada comando de la interfaz para que una excepción nunca se escape
     /// hacia el bucle de eventos y cierre la aplicación.
     /// </summary>
-    private async Task SafeAsync(Func<Task> action)
+    private async Task SafeAsync(Func<Task> action, bool showBusy = false)
     {
         try
         {
+            if (showBusy) RunOnUiThread(() => IsBusy = true);
+
             // Sin ConfigureAwait(false): las continuaciones deben volver al hilo
             // de UI para actualizar propiedades enlazadas.
             await action();
@@ -409,49 +488,61 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            RunOnUiThread(() => Status = $"Error: {ex.Message}");
+            RunOnUiThread(() => Status = $"Error: {UserFacingErrors.Describe(ex)}");
         }
+        finally
+        {
+            if (showBusy) RunOnUiThread(() => IsBusy = false);
+        }
+    }
+
+    private async Task TogglePlaybackAsync()
+    {
+        if (IsPlaying)
+        {
+            await _playback.PauseAsync();
+            RefreshPlaybackUi();
+            return;
+        }
+        if (_playback.State == PlaybackState.Paused)
+        {
+            await _playback.ResumeAsync();
+            RefreshPlaybackUi();
+            return;
+        }
+        await PlayAsync();
+        RefreshPlaybackUi();
+    }
+
+    private bool CanTogglePlayback() => IsPlaying || _playback.State == PlaybackState.Paused
+        || (_playback.State != PlaybackState.Stopping && !string.IsNullOrWhiteSpace(Text));
+
+    private async Task StopAsync()
+    {
+        await _playback.StopAsync();
+        RefreshPlaybackUi();
+    }
+
+    private void RefreshPlaybackUi()
+    {
+        (PauseCommand as Command)?.ChangeCanExecute();
+        (ResumeCommand as Command)?.ChangeCanExecute();
+        (TogglePlaybackCommand as Command)?.ChangeCanExecute();
+        OnPropertyChanged(nameof(PlayButtonGlyph));
+        OnPropertyChanged(nameof(PlayButtonLabel));
+        OnPropertyChanged(nameof(PlayButtonIcon));
     }
 
     private async Task PlayAsync()
     {
-        // El interruptor decide la modalidad; el selector "Natural/Explicación" solo
-        // elige cómo se narra el código cuando el modo código está activado.
-        var kind = CodeModeEnabled ? ReadingInputKind.Code : ReadingInputKind.PlainText;
-        var mode = CodeReadingMode switch
-        {
-            "Explicación" or "Explanation" => Lector.Shared.Enums.CodeReadingMode.Explanation,
-            "Técnico" or "Technical" => Lector.Shared.Enums.CodeReadingMode.TechnicalFallback,
-            _ => Lector.Shared.Enums.CodeReadingMode.Natural
-        };
-
-        var culture = ReadingCulture == "English" ? ProcessingCulture.English : ProcessingCulture.Spanish;
-        var symbolMode = SymbolsEnabled
-            ? Parse(SymbolMode, Lector.Shared.Enums.SymbolMode.Interpret)
-            : Lector.Shared.Enums.SymbolMode.Verbatim;
-        var textOptions = new TextProcessingOptions
-        {
-            SymbolMode = symbolMode,
-            EmojiMode = Parse(EmojiMode, Lector.Shared.Enums.EmojiMode.Interpret),
-            NumberMode = Parse(NumberMode, Lector.Shared.Enums.NumberMode.Contextual),
-            Culture = culture
-        };
-
-        var voiceId = SelectedVoiceOption?.VoiceId ?? _voices.DefaultVoiceId;
-        var request = new ReadingRequest(Text, kind, mode,
-            TextOptions: textOptions,
-            CodeOptions: new CodeReadingOptions { Mode = mode, Culture = culture },
-            Playback: new PlaybackRequest(string.Empty,
-                VoiceId: voiceId,
-                Rate: ReadingRate,
-                Culture: culture == ProcessingCulture.Spanish ? "es-ES" : "en-US"));
+        var preferences = new ReadingPreferences(
+            CodeModeEnabled, CodeReadingMode, ReadingCulture, SymbolsEnabled,
+            SymbolMode, EmojiMode, NumberMode, ReadingRate);
+        var voiceId = SelectedVoiceOption?.VoiceId ?? _catalog.DefaultVoiceId;
 
         Status = "Preparando…";
-        await _coordinator.PlayAsync(request);
+        await _coordinator.PlayAsync(ReadingRequestFactory.Create(Text, preferences, voiceId));
     }
-
-    private static T Parse<T>(string value, T fallback) where T : struct, Enum =>
-        Enum.TryParse<T>(value, ignoreCase: true, out var parsed) ? parsed : fallback;
 
     private async Task PasteAsync()
     {
@@ -462,6 +553,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task ImportAsync()
     {
+        ImportError = string.Empty;
         try
         {
             var result = await FilePicker.Default.PickAsync(new PickOptions
@@ -471,14 +563,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (result is null)
                 return;
 
-            var document = await DocumentImporter.ImportAsync(result.FullPath);
+            var document = await _documents.ImportAsync(result.FullPath);
             Text = document.Content;
             CodeModeEnabled = document.IsCode;
+            ImportError = string.Empty;
             Status = $"Importado: {document.Title}";
         }
         catch (Exception ex)
         {
-            Status = $"No se pudo importar: {ex.Message}";
+            ImportError = $"No se pudo importar: {UserFacingErrors.Describe(ex)}";
+            Status = ImportError;
         }
     }
 

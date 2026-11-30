@@ -3,76 +3,194 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              x:Class="Lector.App.Views.MainPage"
              Title="Lector Inteligente"
-             BackgroundColor="{StaticResource Background}">
-    <ScrollView>
-        <VerticalStackLayout Padding="20" Spacing="12">
+             BackgroundColor="{AppThemeBinding Light={StaticResource AppBackground}, Dark={StaticResource AppBackgroundDark}}"
+             Shell.NavBarIsVisible="False">
 
-            <Label Text="Texto o código a leer" FontAttributes="Bold" />
-            <Editor x:Name="TextEditor"
-                    Placeholder="Pega aquí tu texto o código fuente…"
-                    AutoSize="TextChanges"
-                    MinimumHeightRequest="180"
-                    Text="{Binding Text}" />
+    <Grid RowDefinitions="Auto,*,Auto">
 
-            <HorizontalStackLayout Spacing="10">
-                <Button Text="Pegar" Command="{Binding PasteCommand}" />
-                <Button Text="Importar archivo" Command="{Binding ImportCommand}" />
-            </HorizontalStackLayout>
+        <!-- Cabecera -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Padding="20,14,20,6" ColumnSpacing="12">
+            <VerticalStackLayout Grid.Column="0" Spacing="2">
+                <Label Text="Lector Inteligente" Style="{StaticResource SectionTitle}" FontSize="24" />
+                <Label Text="Texto y código en voz alta" Style="{StaticResource HelperText}" />
+            </VerticalStackLayout>
+            <Border Grid.Column="1" BackgroundColor="{AppThemeBinding Light={StaticResource MintPastel}, Dark={StaticResource MintPastelDark}}" Stroke="Transparent"
+                    StrokeShape="RoundRectangle 12" Padding="10,6" VerticalOptions="Center">
+                <Label Text="Sin conexión" TextColor="{AppThemeBinding Light={StaticResource MintStrong}, Dark={StaticResource MintStrongDark}}"
+                       FontSize="12" FontAttributes="Bold" />
+            </Border>
+        </Grid>
 
-            <Label Text="Modo de lectura" FontAttributes="Bold" />
-            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="6">
-                <Label Text="Modo código" Grid.Row="0" Grid.Column="0" VerticalOptions="Center" />
-                <Switch Grid.Row="0" Grid.Column="1" IsToggled="{Binding CodeModeEnabled}"
-                        AutomationProperties.Name="Modo código" />
-                <Label Text="Narración del código" Grid.Row="1" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="1" Grid.Column="1" ItemsSource="{Binding CodeReadingModes}"
-                        SelectedItem="{Binding CodeReadingMode}" />
-            </Grid>
+        <!-- Contenido desplazable -->
+        <ScrollView Grid.Row="1" Padding="16,8,16,16">
+            <VerticalStackLayout Spacing="14">
 
-            <Label Text="Procesamiento lingüístico" FontAttributes="Bold" />
-            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="6">
-                <Label Text="Procesar símbolos" Grid.Row="0" Grid.Column="0" VerticalOptions="Center" />
-                <Switch Grid.Row="0" Grid.Column="1" IsToggled="{Binding SymbolsEnabled}"
-                        AutomationProperties.Name="Procesar símbolos" />
-                <Label Text="Símbolos" Grid.Row="1" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="1" Grid.Column="1" ItemsSource="{Binding SymbolModes}" SelectedItem="{Binding SymbolMode}" />
-                <Label Text="Emojis" Grid.Row="2" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="2" Grid.Column="1" ItemsSource="{Binding EmojiModes}" SelectedItem="{Binding EmojiMode}" />
-                <Label Text="Números" Grid.Row="3" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="3" Grid.Column="1" ItemsSource="{Binding NumberModes}" SelectedItem="{Binding NumberMode}" />
-            </Grid>
+                <!-- Tarjeta: texto de entrada -->
+                <Border Style="{StaticResource Card}">
+                    <VerticalStackLayout Spacing="10">
+                        <Label Text="TU TEXTO" Style="{StaticResource SectionTitle}" />
+                        <Editor x:Name="TextEditor"
+                                Style="{StaticResource PastelEditor}"
+                                Placeholder="Pega aquí tu texto o código fuente…"
+                                Text="{Binding Text}"
+                                AutomationProperties.Name="Texto o código a leer" />
+                        <Label Text="{Binding CharacterCountText}" Style="{StaticResource HelperText}"
+                               HorizontalOptions="End" />
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                            <Button Grid.Column="0" Text="Pegar" Style="{StaticResource SecondaryButton}"
+                                    Command="{Binding PasteCommand}" />
+                            <Button Grid.Column="1" Text="Importar archivo" Style="{StaticResource SecondaryButton}"
+                                    Command="{Binding ImportCommand}" />
+                        </Grid>
+                        <ActivityIndicator IsRunning="{Binding IsBusy}" IsVisible="{Binding IsBusy}"
+                                           Color="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryStrongDark}}"
+                                           HorizontalOptions="Start"
+                                           AutomationProperties.Name="Operación en curso" />
+                        <Label Text="{Binding ImportError}" IsVisible="{Binding HasImportError}"
+                               Style="{StaticResource ErrorText}"
+                               AutomationProperties.Name="Error al importar" />
+                    </VerticalStackLayout>
+                </Border>
 
-            <Label Text="Voz y reproducción" FontAttributes="Bold" />
-            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="6">
-                <Label Text="Solo voces locales" Grid.Row="0" Grid.Column="0" VerticalOptions="Center" />
-                <Switch Grid.Row="0" Grid.Column="1" IsToggled="{Binding OfflineOnly}"
-                        AutomationProperties.Name="Solo voces locales" />
-                <Label Text="Voz" Grid.Row="1" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="1" Grid.Column="1" ItemsSource="{Binding Voices}"
-                        SelectedItem="{Binding SelectedVoiceOption}"
-                        ItemDisplayBinding="{Binding Label}" />
-                <Label Grid.Row="2" Grid.Column="1" Text="{Binding SelectedVoiceDetails}"
-                       FontSize="12" TextColor="Gray" />
-                <Label Text="Idioma del texto" Grid.Row="3" Grid.Column="0" VerticalOptions="Center" />
-                <Picker Grid.Row="3" Grid.Column="1" ItemsSource="{Binding ReadingCultures}" SelectedItem="{Binding ReadingCulture}" />
-                <Label Text="Velocidad" Grid.Row="4" Grid.Column="0" VerticalOptions="Center" />
-                <Slider Grid.Row="4" Grid.Column="1" Minimum="0.5" Maximum="2.0" Value="{Binding ReadingRate}" />
-            </Grid>
-            <HorizontalStackLayout Spacing="10">
-                <Button Text="Actualizar voces" Command="{Binding RefreshVoicesCommand}" />
-                <Label Text="{Binding VoiceStatus}" FontSize="12" TextColor="Gray" VerticalOptions="Center" />
-            </HorizontalStackLayout>
+                <!-- Tarjeta: voz y velocidad -->
+                <Border Style="{StaticResource Card}">
+                    <VerticalStackLayout Spacing="8">
+                        <Label Text="VOZ" Style="{StaticResource SectionTitle}" />
+                        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto"
+                              ColumnSpacing="10" RowSpacing="8">
+                            <Label Grid.Row="0" Grid.Column="0" Text="Voz" Style="{StaticResource FieldLabel}" />
+                            <Picker Grid.Row="0" Grid.Column="1" Style="{StaticResource PastelPicker}"
+                                    ItemsSource="{Binding Voices}"
+                                    SelectedItem="{Binding SelectedVoiceOption}"
+                                    ItemDisplayBinding="{Binding Label}"
+                                    AutomationProperties.Name="Seleccionar voz" />
 
-            <HorizontalStackLayout Spacing="10">
-                <Button Text="Leer" Command="{Binding PlayCommand}" BackgroundColor="{StaticResource PrimaryColor}" TextColor="White" />
-                <Button Text="Pausar" Command="{Binding PauseCommand}" />
-                <Button Text="Reanudar" Command="{Binding ResumeCommand}" />
-                <Button Text="Detener" Command="{Binding StopCommand}" />
-            </HorizontalStackLayout>
+                            <Label Grid.Row="1" Grid.Column="1" Text="{Binding SelectedVoiceDetails}"
+                                   Style="{StaticResource HelperText}" />
 
-            <ProgressBar Progress="{Binding Progress}" />
-            <Label Text="{Binding Status}" FontSize="13" TextColor="Gray" />
-            <Label Text="{Binding CurrentText}" FontSize="14" LineBreakMode="TailTruncation" />
-        </VerticalStackLayout>
-    </ScrollView>
+                            <Label Grid.Row="2" Grid.Column="0" Text="Solo voces locales"
+                                   Style="{StaticResource FieldLabel}" />
+                            <Switch Grid.Row="2" Grid.Column="1" Style="{StaticResource PastelSwitch}"
+                                    IsToggled="{Binding OfflineOnly}"
+                                    AutomationProperties.Name="Solo voces locales" />
+
+                            <Label Grid.Row="3" Grid.Column="0" Text="Velocidad"
+                                   Style="{StaticResource FieldLabel}" />
+                            <Grid Grid.Row="3" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <Slider Style="{StaticResource PastelSlider}"
+                                        Minimum="0.5" Maximum="2.0" Value="{Binding ReadingRate}"
+                                        VerticalOptions="Center"
+                                        AutomationProperties.Name="Velocidad de lectura" />
+                                <Label Text="{Binding ReadingRate, StringFormat='{0:0.0}×'}"
+                                       Style="{StaticResource FieldLabel}" MinimumWidthRequest="44" />
+                            </Grid>
+
+                            <Label Grid.Row="4" Grid.Column="0" Text="Catálogo"
+                                   Style="{StaticResource FieldLabel}" />
+                            <Button Grid.Row="4" Grid.Column="1" Text="Actualizar voces"
+                                    Style="{StaticResource GhostButton}"
+                                    Command="{Binding RefreshVoicesCommand}"
+                                    HorizontalOptions="Start" />
+
+                            <Label Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="2"
+                                   Text="{Binding VoiceStatus}" Style="{StaticResource HelperText}" />
+                        </Grid>
+                    </VerticalStackLayout>
+                </Border>
+
+                <!-- Tarjeta: ajustes avanzados (plegables) -->
+                <Border Style="{StaticResource Card}">
+                    <VerticalStackLayout Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <Label Grid.Column="0" Text="LECTURA INTELIGENTE"
+                                   Style="{StaticResource SectionTitle}" VerticalTextAlignment="Center" />
+                            <Button Grid.Column="1" Text="{Binding AdvancedToggleText}"
+                                    Command="{Binding ToggleAdvancedCommand}"
+                                    Style="{StaticResource GhostButton}"
+                                    AutomationProperties.Name="Mostrar u ocultar opciones avanzadas" />
+                        </Grid>
+
+                        <VerticalStackLayout Spacing="8" IsVisible="{Binding IsAdvancedExpanded}">
+                            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                                  ColumnSpacing="10" RowSpacing="8">
+                                <Label Grid.Row="0" Grid.Column="0" Text="Modo código"
+                                       Style="{StaticResource FieldLabel}" />
+                                <Switch Grid.Row="0" Grid.Column="1" Style="{StaticResource PastelSwitch}"
+                                        IsToggled="{Binding CodeModeEnabled}"
+                                        AutomationProperties.Name="Modo código" />
+
+                                <Label Grid.Row="1" Grid.Column="0" Text="Narración del código"
+                                       Style="{StaticResource FieldLabel}" />
+                                <Picker Grid.Row="1" Grid.Column="1" Style="{StaticResource PastelPicker}"
+                                        ItemsSource="{Binding CodeReadingModes}"
+                                        SelectedItem="{Binding CodeReadingMode}"
+                                        AutomationProperties.Name="Modo de narración del código" />
+
+                                <Label Grid.Row="2" Grid.Column="0" Text="Procesar símbolos"
+                                       Style="{StaticResource FieldLabel}" />
+                                <Switch Grid.Row="2" Grid.Column="1" Style="{StaticResource PastelSwitch}"
+                                        IsToggled="{Binding SymbolsEnabled}"
+                                        AutomationProperties.Name="Procesar símbolos" />
+
+                                <Label Grid.Row="3" Grid.Column="0" Text="Símbolos"
+                                       Style="{StaticResource FieldLabel}" />
+                                <Picker Grid.Row="3" Grid.Column="1" Style="{StaticResource PastelPicker}"
+                                        ItemsSource="{Binding SymbolModes}"
+                                        SelectedItem="{Binding SymbolMode}"
+                                        IsEnabled="{Binding SymbolsEnabled}"
+                                        AutomationProperties.Name="Modo de procesamiento de símbolos" />
+
+                                <Label Grid.Row="4" Grid.Column="0" Text="Emojis"
+                                       Style="{StaticResource FieldLabel}" />
+                                <Picker Grid.Row="4" Grid.Column="1" Style="{StaticResource PastelPicker}"
+                                        ItemsSource="{Binding EmojiModes}"
+                                        SelectedItem="{Binding EmojiMode}"
+                                        AutomationProperties.Name="Modo de narración de emojis" />
+
+                                <Label Grid.Row="5" Grid.Column="0" Text="Números"
+                                       Style="{StaticResource FieldLabel}" />
+                                <Picker Grid.Row="5" Grid.Column="1" Style="{StaticResource PastelPicker}"
+                                        ItemsSource="{Binding NumberModes}"
+                                        SelectedItem="{Binding NumberMode}"
+                                        AutomationProperties.Name="Modo de narración de números" />
+
+                                <Label Grid.Row="6" Grid.Column="0" Text="Idioma del texto"
+                                       Style="{StaticResource FieldLabel}" />
+                                <Picker Grid.Row="6" Grid.Column="1" Style="{StaticResource PastelPicker}"
+                                        ItemsSource="{Binding ReadingCultures}"
+                                        SelectedItem="{Binding ReadingCulture}"
+                                        AutomationProperties.Name="Idioma del texto" />
+                            </Grid>
+                        </VerticalStackLayout>
+                    </VerticalStackLayout>
+                </Border>
+
+            </VerticalStackLayout>
+        </ScrollView>
+
+        <!-- Reproductor fijo -->
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="16,12"
+                StrokeShape="RoundRectangle 16,16,0,0">
+            <VerticalStackLayout Spacing="8">
+                <Label Text="{Binding Status}" Style="{StaticResource StatusText}" />
+                <ProgressBar Progress="{Binding Progress}" Style="{StaticResource PastelProgress}"
+                             AutomationProperties.Name="Progreso de la lectura"
+                             AutomationProperties.HelpText="Indica el avance del texto leído" />
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <Button Grid.Column="0" ImageSource="{Binding PlayButtonIcon}" ContentLayout="Center,0"
+                            Style="{StaticResource PlayerButton}"
+                            Command="{Binding TogglePlaybackCommand}"
+                            AutomationProperties.Name="{Binding PlayButtonLabel}" />
+                    <Label Grid.Column="1" Text="{Binding CurrentText}" Style="{StaticResource StatusText}"
+                           VerticalTextAlignment="Center" />
+                    <Button Grid.Column="2"
+                            ImageSource="{AppThemeBinding Light=stop_light.svg, Dark=stop_dark.svg}"
+                            ContentLayout="Center,0" Style="{StaticResource StopButton}"
+                            Command="{Binding StopCommand}"
+                            AutomationProperties.Name="Detener lectura" />
+                </Grid>
+            </VerticalStackLayout>
+        </Border>
+
+    </Grid>
 </ContentPage>

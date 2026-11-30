@@ -11,9 +11,6 @@ public static class CliStatusFormatter
 {
     public static string Format(PlaybackStatus status)
     {
-        ArgumentNullException.ThrowIfNull(status);
-        return status.TotalFragments == 0
-            ? $"Estado: {status.State}"
-            : $"Estado: {status.State} | fragmento {status.CurrentFragment + 1}/{status.TotalFragments}";
+        return PlaybackStatusFormatter.Full(status);
     }
 }

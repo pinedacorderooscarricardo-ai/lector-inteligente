@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 using Lector.Core.Configuration;
 using Lector.Shared.Enums;
@@ -19,16 +20,53 @@ public static class CliCommandLine
         "--volumen", "--guardar"
     };
 
-    /// <summary>Quita solo las comillas que envuelven el token completo.</summary>
-    public static List<string> SplitCommandLine(string line) =>
-        Regex.Matches(line, "\"[^\"]*\"|'[^']*'|\\S+")
-            .Select(m => m.Value.Length >= 2 &&
-                         (m.Value[0] == '"' || m.Value[0] == '\'') &&
-                         m.Value[^1] == m.Value[0]
-                ? m.Value[1..^1]
-                : m.Value)
-            .Where(s => s.Length > 0)
-            .ToList();
+    /// <summary>
+    /// Quita solo las comillas que envuelven el token completo. Una comilla sin
+    /// cerrar agrupa el resto de la línea en un único token; el regex anterior
+    /// caía a \S+ y partía la frase en dos tokens.
+    /// </summary>
+    public static List<string> SplitCommandLine(string line)
+    {
+        var tokens = new List<string>();
+        var current = new StringBuilder();
+        var quote = '\0';
+        var started = false;
+
+        foreach (var c in line)
+        {
+            if (quote != '\0')
+            {
+                if (c == quote)
+                    quote = '\0';
+                else
+                    current.Append(c);
+                continue;
+            }
+
+            if (c is '"' or '\'')
+            {
+                quote = c;
+                started = true;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(c))
+            {
+                if (started && current.Length > 0)
+                    tokens.Add(current.ToString());
+                current.Clear();
+                started = false;
+                continue;
+            }
+
+            current.Append(c);
+            started = true;
+        }
+
+        if (started && current.Length > 0)
+            tokens.Add(current.ToString());
+        return tokens;
+    }
 
     public static List<string> ParseOptions(string[] args, CliState state,
         Action<string>? reportError = null)
@@ -49,13 +87,19 @@ public static class CliCommandLine
                         {
                             "explicacion" or "explanation" => CodeReadingMode.Explanation,
                             "tecnico" or "technical" => CodeReadingMode.TechnicalFallback,
-                            _ => CodeReadingMode.Natural
+                            _ => Invalid(reportError, "--modo-codigo", codeMode, CodeReadingMode.Natural)
                         };
                     break;
                 case "--cultura":
                     if (Next(args, ref i, out var culture, reportError))
-                        state.Culture = culture.StartsWith("en", StringComparison.OrdinalIgnoreCase)
-                            ? ProcessingCulture.English : ProcessingCulture.Spanish;
+                    {
+                        if (culture.StartsWith("en", StringComparison.OrdinalIgnoreCase))
+                            state.Culture = ProcessingCulture.English;
+                        else if (culture.StartsWith("es", StringComparison.OrdinalIgnoreCase))
+                            state.Culture = ProcessingCulture.Spanish;
+                        else
+                            state.Culture = Invalid(reportError, "--cultura", culture, ProcessingCulture.Spanish);
+                    }
                     break;
                 case "--simbolos":
                     if (Next(args, ref i, out var symbols, reportError))
@@ -64,7 +108,8 @@ public static class CliCommandLine
                             "omitir" or "omit" => SymbolMode.Omit,
                             "literal" => SymbolMode.Literal,
                             "verbatim" => SymbolMode.Verbatim,
-                            _ => SymbolMode.Interpret
+                            "interpretar" or "interpret" => SymbolMode.Interpret,
+                            _ => Invalid(reportError, "--simbolos", symbols, SymbolMode.Interpret)
                         };
                     break;
                 case "--numeros":
@@ -73,30 +118,45 @@ public static class CliCommandLine
                         {
                             "digitos" or "digits" => NumberMode.Digits,
                             "verbatim" => NumberMode.Verbatim,
-                            _ => NumberMode.Contextual
+                            "contextual" => NumberMode.Contextual,
+                            _ => Invalid(reportError, "--numeros", numbers, NumberMode.Contextual)
                         };
                     break;
                 case "--emojis":
                     if (Next(args, ref i, out var emojis, reportError))
+                    {
                         state.EmojiMode = emojis.Equals("omitir", StringComparison.OrdinalIgnoreCase) ||
                                           emojis.Equals("omit", StringComparison.OrdinalIgnoreCase)
-                            ? EmojiMode.Omit : EmojiMode.Interpret;
+                            ? EmojiMode.Omit
+                            : emojis.Equals("interpretar", StringComparison.OrdinalIgnoreCase) ||
+                              emojis.Equals("interpret", StringComparison.OrdinalIgnoreCase)
+                                ? EmojiMode.Interpret
+                                : Invalid(reportError, "--emojis", emojis, EmojiMode.Interpret);
+                    }
                     break;
                 case "--voz":
                     if (Next(args, ref i, out var voice, reportError))
                         state.PendingVoice = voice;
                     break;
                 case "--velocidad":
-                    if (Next(args, ref i, out var speed, reportError) &&
-                        double.TryParse(speed, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedRate) &&
-                        parsedRate is >= 0.5 and <= 2.0)
-                        state.Rate = parsedRate;
+                    if (Next(args, ref i, out var speed, reportError))
+                    {
+                        if (double.TryParse(speed, NumberStyles.Float, CultureInfo.InvariantCulture,
+                                out var parsedRate) && parsedRate is >= 0.5 and <= 2.0)
+                            state.Rate = parsedRate;
+                        else
+                            Invalid(reportError, "--velocidad", speed, 1.0);
+                    }
                     break;
                 case "--volumen":
-                    if (Next(args, ref i, out var vol, reportError) &&
-                        int.TryParse(vol, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedVolume) &&
-                        parsedVolume is >= 0 and <= 100)
-                        state.Volume = parsedVolume / 100.0;
+                    if (Next(args, ref i, out var vol, reportError))
+                    {
+                        if (int.TryParse(vol, NumberStyles.Integer, CultureInfo.InvariantCulture,
+                                out var parsedVolume) && parsedVolume is >= 0 and <= 100)
+                            state.Volume = parsedVolume / 100.0;
+                        else
+                            Invalid(reportError, "--volumen", vol, 1.0);
+                    }
                     break;
                 case "--guardar":
                     if (Next(args, ref i, out var savePath, reportError))
@@ -108,6 +168,13 @@ public static class CliCommandLine
             }
         }
         return rest;
+    }
+
+    /// <summary>Avisa del valor descartado y devuelve el valor por defecto.</summary>
+    private static T Invalid<T>(Action<string>? reportError, string option, string value, T fallback)
+    {
+        reportError?.Invoke($"Valor no válido '{value}' para '{option}'. Se usa el valor por defecto.");
+        return fallback;
     }
 
     private static bool Next(string[] args, ref int index, out string value,

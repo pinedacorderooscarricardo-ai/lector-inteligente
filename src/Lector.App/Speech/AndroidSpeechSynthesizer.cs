@@ -283,7 +283,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
             var selected = FindVoice(tts, voiceId, null);
 
             if (selected is null || selected.IsNetworkConnectionRequired)
-                throw new InvalidOperationException(
+                throw new NotSupportedException(
                     $"La voz '{voiceId}' no está disponible localmente. " +
                     "Selecciona una voz local verificada; la aplicación no usa voces de red.");
 

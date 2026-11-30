@@ -1,5 +1,6 @@
 using System.Text;
 using Lector.Core.SymbolProcessing;
+using Lector.Core.TextProcessing;
 using Lector.Shared.Enums;
 
 namespace Lector.Core.CodeAnalysis;
@@ -77,7 +78,7 @@ public static class ExpressionNarrator
     {
         if (string.IsNullOrWhiteSpace(expression)) return string.Empty;
         var tokens = SourceLexer.Tokenize(expression, "generic");
-        return Clean(NarrateTokens(tokens, culture, new NarrationPolicy()));
+        return TextNormalization.CollapseWhitespace(NarrateTokens(tokens, culture, new NarrationPolicy()));
     }
 
     /// <summary>Palabra hablada de un operador, o el símbolo original si no se conoce.</summary>
@@ -144,7 +145,7 @@ public static class ExpressionNarrator
             }
         }
 
-        return Clean(sb.ToString());
+        return TextNormalization.CollapseWhitespace(sb.ToString());
     }
 
     /// <summary>
@@ -177,7 +178,7 @@ public static class ExpressionNarrator
             if (result.Length > 0) result.Append(' ');
             result.Append(SplitCamelCase(rawPart));
         }
-        return Clean(result.ToString());
+        return TextNormalization.CollapseWhitespace(result.ToString());
     }
 
     private static IEnumerable<string> SplitOnSeparators(string value)
@@ -276,24 +277,4 @@ public static class ExpressionNarrator
         sb.Append(text);
     }
 
-    private static string Clean(string text)
-    {
-        var sb = new StringBuilder(text.Length);
-        var pendingSpace = false;
-        foreach (var c in text)
-        {
-            if (char.IsWhiteSpace(c))
-            {
-                pendingSpace = sb.Length > 0;
-                continue;
-            }
-            if (pendingSpace)
-            {
-                sb.Append(' ');
-                pendingSpace = false;
-            }
-            sb.Append(c);
-        }
-        return sb.ToString().Trim();
-    }
 }

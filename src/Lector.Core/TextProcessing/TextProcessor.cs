@@ -45,7 +45,8 @@ public sealed class TextProcessor : ITextProcessor
 
         working = _emojiProcessor.Process(working, new EmojiProcessingOptions
         {
-            Mode = options.EmojiMode
+            Mode = options.EmojiMode,
+            Culture = options.Culture
         });
         notes.Add(new ProcessingNote("EMOJI", "Emojis procesados."));
 
@@ -127,7 +128,10 @@ public sealed class TextProcessor : ITextProcessor
         {
             if (string.IsNullOrWhiteSpace(key)) continue;
             var pattern = BuildWordPattern(key);
-            working = Regex.Replace(working, pattern, value, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            // El valor es texto literal: como replacement string, '$' tendría
+            // significado especial ($&, $1, $$) y podría incluso lanzar excepción.
+            working = Regex.Replace(working, pattern, _ => value,
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             notes.Add(new ProcessingNote("CUSTOM", $"Pronunciación personalizada aplicada: {key}."));
         }
         return working;

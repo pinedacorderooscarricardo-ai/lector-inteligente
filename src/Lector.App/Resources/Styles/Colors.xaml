@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<ResourceDictionary xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml">
+
+    <!-- Superficies -->
+    <Color x:Key="AppBackground">#FBF9FC</Color>
+    <Color x:Key="Surface">#FFFFFF</Color>
+    <Color x:Key="SurfaceSoft">#F3EFF9</Color>
+    <Color x:Key="BorderColor">#E8E1F0</Color>
+
+    <!-- Lavanda: color principal -->
+    <Color x:Key="PrimaryPastel">#D9CFF2</Color>
+    <Color x:Key="PrimaryStrong">#6E5A9C</Color>
+    <!-- Texto sobre PrimaryPastel: 5.49:1 (AA) frente al 3.93:1 de PrimaryStrong -->
+    <Color x:Key="PrimaryOnPastel">#584580</Color>
+
+    <!-- Menta: estados positivos y voz verificada -->
+    <Color x:Key="MintPastel">#CDEBDD</Color>
+    <Color x:Key="MintStrong">#2F6B56</Color>
+
+    <!-- Durazno: acentos informativos y botón secundario del reproductor -->
+    <Color x:Key="PeachPastel">#FBE0D0</Color>
+    <Color x:Key="PeachStrong">#9E4A2F</Color>
+
+    <!-- Errores -->
+    <Color x:Key="ErrorPastel">#FCEAEA</Color>
+    <Color x:Key="ErrorStrong">#9E3F3F</Color>
+
+    <!-- Texto -->
+    <Color x:Key="TextPrimary">#3A3650</Color>
+    <Color x:Key="TextSecondary">#726D88</Color>
+    <Color x:Key="White">#FFFFFF</Color>
+
+    <!-- Tema oscuro: pares verificados contra AA (mínimo 4.5:1) -->
+    <Color x:Key="AppBackgroundDark">#14111C</Color>
+    <Color x:Key="SurfaceDark">#1E1A2B</Color>
+    <Color x:Key="SurfaceSoftDark">#2A2539</Color>
+    <Color x:Key="BorderColorDark">#3B3550</Color>
+    <Color x:Key="PrimaryPastelDark">#3E3358</Color>
+    <Color x:Key="PrimaryStrongDark">#B9A4E8</Color>
+    <Color x:Key="PrimaryFillDark">#7C64B8</Color>
+    <Color x:Key="PrimaryOnPastelDark">#EDE5FF</Color>
+    <Color x:Key="MintPastelDark">#1F3A30</Color>
+    <Color x:Key="MintStrongDark">#A6E3C6</Color>
+    <Color x:Key="PeachPastelDark">#432B24</Color>
+    <Color x:Key="PeachStrongDark">#F3BBA3</Color>
+    <Color x:Key="ErrorPastelDark">#3E2326</Color>
+    <Color x:Key="ErrorStrongDark">#F3ADAD</Color>
+    <Color x:Key="TextPrimaryDark">#F5F1FA</Color>
+    <Color x:Key="TextSecondaryDark">#C4BCD6</Color>
+
+</ResourceDictionary>

@@ -57,6 +57,20 @@ public class TextProcessorTests
     }
 
     [Fact]
+    public void CustomPronunciationValueIsLiteralText()
+    {
+        var options = new TextProcessingOptions
+        {
+            CustomPronunciations = new Dictionary<string, string> { ["API"] = "a pe i $&" }
+        };
+        var result = _processor.Process("La API funciona", options);
+        // El '$' se conserva literalmente (el procesador de símbolos lo narra
+        // después como "dólares"); con la bug antigua se sustituía por "API".
+        Assert.Contains("a pe i dólares", result.SpokenText);
+        Assert.DoesNotContain("API", result.SpokenText);
+    }
+
+    [Fact]
     public void EmptyInputProducesEmptyResult()
     {
         var result = _processor.Process("   ");

@@ -257,6 +257,7 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     {
         Stop();
         _synthesizer.Dispose();
+        _gate.Dispose();
         return ValueTask.CompletedTask;
     }
 }

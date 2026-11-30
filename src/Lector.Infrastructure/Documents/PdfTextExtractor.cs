@@ -13,11 +13,14 @@ namespace Lector.Infrastructure.Documents;
 /// </summary>
 internal static partial class PdfTextExtractor
 {
-    private const long MaxDecompressedBytes = 100L * 1024 * 1024;
+    // Alineado con el límite del documento en disco: un stream no puede amplificar
+    // más que el propio archivo, y el presupuesto global acota el agregado.
+    private const long MaxDecompressedBytes = 50L * 1024 * 1024;
+    private static readonly string[] Operators = { "Tj", "Td", "TD", "Tm", "T*", "'", "\"" };
     private const string NoUnicodeMap =
         "El PDF usa fuentes sin mapa Unicode";
 
-    public static string Extract(byte[] pdf)
+    public static string Extract(byte[] pdf, ImportBudget budget)
     {
         var raw = Encoding.Latin1.GetString(pdf);
         // Los glifos de Identity-H son códigos de fuente, no caracteres Latin-1:
@@ -28,7 +31,7 @@ internal static partial class PdfTextExtractor
             (Type0Pattern().IsMatch(raw) && !ToUnicodePattern().IsMatch(raw)))
             throw new InvalidDataException(NoUnicodeMap);
 
-        var sb = new StringBuilder();
+        var sb = new BudgetStringBuilder(budget);
         foreach (var (stream, dict) in EnumerateStreams(raw, pdf))
         {
             if (NonContentStreamPattern().IsMatch(dict))
@@ -102,58 +105,214 @@ internal static partial class PdfTextExtractor
     {
         if (data.Length >= 2 && data[0] == 0xFE && data[1] == 0xFF)
             return Encoding.BigEndianUnicode.GetString(data, 2, data.Length - 2);
+        if (data.Length >= 2 && data[0] == 0xFF && data[1] == 0xFE)
+            return Encoding.Unicode.GetString(data, 2, data.Length - 2);
         return Encoding.Latin1.GetString(data);
     }
 
-    private static void ParseContent(string content, StringBuilder sb)
+    private static void ParseContent(string content, BudgetStringBuilder sb)
     {
-        foreach (Match match in ContentPattern().Matches(content))
+        // Escaneo manual en lugar de regex: los cuantificadores ambiguos de
+        // '[' ... ']' y '(' ... ')' tenían backtracking cuadrático con flujos
+        // malformados (ReDoS con un PDF pequeño y comprimido).
+        foreach (var (kind, value) in ScanContent(content))
         {
-            if (match.Groups["tj"].Success)
+            switch (kind)
             {
-                ParseTjArray(match.Groups["tj"].Value, sb);
-            }
-            else if (match.Groups["str"].Success)
-            {
-                AppendPdfString(match.Groups["str"].Value[1..^1], sb);
-            }
-            else if (match.Groups["hex"].Success)
-            {
-                AppendPdfHex(match.Groups["hex"].Value, sb);
-            }
-            else if (match.Groups["op"].Success)
-            {
-                var op = match.Groups["op"].Value;
-                if (op is "Td" or "TD" or "Tm" or "T*" or "'" or "\"")
-                {
+                case "tj":
+                    ParseTjArray(value, sb);
+                    break;
+                case "str":
+                    AppendPdfString(value, sb);
+                    break;
+                case "hex":
+                    AppendPdfHex(value, sb);
+                    break;
+                case "op" when value is "Td" or "TD" or "Tm" or "T*" or "'" or "\"":
                     if (sb.Length > 0 && sb[^1] != '\n')
-                        sb.Append('\n');
-                }
+                        sb.Append("\n");
+                    break;
             }
         }
     }
 
     /// <summary>Los números de un array TJ son kerning: uno muy negativo separa palabras.</summary>
-    private static void ParseTjArray(string raw, StringBuilder sb)
+    private static void ParseTjArray(string raw, BudgetStringBuilder sb)
     {
-        foreach (Match match in TjItemPattern().Matches(raw))
+        foreach (var (kind, value) in ScanTjItems(raw))
         {
-            if (match.Groups["str"].Success)
-                AppendPdfString(match.Groups["str"].Value[1..^1], sb);
-            else if (match.Groups["hex"].Success)
-                AppendPdfHex(match.Groups["hex"].Value, sb);
-            else if (match.Groups["num"].Success &&
-                     double.TryParse(match.Groups["num"].Value, NumberStyles.Float,
+            if (kind == "str")
+                AppendPdfString(value, sb);
+            else if (kind == "hex")
+                AppendPdfHex(value, sb);
+            else if (kind == "num" &&
+                     double.TryParse(value, NumberStyles.Float,
                          CultureInfo.InvariantCulture, out var kern) &&
                      kern < -200)
             {
                 if (sb.Length > 0 && sb[^1] != ' ' && sb[^1] != '\n')
-                    sb.Append(' ');
+                    sb.Append(" ");
             }
         }
     }
 
-    private static void AppendPdfHex(string rawHex, StringBuilder sb)
+    private static IEnumerable<(string Kind, string Value)> ScanContent(string content)
+    {
+        for (var i = 0; i < content.Length;)
+        {
+            if (content[i] == '[' && TryReadArray(content, ref i, out var array))
+            {
+                yield return ("tj", array);
+                continue;
+            }
+            if (i >= content.Length) break;
+            if (content[i] == '(' && TryReadString(content, ref i, out var str))
+            {
+                yield return ("str", str);
+                continue;
+            }
+            if (i >= content.Length) break;
+            if (content[i] == '<' && TryReadHex(content, ref i, out var hex))
+            {
+                yield return ("hex", hex);
+                continue;
+            }
+            if (i >= content.Length) break;
+            if (TryReadOperator(content, ref i, out var op))
+            {
+                yield return ("op", op);
+                continue;
+            }
+            i++;
+        }
+    }
+
+    private static IEnumerable<(string Kind, string Value)> ScanTjItems(string raw)
+    {
+        for (var i = 0; i < raw.Length;)
+        {
+            if (raw[i] == '(' && TryReadString(raw, ref i, out var str))
+            {
+                yield return ("str", str);
+                continue;
+            }
+            if (i >= raw.Length) break;
+            if (raw[i] == '<' && TryReadHex(raw, ref i, out var hex))
+            {
+                yield return ("hex", hex);
+                continue;
+            }
+            if ((raw[i] == '-' || char.IsAsciiDigit(raw[i])) && TryReadNumber(raw, ref i, out var num))
+            {
+                yield return ("num", num);
+                continue;
+            }
+            i++;
+        }
+    }
+
+    private static bool TryReadArray(string text, ref int index, out string inner)
+    {
+        inner = string.Empty;
+        var i = index + 1;
+        while (i < text.Length)
+        {
+            if (text[i] == '\\' && i + 1 < text.Length) { i += 2; continue; }
+            if (text[i] == ']') break;
+            i++;
+        }
+        if (i >= text.Length)
+        {
+            // Delimitador sin cerrar: avanzar hasta el final para no reescanear
+            // el mismo tramo en cada iteración (ReDoS con flujos malformados).
+            index = i;
+            return false;
+        }
+
+        var after = i + 1;
+        while (after < text.Length && char.IsWhiteSpace(text[after])) after++;
+        if (!text.AsSpan(after).StartsWith("TJ", StringComparison.Ordinal))
+        {
+            index = after;
+            return false;
+        }
+
+        inner = text[(index + 1)..i];
+        index = after + 2;
+        return true;
+    }
+
+    private static bool TryReadString(string text, ref int index, out string inner)
+    {
+        inner = string.Empty;
+        var i = index + 1;
+        while (i < text.Length)
+        {
+            if (text[i] == '\\' && i + 1 < text.Length) { i += 2; continue; }
+            if (text[i] == ')') break;
+            i++;
+        }
+        if (i >= text.Length)
+        {
+            // Cadena sin ')' de cierre: no volver a empezar en cada carácter.
+            index = i;
+            return false;
+        }
+
+        inner = text[(index + 1)..i];
+        index = i + 1;
+        return true;
+    }
+
+    private static bool TryReadHex(string text, ref int index, out string inner)
+    {
+        inner = string.Empty;
+        var i = index + 1;
+        while (i < text.Length && (Uri.IsHexDigit(text[i]) || char.IsWhiteSpace(text[i]))) i++;
+        if (i == index + 1 || i >= text.Length || text[i] != '>')
+        {
+            index = i;
+            return false;
+        }
+
+        inner = text[(index + 1)..i];
+        index = i + 1;
+        return true;
+    }
+
+    private static bool TryReadNumber(string text, ref int index, out string number)
+    {
+        number = string.Empty;
+        var i = index;
+        if (text[i] == '-') i++;
+        var digitsStart = i;
+        while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
+        if (i == digitsStart) return false;
+        if (i + 1 < text.Length && text[i] == '.' && char.IsAsciiDigit(text[i + 1]))
+        {
+            i += 2;
+            while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
+        }
+
+        number = text[index..i];
+        index = i;
+        return true;
+    }
+
+    private static bool TryReadOperator(string text, ref int index, out string op)
+    {
+        foreach (var candidate in Operators)
+        {
+            if (!text.AsSpan(index).StartsWith(candidate, StringComparison.Ordinal)) continue;
+            op = candidate;
+            index += candidate.Length;
+            return true;
+        }
+        op = string.Empty;
+        return false;
+    }
+
+    private static void AppendPdfHex(string rawHex, BudgetStringBuilder sb)
     {
         var hex = new string(rawHex.Where(Uri.IsHexDigit).ToArray());
         if (hex.Length < 2)
@@ -165,7 +324,7 @@ internal static partial class PdfTextExtractor
         sb.Append(Encoding.Latin1.GetString(bytes));
     }
 
-    private static void AppendPdfString(string raw, StringBuilder sb)
+    private static void AppendPdfString(string raw, BudgetStringBuilder sb)
     {
         var bytes = new List<byte>(raw.Length);
         for (var i = 0; i < raw.Length; i++)
@@ -216,16 +375,6 @@ internal static partial class PdfTextExtractor
             .Split('\n').Select(l => l.Trim()).ToArray();
         return string.Join("\n", lines.Where(l => l.Length > 0));
     }
-
-    // El alternativo 'tj' va primero para consumir el array completo y que sus
-    // cadenas no se vuelvan a contar con la alternativa 'str'.
-    [GeneratedRegex(@"(?<tj>\[(?:\\.|[^\]])*\]\s*TJ)|(?<str>\((?:\\.|[^\\)])*\))|(?<hex><[0-9A-Fa-f\s]+>)|(?<op>Tj|Td|TD|Tm|T\*|'|"")",
-        RegexOptions.Compiled)]
-    private static partial Regex ContentPattern();
-
-    [GeneratedRegex(@"(?<str>\((?:\\.|[^\\)])*\))|(?<hex><[0-9A-Fa-f\s]+>)|(?<num>-?\d+(?:\.\d+)?)",
-        RegexOptions.Compiled)]
-    private static partial Regex TjItemPattern();
 
     [GeneratedRegex(@"/Subtype\s*/Image|/Length1\b|/Type\s*/XRef|/Type\s*/ObjStm",
         RegexOptions.Compiled | RegexOptions.IgnoreCase)]

@@ -26,6 +26,14 @@ public class CliCommandLineTests
     }
 
     [Fact]
+    public void SplitCommandLine_UnclosedQuoteKeepsWholeToken()
+    {
+        var tokens = CliCommandLine.SplitCommandLine("leer \"Hola mundo");
+
+        Assert.Equal(new[] { "leer", "Hola mundo" }, tokens);
+    }
+
+    [Fact]
     public void ParseOptions_AppliesOptionsAndLeavesCommandTokens()
     {
         var state = new CliState();
@@ -51,6 +59,23 @@ public class CliCommandLineTests
 
         Assert.Equal(1.0, state.Rate);
         Assert.Equal(1.0, state.Volume);
+    }
+
+    [Fact]
+    public void ParseOptions_ReportsInvalidValues()
+    {
+        var errors = new List<string>();
+        var state = new CliState();
+        CliCommandLine.ParseOptions(
+            new[] { "--velocidad", "9", "--volumen", "200", "--cultura", "fr" }, state, errors.Add);
+
+        Assert.Equal(3, errors.Count);
+        Assert.Contains(errors, e => e.Contains("--velocidad"));
+        Assert.Contains(errors, e => e.Contains("--volumen"));
+        Assert.Contains(errors, e => e.Contains("--cultura"));
+        Assert.Equal(1.0, state.Rate);
+        Assert.Equal(1.0, state.Volume);
+        Assert.Equal(ProcessingCulture.Spanish, state.Culture);
     }
 
     [Fact]

@@ -20,19 +20,28 @@ public static class SpanishNumberConverter
         "seiscientos", "setecientos", "ochocientos", "novecientos"
     };
 
-    public static string Convert(long value)
+    public static string Convert(long value) => value switch
+    {
+        long.MinValue => "menos " + ConvertMagnitude((ulong)long.MaxValue + 1UL),
+        < 0 => "menos " + ConvertMagnitude((ulong)(-value)),
+        _ => ConvertMagnitude((ulong)value)
+    };
+
+    // La magnitud se maneja como ulong para que long.MinValue no desborde al negarse.
+    private static string ConvertMagnitude(ulong value)
     {
         if (value == 0) return "cero";
-        if (value < 0) return "menos " + Convert(-value);
 
         var parts = new List<string>();
-        var scales = new (long Value, string Word)[]
+        var scales = new (ulong Value, string Word)[]
         {
-            (1_000_000_000_000L, "billón"),
-            (1_000_000_000L, "mil millones"),
-            (1_000_000L, "millón"),
-            (1_000L, "mil"),
-            (1L, "")
+            (1_000_000_000_000_000_000UL, "trillón"),
+            (1_000_000_000_000_000UL, "mil billones"),
+            (1_000_000_000_000UL, "billón"),
+            (1_000_000_000UL, "mil millones"),
+            (1_000_000UL, "millón"),
+            (1_000UL, "mil"),
+            (1UL, "")
         };
 
         var rest = value;
@@ -45,23 +54,33 @@ public static class SpanishNumberConverter
             if (scale == 1)
             {
                 parts.Add(Under1000((int)quotient));
+                continue;
             }
-            else if (quotient == 1 && scale == 1_000L)
+
+            // "mil", "mil millones" y "mil billones" ya incluyen el multiplicador:
+            // "un mil millones" sería incorrecto en español.
+            if (quotient == 1 && word is "mil" or "mil millones" or "mil billones")
             {
-                parts.Add("mil");
+                parts.Add(word);
+                continue;
             }
-            else
+
+            if (quotient == 1 && word is "millón" or "billón" or "trillón")
             {
-                var scaleWord = word;
-                if (quotient == 1 && scaleWord is "millón" or "billón")
-                    parts.Add($"un {scaleWord}");
-                else
+                parts.Add($"un {word}");
+                continue;
+            }
+
+            var scaleWord = quotient > 1
+                ? word switch
                 {
-                    if (quotient > 1 && scaleWord == "millón") scaleWord = "millones";
-                    if (quotient > 1 && scaleWord == "billón") scaleWord = "billones";
-                    parts.Add($"{Under1000((int)quotient)} {scaleWord}");
+                    "millón" => "millones",
+                    "billón" => "billones",
+                    "trillón" => "trillones",
+                    _ => word
                 }
-            }
+                : word;
+            parts.Add($"{Under1000((int)quotient)} {scaleWord}");
         }
 
         return string.Join(" ", parts);

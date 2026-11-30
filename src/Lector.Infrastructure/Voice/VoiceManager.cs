@@ -3,6 +3,7 @@ using Lector.Core.Abstractions;
 using Lector.Core.Audio;
 using Lector.Infrastructure.Storage;
 using Lector.Shared.Enums;
+using Lector.Shared.Errors;
 using Lector.Shared.Models;
 
 namespace Lector.Infrastructure.Voice;
@@ -83,7 +84,7 @@ public sealed class VoiceManager
             catch (Exception ex)
             {
                 ErrorOccurred?.Invoke(this, new SpeechError("voice-manager",
-                    $"No se pudo registrar el motor de voz: {ex.Message}", true, ex));
+                    $"No se pudo registrar el motor de voz: {UserFacingErrors.Describe(ex)}", true, ex));
             }
         }
         return registered;
@@ -98,7 +99,9 @@ public sealed class VoiceManager
         var error = new SpeechError("voice-manager",
             "No hay motores de voz registrados. La selección de voz no está disponible.", false);
         ErrorOccurred?.Invoke(this, error);
-        throw new InvalidOperationException(error.Message);
+        // NotSupportedException conserva el mensaje redactado en UserFacingErrors.Describe;
+        // InvalidOperationException se sustituye por un texto genérico en la CLI.
+        throw new NotSupportedException(error.Message);
     }
 
     public async Task<IReadOnlyList<VoiceAvailability>> GetVoicesAsync(CancellationToken ct = default)
@@ -131,7 +134,7 @@ public sealed class VoiceManager
             {
                 // Un motor que no inicializa no impide ver las voces de los demás.
                 ErrorOccurred?.Invoke(this, new SpeechError(engineId,
-                    $"No se pudieron enumerar las voces de '{engineId}': {ex.Message}", true, ex));
+                    $"No se pudieron enumerar las voces de '{engineId}': {UserFacingErrors.Describe(ex)}", true, ex));
                 continue;
             }
 
@@ -239,7 +242,7 @@ public sealed class VoiceManager
         }
         catch (Exception ex)
         {
-            var message = $"No se pudo verificar la voz '{voice.Id}' de '{engine.Id}': {ex.Message}";
+            var message = $"No se pudo verificar la voz '{voice.Id}' de '{engine.Id}': {UserFacingErrors.Describe(ex)}";
             ErrorOccurred?.Invoke(this, new SpeechError(engine.Id, message, true, ex));
             outcome = new VerificationOutcome(false, message, attempted, false);
         }
@@ -251,7 +254,7 @@ public sealed class VoiceManager
                 catch (Exception ex)
                 {
                     ErrorOccurred?.Invoke(this, new SpeechError(engine.Id,
-                        $"No se pudo liberar el audio de prueba: {ex.Message}", true, ex));
+                        $"No se pudo liberar el audio de prueba: {UserFacingErrors.Describe(ex)}", true, ex));
                 }
             }
 
@@ -295,7 +298,7 @@ public sealed class VoiceManager
         catch (Exception ex)
         {
             ErrorOccurred?.Invoke(this, new SpeechError(engine.Id,
-                $"No se pudo restaurar el estado anterior del motor: {ex.Message}", true, ex));
+                $"No se pudo restaurar el estado anterior del motor: {UserFacingErrors.Describe(ex)}", true, ex));
         }
     }
 
@@ -321,9 +324,14 @@ public sealed class VoiceManager
         await SelectAvailableAsync(match, requireVerified, ct).ConfigureAwait(false);
     }
 
-    /// <summary>Aplica una voz ya descubierta sin repetir la enumeración completa.</summary>
+    /// <summary>
+    /// Aplica una voz ya descubierta sin repetir la enumeración completa.
+    /// <paramref name="persist"/> permite a la consola aplicar una voz sin escribir
+    /// <c>DefaultVoiceId</c>/<c>DefaultEngineId</c>: allí <c>CliState</c> es el único
+    /// dueño de la persistencia.
+    /// </summary>
     public async Task SelectAvailableAsync(VoiceAvailability availability, bool requireVerified = true,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool persist = true)
     {
         ArgumentNullException.ThrowIfNull(availability);
 
@@ -337,11 +345,14 @@ public sealed class VoiceManager
         // persistida una voz que en realidad no está activa.
         await engine.SelectVoiceAsync(availability.Voice.Id, ct).ConfigureAwait(false);
 
-        _defaultVoiceId = availability.Voice.Id;
-        lock (_stateGate)
+        if (persist)
         {
-            _store.SetSetting("DefaultVoiceId", availability.Voice.Id);
-            _store.SetSetting("DefaultEngineId", availability.EngineId);
+            _defaultVoiceId = availability.Voice.Id;
+            lock (_stateGate)
+            {
+                _store.SetSetting("DefaultVoiceId", availability.Voice.Id);
+                _store.SetSetting("DefaultEngineId", availability.EngineId);
+            }
         }
     }
 
@@ -405,15 +416,3 @@ public sealed class VoiceManager
         public static VerificationOutcome Success() => new(true, null, true, true);
     }
 }
-
-/// <summary>Voz observable con todo lo que la plataforma pudo informar y el estado verificado.</summary>
-public sealed record VoiceAvailability(
-    SpeechVoice Voice,
-    string EngineId,
-    bool IsAvailableOffline,
-    string Platform = "",
-    VoiceAvailabilityState State = VoiceAvailabilityState.Unknown,
-    string? VerificationError = null,
-    bool? IsInstalled = null,
-    bool? IsDownloaded = null,
-    bool? RequiresInternet = null);

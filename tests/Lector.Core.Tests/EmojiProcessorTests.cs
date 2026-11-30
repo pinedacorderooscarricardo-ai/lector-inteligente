@@ -1,5 +1,6 @@
 using Lector.Core.Configuration;
 using Lector.Core.EmojiProcessing;
+using Lector.Core.TextProcessing;
 using Lector.Shared.Enums;
 using Xunit;
 
@@ -44,5 +45,70 @@ public class EmojiProcessorTests
         var result = _processor.Process("👍🏽");
         Assert.Contains("pulgar arriba", result);
         Assert.Contains("tono de piel", result);
+    }
+
+    [Theory]
+    [InlineData("😊", "smiling face")]
+    [InlineData("❤️", "red heart")]
+    [InlineData("🚀", "rocket")]
+    public void InterpretsFrequentEmojiInEnglish(string emoji, string expected)
+    {
+        var result = _processor.Process($"Mensaje {emoji}", new EmojiProcessingOptions
+        {
+            Culture = ProcessingCulture.English
+        });
+        Assert.Contains(expected, result);
+        Assert.DoesNotContain("cara", result);
+    }
+
+    [Fact]
+    public void InterpretsCompoundEmojiInEnglish()
+    {
+        var result = _processor.Process("👩‍💻", new EmojiProcessingOptions
+        {
+            Culture = ProcessingCulture.English
+        });
+        Assert.Contains("woman technologist", result);
+    }
+
+    [Fact]
+    public void HandlesSkinToneInEnglish()
+    {
+        var result = _processor.Process("👍🏽", new EmojiProcessingOptions
+        {
+            Culture = ProcessingCulture.English
+        });
+        Assert.Contains("thumbs up", result);
+        Assert.Contains("medium skin tone", result);
+    }
+
+    [Fact]
+    public void UnknownEmojiFallsBackToEmojiInBothCultures()
+    {
+        // 🫠 (melting face) no está en el catálogo.
+        const string unknown = "🫠";
+        Assert.Equal("emoji", _processor.Process(unknown));
+        Assert.Equal("emoji", _processor.Process(unknown, new EmojiProcessingOptions
+        {
+            Culture = ProcessingCulture.English
+        }));
+    }
+
+    [Fact]
+    public void DefaultCultureRemainsSpanish()
+    {
+        Assert.Equal(ProcessingCulture.Spanish, new EmojiProcessingOptions().Culture);
+        Assert.Contains("cara sonriente", _processor.Process("😊"));
+    }
+
+    [Fact]
+    public void TextProcessorPropagatesCultureToEmojiProcessor()
+    {
+        var result = new TextProcessor().Process("😊", new TextProcessingOptions
+        {
+            Culture = ProcessingCulture.English
+        });
+        Assert.Contains("smiling face", result);
+        Assert.DoesNotContain("cara sonriente", result);
     }
 }

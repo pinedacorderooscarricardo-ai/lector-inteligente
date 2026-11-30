@@ -311,7 +311,7 @@ public class CodeReadingEngineTests
     public void HandlesIncompleteCodeWithoutFailing()
     {
         var result = _engine.Read("def incompleto( ");
-        Assert.False(string.IsNullOrWhiteSpace(result.Narration));
+        Assert.Contains("def incompleto", result.Narration);
     }
 
     [Fact]
@@ -319,7 +319,8 @@ public class CodeReadingEngineTests
     {
         // Si el código se ejecutara, esta llamada lanzaría una excepción.
         var result = _engine.Read("throw new Exception('boom');");
-        Assert.False(string.IsNullOrWhiteSpace(result.Narration));
+        Assert.Contains("Lanza", result.Narration);
+        Assert.Contains("boom", result.Narration);
     }
 
     [Fact]
@@ -336,8 +337,8 @@ public class CodeReadingEngineTests
         var code = string.Join("\n", Enumerable.Repeat("x = x + 1;", 2000));
         var result = await _engine.ReadAsync(code, new CodeReadingOptions { Language = "javascript" });
 
-        Assert.False(string.IsNullOrWhiteSpace(result.Narration));
         Assert.Contains("igual a", result.Narration);
+        Assert.Equal(2000, result.Narration.Split("igual a", StringSplitOptions.None).Length - 1);
     }
 
     [Fact]
@@ -368,6 +369,23 @@ public class CodeReadingEngineTests
             engine.Read($"x = {i};");
 
         Assert.Equal(CodeReadingEngine.CacheCapacity, engine.CacheStatistics.Entries);
+    }
+
+    // Regresión: 'with' se clasificaba como SQL y se narraba literalmente.
+    [Fact]
+    public void PythonWithBlock_IsNotSql()
+    {
+        var result = _engine.Read("with open('x') as f:\n    pass",
+            new CodeReadingOptions { Language = "python" });
+        Assert.DoesNotContain(result.Statements, s => s.Kind == "sql");
+    }
+
+    [Fact]
+    public void SqlWithCte_IsStillSql()
+    {
+        var result = _engine.Read("WITH cte AS (SELECT 1) SELECT * FROM cte;",
+            new CodeReadingOptions { Language = "sql" });
+        Assert.Contains(result.Statements, s => s.Kind == "sql");
     }
 
     private static int CountOccurrences(string text, string value)
