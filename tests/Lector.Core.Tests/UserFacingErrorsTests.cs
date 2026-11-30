@@ -35,6 +35,18 @@ public class UserFacingErrorsTests
     }
 
     [Fact]
+    public void KeepsUserFacingVoiceErrorsThrownAsNotSupported()
+    {
+        const string message = "La voz 'remote' no está instalada en este dispositivo.";
+
+        // Los mensajes redactados de EnsureHasEngines y de los sintetizadores de
+        // plataforma usan NotSupportedException para llegar sin alterar a la CLI.
+        Assert.Equal(message, UserFacingErrors.Describe(new NotSupportedException(message)));
+        Assert.Equal("La operación no se pudo completar.",
+            UserFacingErrors.Describe(new InvalidOperationException(message)));
+    }
+
+    [Fact]
     public void MapsCancellationAndAccessErrors()
     {
         Assert.Equal("Operación cancelada.",

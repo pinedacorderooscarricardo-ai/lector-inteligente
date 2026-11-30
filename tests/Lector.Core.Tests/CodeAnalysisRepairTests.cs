@@ -340,6 +340,34 @@ public class CodeAnalysisRepairTests
         Assert.Contains("Variable x", prepared.SpokenText);
     }
 
+    [Fact]
+    public async Task ReadingCoordinator_PlayAsync_ForwardsPreparedTextToInjectedEngine()
+    {
+        var playback = new StubPlayback();
+        var coordinator = new ReadingCoordinator(new StubTextProcessor(), _engine, playback);
+
+        await coordinator.PlayAsync(new ReadingRequest("Hola mundo")
+        {
+            Kind = ReadingInputKind.PlainText,
+            Playback = new PlaybackRequest("texto sin preparar")
+        });
+        await coordinator.PlayAsync(new ReadingRequest("let x = 1;")
+        {
+            Kind = ReadingInputKind.Code,
+            CodeOptions = new CodeReadingOptions { Language = "javascript" },
+            Playback = new PlaybackRequest("texto sin preparar")
+        });
+
+        lock (playback.Requests)
+        {
+            Assert.Equal(2, playback.Requests.Count);
+            Assert.Equal("Hola mundo", playback.Requests[0].SpokenText);
+            Assert.Contains("Variable x", playback.Requests[1].SpokenText);
+            Assert.All(playback.Requests, request =>
+                Assert.NotEqual("texto sin preparar", request.SpokenText));
+        }
+    }
+
     // ------------------------------------------------------------------
     // D. Integridad: respaldo, código incompleto y mal formado
     // ------------------------------------------------------------------
@@ -462,12 +490,17 @@ public class CodeAnalysisRepairTests
 
     private sealed class StubPlayback : ISpeechPlaybackEngine
     {
+        public List<PlaybackRequest> Requests { get; } = new();
         public PlaybackState State => PlaybackState.Idle;
         public PlaybackStatus CurrentStatus => new(PlaybackState.Idle, 0, 0, 0, null);
         public event EventHandler<PlaybackStatus>? StatusChanged { add { } remove { } }
         public event EventHandler<SpeechError>? ErrorOccurred { add { } remove { } }
 
-        public Task PlayAsync(PlaybackRequest request, CancellationToken ct = default) => Task.CompletedTask;
+        public Task PlayAsync(PlaybackRequest request, CancellationToken ct = default)
+        {
+            lock (Requests) Requests.Add(request);
+            return Task.CompletedTask;
+        }
         public Task PauseAsync(CancellationToken ct = default) => Task.CompletedTask;
         public Task ResumeAsync(CancellationToken ct = default) => Task.CompletedTask;
         public Task StopAsync(CancellationToken ct = default) => Task.CompletedTask;

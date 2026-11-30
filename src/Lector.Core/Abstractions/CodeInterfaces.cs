@@ -14,12 +14,11 @@ public interface ICodeReadingEngine
     string DetectLanguage(string source);
 
     /// <summary>Detección con confianza y candidato alternativo.</summary>
-    LanguageDetection DetectLanguageDetailed(string source, string? fileName = null) =>
-        LanguageDetector.DetectDetailed(source, fileName);
+    LanguageDetection DetectLanguageDetailed(string source, string? fileName = null);
 
     /// <summary>Lectura asíncrona: el análisis de documentos extensos no bloquea la interfaz.</summary>
     Task<CodeReadingResult> ReadAsync(string source, CodeReadingOptions? options = null,
-        CancellationToken ct = default) => Task.FromResult(Read(source, options));
+        CancellationToken ct = default);
 }
 
 /// <summary>Resultado de interpretar un fragmento de código.</summary>

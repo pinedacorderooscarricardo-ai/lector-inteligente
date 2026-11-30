@@ -72,7 +72,7 @@ internal static class EmojiCatalog
     /// <summary>
     /// Traducción por descripción hablada, no por emoji: así un mismo emoji con
     /// modificadores (variación, tono de piel) comparte traducción sin duplicar claves.
-    ///Una descripción sin entrada aquí se narra como <see cref="Fallback"/> en inglés.
+    /// Una descripción sin entrada aquí se narra como <see cref="Fallback"/> en inglés.
     /// </summary>
     private static readonly Dictionary<string, string> EnglishBySpanish = new(StringComparer.Ordinal)
     {

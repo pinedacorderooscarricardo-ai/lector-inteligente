@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using Lector.Core.Abstractions;
+using Lector.Core.Audio;
 using Lector.Infrastructure.Documents;
 using Lector.Infrastructure.Storage;
 using Lector.Infrastructure.Voice;
@@ -74,22 +75,23 @@ public class InfrastructureTests
     public void ImportBudget_AppendLine_ChargesExactlyTheAppendedCharacters()
     {
         var budget = new ImportBudget(100);
-        var target = new StringBuilder();
+        var target = new BudgetStringBuilder(budget);
 
-        budget.AppendLine(target, "abc");
+        target.AppendLine("abc");
 
-        Assert.Equal("abc" + Environment.NewLine, target.ToString());
-        Assert.Equal(100 - (3 + Environment.NewLine.Length), budget.RemainingChars);
+        // Salto fijo: el coste no depende de la plataforma donde corra la prueba.
+        Assert.Equal("abc\n", target.ToString());
+        Assert.Equal(100 - 4, budget.RemainingChars);
     }
 
     [Fact]
     public void ImportBudget_AppendLine_ExactBudgetIsNotExceeded()
     {
         const string value = "abc";
-        var budget = new ImportBudget(value.Length + Environment.NewLine.Length);
-        var target = new StringBuilder();
+        var budget = new ImportBudget(value.Length + 1);
+        var target = new BudgetStringBuilder(budget);
 
-        budget.AppendLine(target, value);
+        target.AppendLine(value);
 
         Assert.Equal(0, budget.RemainingChars);
     }
@@ -407,6 +409,119 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public async Task ImportBudget_ConcurrentChargesAndCrossExtractorExhaustion()
+    {
+        var expectedMessage = Assert.Throws<InvalidDataException>(() => new ImportBudget(1).Charge(2)).Message;
+
+        // (a) Varios hilos compiten por el mismo presupuesto. Solo se conceden
+        //     cargas mientras quepa presupuesto y RemainingChars nunca es negativo.
+        const int workers = 12;
+        const int attemptsPerWorker = 40;
+        const int charge = 7;
+        var maxChars = workers * attemptsPerWorker * charge / 3;
+        var budget = new ImportBudget(maxChars);
+        var granted = 0;
+        var rejected = 0;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var tasks = Enumerable.Range(0, workers)
+            .Select(_ => Task.Factory.StartNew(() =>
+            {
+                gate.Task.GetAwaiter().GetResult();
+                for (var i = 0; i < attemptsPerWorker; i++)
+                {
+                    try
+                    {
+                        budget.Charge(charge);
+                        Assert.True(budget.RemainingChars >= 0);
+                        Interlocked.Increment(ref granted);
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        Assert.Equal(expectedMessage, ex.Message);
+                        Interlocked.Increment(ref rejected);
+                    }
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default))
+            .ToArray();
+
+        gate.SetResult();
+        await Task.WhenAll(tasks);
+
+        Assert.Equal(workers * attemptsPerWorker, granted + rejected);
+        Assert.Equal(maxChars - granted * charge, budget.RemainingChars);
+        Assert.True(granted * charge <= maxChars);
+        Assert.True(rejected > 0);
+
+        // (b) El agotamiento se comporta igual en TXT, RTF, PDF y DOCX (ZIP):
+        //     la misma excepción con el mismo mensaje estable. El caso EPUB ya
+        //     está cubierto por DocumentImporter_EnforcesGlobalBudgetAcrossEpubEntries.
+        var paths = new List<string>();
+        try
+        {
+            paths.Add(TempFile(".txt", "ABCDEFGHIJ"));
+            paths.Add(TempFile(".rtf", @"{\rtf1\ansi\deff0 ABCDEFGHIJ}"));
+
+            var pdf = TempFile(".pdf");
+            paths.Add(pdf);
+            const string pdfBody = "BT /F1 12 Tf 72 720 Td (Hola PDF) Tj ET";
+            File.WriteAllText(pdf,
+                "%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n" +
+                $"2 0 obj << /Length {Encoding.Latin1.GetByteCount(pdfBody)} >> stream\n{pdfBody}\n" +
+                "endstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n", Encoding.Latin1);
+
+            var docx = TempFile(".docx");
+            paths.Add(docx);
+            CreateZip(docx, ("word/document.xml",
+                """<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hola DOCX</w:t></w:r></w:p></w:body></w:document>"""));
+
+            foreach (var path in paths)
+            {
+                var error = await Assert.ThrowsAsync<InvalidDataException>(
+                    () => DocumentImporter.ImportAsync(path, budget: new ImportBudget(4)));
+                Assert.Equal(expectedMessage, error.Message);
+                Assert.Contains("presupuesto", error.Message, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            foreach (var path in paths)
+                if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void TempAudioFileStream_CleanupStale_RemovesOnlyOldFilesWithPrefix()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"lector-stale-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var oldMatching = Path.Combine(directory, "lector-audio-viejo.wav");
+            var freshMatching = Path.Combine(directory, "lector-audio-reciente.wav");
+            var oldOtherPrefix = Path.Combine(directory, "otro-viejo.wav");
+            File.WriteAllBytes(oldMatching, new byte[] { 1 });
+            File.WriteAllBytes(freshMatching, new byte[] { 2 });
+            File.WriteAllBytes(oldOtherPrefix, new byte[] { 3 });
+
+            var cutoff = DateTime.UtcNow.AddMinutes(-1);
+            File.SetLastWriteTimeUtc(oldMatching, cutoff.AddMinutes(-1));
+            File.SetLastWriteTimeUtc(oldOtherPrefix, cutoff.AddMinutes(-1));
+
+            var removed = TempAudioFileStream.CleanupStale(directory, "lector-audio-", TimeSpan.FromMinutes(1));
+
+            Assert.Equal(1, removed);
+            Assert.False(File.Exists(oldMatching));
+            Assert.True(File.Exists(freshMatching));
+            Assert.True(File.Exists(oldOtherPrefix));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task DocumentImporter_ExtractsPdfWithStandardFontWithoutToUnicode()
     {
         var path = TempFile(".pdf");
@@ -572,7 +687,8 @@ public class InfrastructureTests
         var errors = new List<string>();
         manager.ErrorOccurred += (_, e) => errors.Add(e.Message);
 
-        Assert.Throws<InvalidOperationException>(() => manager.EnsureHasEngines());
+        var error = Assert.Throws<NotSupportedException>(() => manager.EnsureHasEngines());
+        Assert.Contains("No hay motores", error.Message, StringComparison.Ordinal);
         Assert.Contains(errors, m => m.Contains("No hay motores", StringComparison.Ordinal));
     }
 

@@ -41,7 +41,7 @@ public class AdapterTests
     }
 
     [Fact]
-    public async Task PreferencesStoreAdapter_WriteFailureIsSwallowedAndTraced()
+    public async Task PreferencesStoreAdapter_WriteFailureIsObservable()
     {
         var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db");
         var store = new LocalStore(path);
@@ -52,8 +52,10 @@ public class AdapterTests
 
         try
         {
-            // No debe lanzar hacia la UI; UserFacingErrors.Describe escribe el detalle en Trace.
-            await adapter.SetAsync("Velocidad", 1.5);
+            // El adaptador no traga el error: MainViewModel.PersistAsync debe poder
+            // capturarlo y mostrar el mensaje al usuario.
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => adapter.SetAsync("Velocidad", 1.5));
+            Assert.IsNotType<OperationCanceledException>(error);
         }
         finally
         {
@@ -69,8 +71,9 @@ public class AdapterTests
         var errors = new List<string>();
         adapter.ErrorOccurred += (_, e) => errors.Add(e.Message);
 
-        Assert.Throws<InvalidOperationException>(() => adapter.EnsureHasEngines());
+        var error = Assert.Throws<NotSupportedException>(() => adapter.EnsureHasEngines());
 
+        Assert.Contains("No hay motores", error.Message, StringComparison.Ordinal);
         Assert.Contains(errors, m => m.Contains("No hay motores", StringComparison.Ordinal));
     }
 

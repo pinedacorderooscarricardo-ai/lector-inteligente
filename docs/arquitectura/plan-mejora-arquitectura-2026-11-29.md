@@ -10,7 +10,7 @@ modificó código**: el árbol de trabajo contiene cambios sin confirmar del usu
 - [/] **Lote A** — correctitud: P0-1, P0-2, INF-2, CLI-2, QA-1, QA-2, QA-3. *En curso.*
 - [/] **Lote B (parcial)** — LAYER-2 + guards de CI. *En curso en paralelo.*
 - [/] **Lote C (parcial)** — QA-4 (presupuesto de importación). *En curso en paralelo.*
-- [/] **Lote D (parcial)** — CORE-4 (cultura de emojis). *En curso en paralelo.*
+- [x] **Lote D (parcial)** — CORE-4 (cultura de emojis). *Entregado; pendiente de verificación central.*
 - [ ] **Lote B (resto)** — LAYER-1 (mover tipos de plataforma) y CLI-1.
 - [ ] **Lote C (resto)** — INF-1, INF-3, INF-4, INF-5.
 - [ ] **Lote D (resto)** — CORE-1..3, CORE-5, CORE-6, CORE-2.

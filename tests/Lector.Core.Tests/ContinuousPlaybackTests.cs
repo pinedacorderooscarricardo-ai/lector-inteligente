@@ -394,28 +394,63 @@ public class ContinuousPlaybackTests
     public async Task Playback_PausingOnLastFragmentStillCompletes()
     {
         var engine = new ControlledSpeechEngine();
-        // La salida no bloquea el await al pausar: simula un reproductor que termina
-        // el fragmento en curso aunque la UI ya haya marcado la pausa.
+        // Barrera determinista: la salida queda retenida justo después de registrar
+        // el fragmento, de modo que la pausa se pide siempre mientras suena, sin
+        // depender de sondear una ventana de tiempo real.
+        var playing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePlay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var output = new ControlledAudioOutput
         {
-            // 500 ms dan margen suficiente para observar 'Playing' y pedir la pausa
-            // incluso cuando la suite completa carga el equipo; con 40 ms el único
-            // fragmento podía terminar antes de que el sondeo viera el estado.
-            PlayDelay = TimeSpan.FromMilliseconds(500),
-            BlockWhilePaused = false
+            PlayDelay = TimeSpan.Zero,
+            // El reproductor termina el fragmento en curso aunque la UI ya haya
+            // marcado la pausa; la compuerta del motor es la que retiene al pipeline.
+            BlockWhilePaused = false,
+            OnPlayStarted = async () =>
+            {
+                playing.TrySetResult();
+                await releasePlay.Task.ConfigureAwait(false);
+            }
         };
         var playback = new SpeechPlaybackEngine(engine, output);
 
         // Un solo fragmento: la pausa llega mientras suena y no queda otro fragmento.
         await playback.PlayAsync(new PlaybackRequest("uno dos tres cuatro cinco", MaxFragmentLength: 900));
-        await WaitForConditionAsync(() => playback.State == PlaybackState.Playing,
-            "No empezó el único fragmento.");
+        await playing.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         await playback.PauseAsync();
         Assert.Equal(PlaybackState.Paused, playback.State);
 
+        releasePlay.TrySetResult();
         await WaitForStateAsync(playback, PlaybackState.Completed);
         Assert.Equal(1, ((IPlaybackMetricsProvider)playback).CurrentMetrics.PlayedFragments);
+    }
+
+    [Fact]
+    public async Task ResumeAsync_WithCanceledToken_ReleasesPauseGate()
+    {
+        var engine = new ControlledSpeechEngine();
+        var output = new ControlledAudioOutput
+        {
+            PlayDelay = TimeSpan.FromMilliseconds(20),
+            // La salida no debe quedar esperando una reanudación real: solo se
+            // comprueba que la compuerta del motor se abre con el token cancelado.
+            BlockWhilePaused = false
+        };
+        var playback = new SpeechPlaybackEngine(engine, output);
+        using var cts = new CancellationTokenSource();
+
+        await playback.PlayAsync(new PlaybackRequest("uno dos tres cuatro cinco", MaxFragmentLength: 60));
+        await WaitForConditionAsync(() => output.PlayedCount >= 1, "No empezó la reproducción.");
+        await playback.PauseAsync();
+        Assert.Equal(PlaybackState.Paused, playback.State);
+
+        cts.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => playback.ResumeAsync(cts.Token));
+
+        // Sin la liberación en finally, productor y consumidor siguen esperando en
+        // WaitWhilePausedAsync y el motor no alcanza nunca un estado terminal.
+        await WaitForStateAsync(playback, PlaybackState.Completed);
+        Assert.True(PlaybackStateMachine.IsTerminal(playback.State));
     }
 
     [Fact]
@@ -563,6 +598,7 @@ public class ContinuousPlaybackTests
         public bool FailPause { get; set; }
         public bool FailResume { get; set; }
         public bool BlockWhilePaused { get; set; } = true;
+        public Func<Task>? OnPlayStarted { get; set; }
         public bool IsPlaying { get; private set; }
         public TimeSpan Position { get; set; }
         public TimeSpan Duration { get; set; } = TimeSpan.FromSeconds(1);
@@ -590,6 +626,9 @@ public class ContinuousPlaybackTests
                 IsPlaying = true;
                 Position = TimeSpan.Zero;
             }
+
+            if (OnPlayStarted is not null)
+                await OnPlayStarted().ConfigureAwait(false);
 
             try
             {
@@ -636,6 +675,7 @@ public class ContinuousPlaybackTests
 
         public Task ResumeAsync(CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             if (FailResume)
                 throw new InvalidOperationException("Fallo simulado de reanudación.");
             TaskCompletionSource? resume;

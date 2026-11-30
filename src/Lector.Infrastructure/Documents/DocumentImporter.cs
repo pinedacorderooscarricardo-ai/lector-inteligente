@@ -136,3 +136,6 @@ public static class DocumentImporter
             return text;
         }
 
+        throw new NotSupportedException($"Formato no compatible: {extension}");
+    }
+}
