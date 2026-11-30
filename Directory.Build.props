@@ -7,5 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Repetibilidad: las versiones transitivas quedan fijadas en packages.lock.json. -->
+    <RestorePackagesWithLockFile Condition="'$(MSBuildProjectName)' != 'Lector.App'">true</RestorePackagesWithLockFile>
   </PropertyGroup>
 </Project>

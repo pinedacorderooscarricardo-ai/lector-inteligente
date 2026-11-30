@@ -1,0 +1,233 @@
+# Auditoría de seguridad — Lector Inteligente
+
+**Fecha:** 2026-11-28 (estado verificado actualizado el 2026-11-29)
+**Alcance:** `C:\Users\cordero\Desktop\proyecto de texto` (proyecto propio, autorizado).
+**Tipo:** SAST + revisión de secretos + SCA + pruebas dinámicas controladas en local.
+**Estado:** segunda auditoría tras las correcciones descritas en este documento, con
+el cierre de hallazgos y las cifras de pruebas actualizados a 2026-11-29.
+
+## Resumen ejecutivo
+
+No se encontraron secretos expuestos ni vulnerabilidades **CRÍTICAS**. Se confirmaron
+dos problemas **ALTOS** explotables con entradas pequeñas: un `StackOverflowException`
+al narrar `long.MinValue` (caída del proceso) y un ReDoS cuadrático en el extractor de
+PDF. Ambos estaban reproducidos dinámicamente y **han sido corregidos y verificados**.
+
+También se corrigió el índice fuera de rango con números ≥ 10¹⁵, el `allowBackup`
+de Android, el hermetismo ante opciones CLI inválidas, el escape de comodines en
+SQLite y la interpretación de `$` en pronunciaciones personalizadas.
+
+Las dos recomendaciones de defensa en profundidad que quedaban abiertas en la
+segunda auditoría —presupuesto global de caracteres al importar documentos y
+saneado de mensajes de error al usuario— ya están corregidas y verificadas. Quedan
+como mantenimiento la actualización de `System.Speech` y la verificación en
+dispositivo de la capa MAUI/Android.
+
+## Arquitectura analizada
+
+- `Lector.Core`: lógica pura (procesamiento de texto/números/símbolos/emojis, análisis
+  léxico de código, reproducción). Sin dependencias de UI ni plataforma.
+- `Lector.Infrastructure`: SQLite, voces e importadores de TXT/DOCX/EPUB/RTF/PDF.
+- `Lector.Cli`: consola offline con SAPI de Windows.
+- `Lector.App`: MAUI (Android/Windows) con adaptadores nativos de voz y audio.
+- `.NET SDK 10.0.404`, TFM `net10.0`, xUnit 2.8.2.
+
+Verificación positiva: no hay `Process.Start`, `Assembly.Load`, compilación dinámica,
+`HttpClient`, `DllImport` ni `unsafe` en `src/**`. El código del usuario **no se ejecuta**
+(principio 2 del README). Las APIs TTS reciben texto plano (sin SSML).
+
+## Herramientas y método
+
+- Revisión estática manual de todo el código fuente (excluyendo `.git`, `bin`, `obj`).
+- Búsqueda de secretos: contraseñas, tokens, API keys, `AKIA`, `ghp_`, `xox`, `sk-`,
+  `AIza`, `BEGIN ... PRIVATE KEY` y cadenas de conexión con credenciales.
+- SCA: revisión de `.csproj` y `project.assets.json`; inspección del binario nativo
+  `e_sqlite3.dll` para confirmar la versión embebida de SQLite.
+- Pruebas dinámicas controladas: ejecución del CLI compilado con entradas hostiles
+  (sin opciones de escritura), medición del patrón regex con el motor .NET y lectura
+  de los informes de hallazgos. No se atacaron sistemas externos.
+
+## Pruebas ejecutadas
+
+| Comando | Antes (histórico) | Vigente (2026-11-29) |
+|---|---:|---:|
+| `dotnet build src/Lector.Core` | ✅ 0 errores | ✅ 0 errores, 0 advertencias |
+| `dotnet build src/Lector.Infrastructure` | ✅ 0 errores (`-m:1`) | ✅ 0 errores, 0 advertencias (`-m:1`) |
+| `dotnet build src/Lector.Cli` | ✅ 0 errores | ✅ 0 errores, 0 advertencias |
+| `dotnet test tests/Lector.Core.Tests` | 230/230 | **285/285** |
+| `dotnet test tests/Lector.Infrastructure.Tests` | 46/46 | **61/61** |
+| `dotnet test tests/Lector.Cli.Tests` | 14/14 | **16/16** |
+| Total | 290/290 | **362/362** |
+
+`scripts/verificar.ps1` antes no propagaba fallos (siempre terminaba con código 0).
+Se corrigió para verificar `$LASTEXITCODE`, limpiar `bin/` y `obj/` antes de
+compilar (los artefactos obsoletos en `obj/Refint` hacían fallar las tres suites
+con 109 errores CS0246) y comprobar que la UI no dependa de Infrastructure.
+Una ejecución aislada registró un fallo intermitente (257/258) que no se reprodujo
+en diez repeticiones; la verificación final pasa 362/362.
+
+## Hallazgos
+
+| # | Hallazgo | Gravedad | Estado |
+|---|---|---|---|
+| F-01 | `StackOverflowException` con `long.MinValue` | ALTO | **Corregido** |
+| F-02 | ReDoS en el extractor de PDF | ALTO | **Corregido** |
+| F-03 | `IndexOutOfRangeException` con números ≥ 10¹⁵ | MEDIO | **Corregido** |
+| F-04 | Sin presupuesto global de memoria al importar | MEDIO | **Corregido** (`ImportBudget.cs`) |
+| F-05 | DOCTYPE de EPUB con coste O(n·k) | MEDIO | **Corregido** |
+| F-06 | Android `allowBackup="true"` | BAJO | **Corregido** |
+| F-07 | Mensajes de error con rutas/detalles internos | BAJO | **Corregido** (`UserFacingErrors.cs`) |
+| F-08 | Dependencias desactualizadas / sin lock file | INFORMATIVO | **Corregido** (lock files y `global.json`); `System.Speech 8.0.0` pendiente |
+| F-09 | `$` en pronunciaciones personalizadas | INFORMATIVO | **Corregido** |
+| F-10 | Opciones CLI inválidas ignoradas en silencio | MEDIO | **Corregido** |
+| F-11 | `LIKE` sin escapar comodines en SQLite | BAJO | **Corregido** |
+
+### F-01 — Desbordamiento por `long.MinValue` (ALTO, corregido)
+
+- **Ubicación:** `SpanishNumberConverter.cs:26` y `EnglishNumberConverter.cs:20`.
+- **Evidencia previa:** `Lector.exe preparar -9223372036854775808` → `Stack overflow.`,
+  `EXITCODE=-1`, con 3559 marcos de `Convert`. Alcanzable desde `NumberProcessor`.
+- **Impacto:** denegación de servicio local; `StackOverflowException` no es capturable.
+- **Corrección:** la magnitud se calcula como `ulong` (`(ulong)long.MaxValue + 1`),
+  con escalas hasta `trillón`/`quintillion`. Nuevas pruebas:
+  `ConvertsLongMinValueWithoutOverflow` (español e inglés).
+
+### F-02 — ReDoS en PDF (ALTO, corregido)
+
+- **Ubicación:** `PdfTextExtractor.cs` (`ContentPattern`, `TjItemPattern`).
+- **Evidencia previa:** el patrón `\[(?:\\.|[^\]])*\]\s*TJ` tardó 13,75 s con 16 000
+  caracteres `(` y ~15 s en `TjItemPattern`; crecimiento cuadrático. Un flujo
+  `FlateDecode` comprime esa carga a pocos cientos de bytes.
+- **Impacto:** congelación del hilo de UI/CLI y 100 % de CPU al importar un PDF hostil.
+- **Corrección:** sustitución de ambos regex por escaneo manual lineal de operadores,
+  cadenas entre paréntesis, hexadecimales y números, con manejo de escapes y
+  subconjuntos. Nueva prueba: `DocumentImporter_MalformedPdfStreamDoesNotHang`
+  (30 000 `(` sin cerrar, límite de 10 s).
+
+### F-03 — Números grandes (MEDIO, corregido)
+
+- **Ubicación:** ambos convertidores (`Under1000` recibía cocientes > 999).
+- **Evidencia previa:** `Lector.exe preparar 1000000000000000` → `Index was outside the
+  bounds of the array.` Inglés≥10¹³ producía "ten hundred billion" o excepción.
+- **Corrección:** escalas completas y coeficientes acotados a 0..999 mediante `ulong`.
+  Pruebas: `ConvertsNumbersBeyondTrillions`.
+
+### F-04 — Memoria sin límite global (MEDIO, corregido)
+
+- **Ubicación:** `ImportBudget.cs` (nuevo), `DocumentImporter`, `PdfTextExtractor`,
+  `ZipTextExtractor`, `RtfTextExtractor`.
+- **Estado anterior (histórico):** los extractores acotaban por entrada/flujo, pero
+  no había límite global. Se añadió `DocumentImporter.MaxDocumentBytes = 50 MB` y se
+  valida `FileInfo.Length` antes de leer **cualquier** formato; quedaba pendiente un
+  presupuesto global de caracteres compartido entre extractores.
+- **Corrección:** `ImportBudget` (64 M caracteres por defecto, ~128 MB en UTF-16) se
+  comparte entre los cuatro extractores y se contabiliza cada carácter emitido,
+  incluidas las entradas EPUB y los streams PDF, con `Interlocked` para uso
+  concurrente. El exceso se rechaza con `InvalidDataException` y mensaje estable.
+  Prueba de regresión: `DocumentImporter_EnforcesGlobalBudgetAcrossEpubEntries`.
+
+### F-05 — Saneado de DOCTYPE (MEDIO, corregido)
+
+- **Ubicación:** `ZipTextExtractor.RemoveDoctype`.
+- **Riesgo:** `IndexOf` + `Remove` repetidos desplazaban el resto de la cadena: O(n·k).
+- **Corrección:** una sola pasada con `StringBuilder` y localización del cierre
+  (`FindDoctypeEnd`) respetando comillas y corchetes.
+
+### F-06 — `allowBackup` en Android (BAJO, corregido)
+
+- **Ubicación:** `Platforms/Android/AndroidManifest.xml:3`.
+- **Corrección:** `android:allowBackup="false"` para no exponer por backup la BD local
+  con rutas, títulos, perfiles y preferencias.
+
+### F-07 — Mensajes de error (BAJO, corregido)
+
+- **Ubicación:** `Lector.Shared/Errors/UserFacingErrors.cs` (nuevo), `Program.cs`,
+  `MainViewModel.cs`, `VoiceManager.cs`, ambos motores de reproducción.
+- **Riesgo (histórico):** `catch (Exception)` mostraba `ex.Message` con rutas
+  absolutas y detalles internos. La app es local, por lo que el impacto era limitado.
+- **Corrección:** `UserFacingErrors.Describe` es el único punto de redacción de
+  mensajes al usuario: devuelve texto estable por tipo de excepción (y conserva el
+  mensaje de nuestros propios validadores) y envía `ex.ToString()` solo a `Trace`
+  local. Pruebas: `UserFacingErrorsTests`; los tests que asumían el mensaje crudo
+  se actualizaron para comprobar el mensaje estable.
+
+### F-08 — Dependencias (INFORMATIVO, corregido en lock files y SDK)
+
+- `System.Speech 8.0.0` (11/2023) frente a `net10.0`. Sin CVE conocida; sigue en
+  esa versión y queda como recomendación de mantenimiento.
+- `Microsoft.Data.Sqlite 10.0.15` + `SQLitePCLRaw 2.1.13`: `e_sqlite3` contiene
+  SQLite 3.53.3, por encima de 3.50.2 → **CVE-2025-6965 corregida**.
+- `Newtonsoft.Json 13.0.1` (solo tests) corrige CVE-2024-21907.
+- **Estado anterior (histórico):** sin `packages.lock.json`; `Lector.App` no tenía
+  `project.assets.json` (sin workloads).
+- **Corrección:** `global.json` fija el SDK 10.0.404 con `rollForward: latestFeature`;
+  `Directory.Build.props` habilita `RestorePackagesWithLockFile` en los siete
+  proyectos compilables aquí y hay un `packages.lock.json` por proyecto. `Lector.App`
+  queda excluido hasta instalar los workloads.
+- **Recomendación pendiente:** actualizar `System.Speech` y verificar la versión de
+  MAUI al instalar los workloads.
+
+### F-09 / M5 — Sustituciones de regex en pronunciaciones (INFORMATIVO, corregido)
+
+- **Ubicación:** `TextProcessor.ApplyCustomPronunciations`.
+- **Corrección:** `Regex.Replace(..., _ => value, ...)` para tratar el valor como
+  literal (`$&`, `$1`, `$$` ya no se interpretan ni lanzan excepción).
+
+### F-10 — Opciones CLI inválidas (MEDIO, corregido)
+
+- **Ubicación:** `CliCommandLine.ParseOptions`.
+- **Evidencia previa:** `--velocidad 9` y `--cultura fr` se ignoraban sin aviso.
+- **Corrección:** `Invalid<T>` informa del valor descartado para todas las opciones
+  con valor; se mantienen los valores por defecto. Prueba:
+  `ParseOptions_ReportsInvalidValues`.
+
+### F-11 — Comodines en `LIKE` (BAJO, corregido)
+
+- **Ubicación:** `LocalStore.GetSettingKeys`.
+- **Corrección:** `ESCAPE '\'` y escape de `\`, `%` y `_`. Prueba:
+  `GetSettingKeys_TreatsPrefixLiterally`.
+
+## Revisado y NO encontrado
+
+| Ámbito | Resultado |
+|---|---|
+| Inyección SQL | No: `SqliteConnectionStringBuilder` + parámetros en todas las sentencias. |
+| Zip slip | No: solo lectura de entradas; nunca se extrae a disco. |
+| XXE | No: `XmlResolver = null`, `DtdProcessing.Ignore`, entidades HTML conocidas. |
+| Bomba de descompresión | Acotada por entrada (50 MB ZIP/XML, 100 MB por stream PDF), por documento (50 MB) y por presupuesto global compartido de 64 M caracteres (`ImportBudget`). |
+| Ejecución de código del usuario | No: analizador puramente léxico. |
+| Inyección SSML | No: APIs de texto plano. |
+| Secretos | No: búsqueda exhaustiva sin coincidencias reales. |
+| Permisos Android | Sin permiso `INTERNET`; `targetSdk=34` (mejorable, informativo). |
+| Archivos temporales | `Guid.NewGuid()` + `FileOptions.DeleteOnClose` + limpieza; sin colisiones previsibles. |
+
+## Recomendaciones pendientes
+
+1. `System.Speech` sigue en 8.0.0 (sin CVE conocida): valorar 10.0.15 o versión
+   alineada con `net10.0` cuando se confirme compatibilidad. Lock files y SDK ya
+   están fijados (`global.json`, `packages.lock.json`).
+2. Instalar workloads `maui`/`android` y JDK; ejecutar pruebas reales en dispositivo
+   (silencios inter-fragmento, persistencia de voz, audio continuo) y verificar la
+   versión de MAUI.
+
+*Ya resueltas (histórico): presupuesto global de caracteres (`ImportBudget`) y
+mensajes de error estables con detalle en log local (`UserFacingErrors`).*
+
+## Resultado de la segunda auditoría (estado verificado 2026-11-29)
+
+- **362/362 pruebas superadas** (285 + 61 + 16), 0 errores y 0 advertencias de
+  compilación en Core/Infrastructure/CLI tras limpiar `bin/` y `obj/`.
+- Hallazgos ALTO: 2 → **0 abiertos** (2 corregidos).
+- Hallazgos MEDIO: 4 → **0 abiertos** (F-03, F-04, F-05 y F-10 corregidos; F-04
+  cerrado con `ImportBudget.cs`).
+- Hallazgos BAJO: 3 → **0 abiertos** (F-06, F-07 y F-11 corregidos; F-07 cerrado
+  con `UserFacingErrors.cs`).
+- INFORMATIVO: 2 → **1 corregido** (F-09), 1 parcial (F-08: lock files y `global.json`
+  resueltos; `System.Speech 8.0.0` sigue pendiente).
+- **Conclusión:** el proyecto es seguro para su uso previsto (offline, local) tras las
+  correcciones. Los trabajos restantes son mantenimiento de dependencias y
+  verificación en plataforma, no vulnerabilidades explotables confirmadas.
+
+> Nota: la capa MAUI/Android no se pudo compilar ni ejecutar en este entorno (sin
+> workloads ni JDK), por lo que los cambios en `Lector.App` están verificados solo por
+> inspección estática.
