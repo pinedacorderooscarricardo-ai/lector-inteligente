@@ -33,7 +33,7 @@ public sealed class ImportBudget
     /// CompareExchange garantiza que nunca se conceda más de lo disponible,
     /// incluso cuando varios extractores comparten el presupuesto en paralelo.
     /// </summary>
-    public void Charge(int chars)
+    public void Charge(long chars)
     {
         if (chars <= 0) return;
 
@@ -92,7 +92,7 @@ public sealed class BudgetStringBuilder
     /// <summary>Añade una línea con salto de línea fijo ('\n'), no Environment.NewLine.</summary>
     public void AppendLine(string value)
     {
-        var length = value?.Length ?? 0;
+        var length = (long)(value?.Length ?? 0);
         _budget.Charge(length + 1);
         if (value is not null)
             _buffer.Append(value);

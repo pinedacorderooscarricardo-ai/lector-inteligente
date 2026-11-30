@@ -209,6 +209,49 @@ public class SegmenterAndPlaybackTests
     }
 
     [Fact]
+    public async Task DirectPlayback_StopAndResumeConcurrently_NeverPublishesPlayingAfterStopped()
+    {
+        var engine = new FakeSpeechEngine { SpeakDelay = TimeSpan.FromMilliseconds(200) };
+        // StopAsync queda retenido justo después de pasar a Stopping: es la ventana
+        // exacta en la que un Resume concurrente publicaba Playing por error.
+        var stopEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.OnStop = () =>
+        {
+            stopEntered.TrySetResult();
+            releaseStop.Task.GetAwaiter().GetResult();
+        };
+
+        var playback = new DirectSpeechPlaybackEngine(engine);
+        var states = new List<PlaybackState>();
+        playback.StatusChanged += (_, s) => { lock (states) states.Add(s.State); };
+
+        await playback.PlayAsync(new PlaybackRequest(
+            string.Join(' ', Enumerable.Repeat("palabra", 40)), MaxFragmentLength: 60));
+        await WaitForConditionAsync(() => engine.SpokenTexts.Count >= 1, "No empezó la reproducción.");
+        await playback.PauseAsync();
+        Assert.Equal(PlaybackState.Paused, playback.State);
+
+        // Se lanza en el pool porque engine.Stop() bloquea a propósito hasta liberar la barrera.
+        var stop = Task.Run(() => playback.StopAsync());
+        await stopEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(PlaybackState.Stopping, playback.State);
+
+        await playback.ResumeAsync();
+        releaseStop.TrySetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(PlaybackState.Stopped, playback.State);
+        lock (states)
+        {
+            var stoppedAt = states.IndexOf(PlaybackState.Stopped);
+            Assert.True(stoppedAt >= 0, $"Estados observados: {string.Join(",", states)}");
+            Assert.DoesNotContain(states.Skip(stoppedAt + 1), state => state == PlaybackState.Playing);
+        }
+        await playback.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Playback_StopIsAsynchronousAndPrompt()
     {
         var engine = new FakeSpeechEngine();
@@ -324,6 +367,7 @@ public class SegmenterAndPlaybackTests
         public TimeSpan SpeakDelay { get; set; } = TimeSpan.FromMilliseconds(1);
         public List<string> SpokenTexts { get; } = new();
         public Action? OnSpeakStarted { get; set; }
+        public Action? OnStop { get; set; }
 
         public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<SpeechVoice>>(Array.Empty<SpeechVoice>());
@@ -381,7 +425,7 @@ public class SegmenterAndPlaybackTests
         public void SetRate(double rate) { }
         public void SetVolume(double volume) { }
         public void SetPitch(double pitch) { }
-        public void Stop() { }
+        public void Stop() => OnStop?.Invoke();
         public event EventHandler<SpeechProgress>? ProgressChanged;
         public event EventHandler<SpeechError>? ErrorOccurred;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

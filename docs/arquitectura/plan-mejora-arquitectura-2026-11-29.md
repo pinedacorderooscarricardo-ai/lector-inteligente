@@ -8,8 +8,8 @@ modificó código**: el árbol de trabajo contiene cambios sin confirmar del usu
 ## Estado de ejecución (aprobado por el usuario: aplicar todo por lotes)
 
 - [/] **Lote A** — correctitud: P0-1, P0-2, INF-2, CLI-2, QA-1, QA-2, QA-3. *En curso.*
-- [/] **Lote B (parcial)** — LAYER-2 + guards de CI. *En curso en paralelo.*
-- [/] **Lote C (parcial)** — QA-4 (presupuesto de importación). *En curso en paralelo.*
+- [/] **Lote B (parcial)** — LAYER-2 + guards de CI. *Entregado; pendiente de verificación central. Requiere CLI-1 para que el guard deje de fallar.*
+- [x] **Lote C (parcial)** — QA-4 (presupuesto de importación). *Entregado; pendiente de verificación central. Revisar el cambio de `"\r\n"` a `"\n"` en DOCX/EPUB y la carga de whitespace en RTF.*
 - [x] **Lote D (parcial)** — CORE-4 (cultura de emojis). *Entregado; pendiente de verificación central.*
 - [ ] **Lote B (resto)** — LAYER-1 (mover tipos de plataforma) y CLI-1.
 - [ ] **Lote C (resto)** — INF-1, INF-3, INF-4, INF-5.

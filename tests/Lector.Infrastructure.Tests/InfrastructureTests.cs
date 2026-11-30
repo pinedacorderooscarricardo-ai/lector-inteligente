@@ -449,7 +449,7 @@ public class InfrastructureTests
         await Task.WhenAll(tasks);
 
         Assert.Equal(workers * attemptsPerWorker, granted + rejected);
-        Assert.Equal(maxChars - granted * charge, budget.RemainingChars);
+        Assert.Equal((long)(maxChars - granted * charge), budget.RemainingChars);
         Assert.True(granted * charge <= maxChars);
         Assert.True(rejected > 0);
 

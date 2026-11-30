@@ -108,7 +108,7 @@ public class EmojiProcessorTests
         {
             Culture = ProcessingCulture.English
         });
-        Assert.Contains("smiling face", result);
-        Assert.DoesNotContain("cara sonriente", result);
+        Assert.Contains("smiling face", result.SpokenText);
+        Assert.DoesNotContain("cara sonriente", result.SpokenText);
     }
 }

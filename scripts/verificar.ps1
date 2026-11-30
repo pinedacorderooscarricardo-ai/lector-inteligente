@@ -52,7 +52,9 @@ $projectsWithLock = @(
 # Activar la linea siguiente cuando ese archivo este corregido:
 # $warningArgs = @('-warnaserror')
 $warningArgs = @()
-$buildArgs = @('-v', 'minimal', '--locked-mode') + $warningArgs
+# --locked-mode solo es valido en `dotnet restore`; la restauracion bloqueada ya
+# se ejecuta arriba para los siete proyectos con lock file.
+$buildArgs = @('-v', 'minimal', '--no-restore') + $warningArgs
 
 Invoke-VerificationStep 'Version de .NET' @('--version')
 
