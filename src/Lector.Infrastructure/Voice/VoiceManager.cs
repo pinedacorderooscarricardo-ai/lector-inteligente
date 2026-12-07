@@ -20,19 +20,31 @@ public sealed class VoiceManager
     private static readonly TimeSpan InvalidAudioCacheTtl = TimeSpan.FromMinutes(1);
 
     private readonly LocalStore _store;
+    private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<string, ISpeechEngine> _engines = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, VerificationEntry> _verification = new(StringComparer.OrdinalIgnoreCase);
+    // Una prueba de voz selecciona el motor y sintetiza con él: dos verificaciones
+    // del mismo motor en paralelo se pisarían la voz y el estado restaurado.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _engineGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _stateGate = new();
     private string? _defaultVoiceId;
 
-    public VoiceManager(LocalStore store)
+    public VoiceManager(LocalStore store, TimeProvider? timeProvider = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _defaultVoiceId = store.GetSetting<string>("DefaultVoiceId");
     }
 
     /// <summary>Señal de incidencias; la UI puede informar al usuario sin perder otras voces.</summary>
     public event EventHandler<SpeechError>? ErrorOccurred;
+
+    /// <summary>Un suscriptor que lanza no debe romper el registro ni la enumeración de voces.</summary>
+    private void ReportError(SpeechError error)
+    {
+        try { ErrorOccurred?.Invoke(this, error); }
+        catch { /* un suscriptor no rompe el gestor */ }
+    }
 
     /// <summary>Tiempo límite de cada prueba de síntesis; configurable en pruebas.</summary>
     public TimeSpan ProbeTimeout { get; set; } = TimeSpan.FromSeconds(5);
@@ -83,7 +95,7 @@ public sealed class VoiceManager
             }
             catch (Exception ex)
             {
-                ErrorOccurred?.Invoke(this, new SpeechError("voice-manager",
+                ReportError(new SpeechError("voice-manager",
                     $"No se pudo registrar el motor de voz: {UserFacingErrors.Describe(ex)}", true, ex));
             }
         }
@@ -98,7 +110,7 @@ public sealed class VoiceManager
 
         var error = new SpeechError("voice-manager",
             "No hay motores de voz registrados. La selección de voz no está disponible.", false);
-        ErrorOccurred?.Invoke(this, error);
+        ReportError(error);
         // NotSupportedException conserva el mensaje redactado en UserFacingErrors.Describe;
         // InvalidOperationException se sustituye por un texto genérico en la CLI.
         throw new NotSupportedException(error.Message);
@@ -110,7 +122,7 @@ public sealed class VoiceManager
         var engines = _engines.ToArray();
         if (engines.Length == 0)
         {
-            ErrorOccurred?.Invoke(this, new SpeechError("voice-manager",
+            ReportError(new SpeechError("voice-manager",
                 "No hay motores de voz registrados en este dispositivo.", false));
             return Array.Empty<VoiceAvailability>();
         }
@@ -133,7 +145,7 @@ public sealed class VoiceManager
             catch (Exception ex)
             {
                 // Un motor que no inicializa no impide ver las voces de los demás.
-                ErrorOccurred?.Invoke(this, new SpeechError(engineId,
+                ReportError(new SpeechError(engineId,
                     $"No se pudieron enumerar las voces de '{engineId}': {UserFacingErrors.Describe(ex)}", true, ex));
                 continue;
             }
@@ -201,10 +213,53 @@ public sealed class VoiceManager
             return VerificationOutcome.NotAttempted();
 
         var key = $"{engine.Id}:{voice.Id}";
-        var now = DateTimeOffset.UtcNow;
-        if (_verification.TryGetValue(key, out var cached) && cached.ExpiresAt > now)
-            return new VerificationOutcome(cached.Verified, cached.Error, true, true);
+        if (TryGetCachedVerification(key, out var cached))
+            return cached;
 
+        // Una sola prueba por motor a la vez. Si dos llamadas llegan juntas, la
+        // segunda espera y reutiliza el resultado en lugar de repetir la síntesis.
+        var gate = _engineGates.GetOrAdd(engine.Id, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (TryGetCachedVerification(key, out cached))
+                return cached;
+
+            var outcome = await ProbeAsync(voice, engine, ct).ConfigureAwait(false);
+
+            // Solo se cachea un resultado concluyente. Un audio inválido también lo es:
+            // en ese caso debe aplicarse el TTL corto en lugar de repetir la prueba.
+            if (outcome.Conclusive)
+            {
+                var ttl = outcome.Verified ? SuccessCacheTtl : InvalidAudioCacheTtl;
+                _verification[key] = new VerificationEntry(outcome.Verified, outcome.Error,
+                    _timeProvider.GetUtcNow() + ttl);
+            }
+
+            return outcome;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private bool TryGetCachedVerification(string key, out VerificationOutcome outcome)
+    {
+        if (_verification.TryGetValue(key, out var cached) &&
+            cached.ExpiresAt > _timeProvider.GetUtcNow())
+        {
+            outcome = new VerificationOutcome(cached.Verified, cached.Error, true, true);
+            return true;
+        }
+
+        outcome = VerificationOutcome.NotAttempted();
+        return false;
+    }
+
+    private async Task<VerificationOutcome> ProbeAsync(SpeechVoice voice, ISpeechEngine engine,
+        CancellationToken ct)
+    {
         // Capturar el estado completo antes de tocar nada. La prueba nunca debe alterar
         // voz, velocidad, tono ni volumen del usuario, incluso si se cancela o falla.
         var keeper = engine as ISpeechEngineStateKeeper;
@@ -237,13 +292,13 @@ public sealed class VoiceManager
         catch (OperationCanceledException)
         {
             var message = $"Tiempo de espera agotado al verificar la voz '{voice.Id}' de '{engine.Id}'.";
-            ErrorOccurred?.Invoke(this, new SpeechError(engine.Id, message, true));
+            ReportError(new SpeechError(engine.Id, message, true));
             outcome = new VerificationOutcome(false, message, false, false);
         }
         catch (Exception ex)
         {
             var message = $"No se pudo verificar la voz '{voice.Id}' de '{engine.Id}': {UserFacingErrors.Describe(ex)}";
-            ErrorOccurred?.Invoke(this, new SpeechError(engine.Id, message, true, ex));
+            ReportError(new SpeechError(engine.Id, message, true, ex));
             outcome = new VerificationOutcome(false, message, attempted, false);
         }
         finally
@@ -253,20 +308,12 @@ public sealed class VoiceManager
                 try { await audio.DisposeAsync().ConfigureAwait(false); }
                 catch (Exception ex)
                 {
-                    ErrorOccurred?.Invoke(this, new SpeechError(engine.Id,
+                    ReportError(new SpeechError(engine.Id,
                         $"No se pudo liberar el audio de prueba: {UserFacingErrors.Describe(ex)}", true, ex));
                 }
             }
 
             await RestoreAsync(engine, keeper, previousState, previousVoice).ConfigureAwait(false);
-        }
-
-        // Solo se cachea un resultado concluyente. Un audio inválido también lo es:
-        // en ese caso debe aplicarse el TTL corto en lugar de repetir la prueba.
-        if (outcome.Conclusive)
-        {
-            var ttl = outcome.Verified ? SuccessCacheTtl : InvalidAudioCacheTtl;
-            _verification[key] = new VerificationEntry(outcome.Verified, outcome.Error, now + ttl);
         }
 
         return outcome;
@@ -292,12 +339,12 @@ public sealed class VoiceManager
         }
         catch (OperationCanceledException)
         {
-            ErrorOccurred?.Invoke(this, new SpeechError(engine.Id,
+            ReportError(new SpeechError(engine.Id,
                 "Tiempo de espera agotado al restaurar el estado anterior del motor.", true));
         }
         catch (Exception ex)
         {
-            ErrorOccurred?.Invoke(this, new SpeechError(engine.Id,
+            ReportError(new SpeechError(engine.Id,
                 $"No se pudo restaurar el estado anterior del motor: {UserFacingErrors.Describe(ex)}", true, ex));
         }
     }
@@ -337,21 +384,33 @@ public sealed class VoiceManager
 
         if (requireVerified && !availability.IsAvailableOffline)
             throw new InvalidOperationException("La voz seleccionada no se ha verificado como local.");
-        if (!_engines.ContainsKey(availability.EngineId))
+        if (!_engines.TryGetValue(availability.EngineId, out var engine))
             throw new InvalidOperationException($"El motor '{availability.EngineId}' ya no está registrado.");
 
-        var engine = _engines[availability.EngineId];
         // Primero se aplica el cambio en el motor: si falla, no debe quedar
-        // persistida una voz que en realidad no está activa.
-        await engine.SelectVoiceAsync(availability.Voice.Id, ct).ConfigureAwait(false);
+        // persistida una voz que en realidad no está activa. La compuerta es la misma
+        // que usa la verificación para no cambiar la voz mientras hay una prueba.
+        var gate = _engineGates.GetOrAdd(engine.Id, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await engine.SelectVoiceAsync(availability.Voice.Id, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
 
         if (persist)
         {
-            _defaultVoiceId = availability.Voice.Id;
             lock (_stateGate)
             {
-                _store.SetSetting("DefaultVoiceId", availability.Voice.Id);
-                _store.SetSetting("DefaultEngineId", availability.EngineId);
+                // Voz y motor se guardan juntos: una escritura parcial dejaría una
+                // selección imposible de resolver al siguiente arranque.
+                _store.SetSettings(
+                    ("DefaultVoiceId", availability.Voice.Id),
+                    ("DefaultEngineId", availability.EngineId));
+                _defaultVoiceId = availability.Voice.Id;
             }
         }
     }
@@ -359,15 +418,17 @@ public sealed class VoiceManager
     /// <summary>Limpia la preferencia persistida cuando la voz desaparece del dispositivo.</summary>
     public void ClearDefaultVoice()
     {
-        _defaultVoiceId = null;
         lock (_stateGate)
         {
-            _store.DeleteSetting("DefaultVoiceId");
-            _store.DeleteSetting("DefaultEngineId");
+            _store.DeleteSettings("DefaultVoiceId", "DefaultEngineId");
+            _defaultVoiceId = null;
         }
     }
 
-    public string? DefaultVoiceId => _defaultVoiceId;
+    public string? DefaultVoiceId
+    {
+        get { lock (_stateGate) return _defaultVoiceId; }
+    }
 
     public void SaveProfile(VoiceProfile profile) => _store.SaveProfile(profile);
 
@@ -383,10 +444,15 @@ public sealed class VoiceManager
     public void ApplyProfile(VoiceProfile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        _store.SetSetting("ActiveProfileId", profile.Id);
-        _defaultVoiceId = profile.VoiceId;
-        _store.SetSetting("DefaultVoiceId", profile.VoiceId);
-        _store.SetSetting("DefaultEngineId", profile.EngineId);
+        lock (_stateGate)
+        {
+            // Perfil activo y voz por defecto forman una sola unidad lógica.
+            _store.SetSettings(
+                ("ActiveProfileId", profile.Id),
+                ("DefaultVoiceId", profile.VoiceId),
+                ("DefaultEngineId", profile.EngineId));
+            _defaultVoiceId = profile.VoiceId;
+        }
     }
 
     /// <summary>Descarta la verificación cacheada, de un motor o de todos.</summary>

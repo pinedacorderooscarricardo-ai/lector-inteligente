@@ -18,5 +18,5 @@ public sealed class PreferencesStoreAdapter : IPreferencesStore
     /// quien decide cómo informarlos. Tragarlos aquí dejaba ese manejo inalcanzable.
     /// </summary>
     public Task SetAsync<T>(string key, T value, CancellationToken ct = default) =>
-        Task.Run(() => _store.SetSetting(key, value!), ct);
+        Task.Run(() => _store.SetSetting(key, value), ct);
 }
