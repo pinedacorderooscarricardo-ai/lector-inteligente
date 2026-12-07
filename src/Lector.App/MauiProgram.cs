@@ -2,21 +2,14 @@ using Lector.App.Speech;
 using Lector.App.ViewModels;
 using Lector.App.Views;
 using Lector.Core.Abstractions;
-using Lector.Core.CodeAnalysis;
-using Lector.Core.Reading;
 using Lector.Core.Speech;
-using Lector.Core.TextProcessing;
 using Lector.Infrastructure.Adapters;
+using Lector.Infrastructure.Composition;
 using Lector.Infrastructure.Storage;
-using Lector.Infrastructure.Voice;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Maui.Media;
 using Microsoft.Maui.Storage;
-
-#if ANDROID
-using Android.App;
-#endif
 
 namespace Lector.App;
 
@@ -36,7 +29,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<IAudioOutput, WindowsAudioOutput>();
 #elif ANDROID
         builder.Services.AddSingleton<IPlatformAudioSynthesizer>(_ =>
-            new AndroidSpeechSynthesizer(Application.Context));
+            new AndroidSpeechSynthesizer(Android.App.Application.Context));
         builder.Services.AddSingleton<IAudioOutput>(sp =>
             new AndroidAudioOutput(sp.GetRequiredService<IPlatformAudioSynthesizer>()));
 #endif
@@ -52,8 +45,6 @@ public static class MauiProgram
         builder.Services.AddSingleton<ISpeechPlaybackEngine, DirectSpeechPlaybackEngine>();
 #endif
 
-        builder.Services.AddSingleton<ITextProcessor, TextProcessor>();
-        builder.Services.AddSingleton<ICodeReadingEngine, CodeReadingEngine>();
         builder.Services.AddSingleton(_ => new LocalStore(Path.Combine(FileSystem.AppDataDirectory, "lector.db")));
         builder.Services.AddSingleton<IPreferencesStore, PreferencesStoreAdapter>();
         builder.Services.AddSingleton<IDocumentImportService, DocumentImportAdapter>();
@@ -61,21 +52,14 @@ public static class MauiProgram
         // El gestor de voces recibe los motores compatibles en el momento de crearse.
         // 'EnsureHasEngines' falla en el arranque si no hay ninguno: VoiceManager nunca
         // queda mudo sin que la aplicación lo sepa.
-        builder.Services.AddSingleton(sp => new VoiceManager(sp.GetRequiredService<LocalStore>()));
         builder.Services.AddSingleton<IVoiceCatalog>(sp =>
-        {
-            var manager = sp.GetRequiredService<VoiceManager>();
-            var catalog = new VoiceCatalogAdapter(manager);
-            var engine = sp.GetService<ISpeechEngine>();
-            catalog.RegisterEngines(engine is null
-                ? Array.Empty<ISpeechEngine>()
-                : new[] { engine });
-            catalog.EnsureHasEngines();
-            return catalog;
-        });
-        builder.Services.AddSingleton<ReadingCoordinator>();
+            LectorComposition.CreateVoiceCatalog(sp.GetRequiredService<LocalStore>(),
+                sp.GetService<ISpeechEngine>()));
+        builder.Services.AddSingleton(sp =>
+            LectorComposition.CreateReadingCoordinator(sp.GetRequiredService<ISpeechPlaybackEngine>()));
         builder.Services.AddSingleton<MainViewModel>();
         builder.Services.AddSingleton<MainPage>();
+        builder.Services.AddSingleton<AppShell>();
 
 #if DEBUG
         builder.Logging.AddDebug();

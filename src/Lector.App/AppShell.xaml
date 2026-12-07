@@ -1,12 +1,11 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <Shell xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
        xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-       xmlns:views="clr-namespace:Lector.App.Views"
        x:Class="Lector.App.AppShell"
        Title="Lector Inteligente"
        Shell.BackgroundColor="{AppThemeBinding Light={StaticResource AppBackground}, Dark={StaticResource AppBackgroundDark}}"
        Shell.ForegroundColor="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryStrongDark}}"
        Shell.TitleColor="{AppThemeBinding Light={StaticResource TextPrimary}, Dark={StaticResource TextPrimaryDark}}">
 
-    <ShellContent ContentTemplate="{DataTemplate views:MainPage}" Route="inicio" Title="Inicio" />
+    <ShellContent x:Name="InicioContent" Route="inicio" Title="Inicio" />
 </Shell>

@@ -84,21 +84,45 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     /// Genera un búfer de audio reproducible. Requiere el adaptador nativo; la API
     /// de MAUI no expone búfer y por eso nunca se simulaba esta operación.
     /// </summary>
-    public Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
+    public async Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
     {
         if (_native is null)
             throw new PlatformNotSupportedException(
                 "Este dispositivo no dispone de un adaptador de síntesis con búfer de audio. " +
                 "La lectura continua requiere Windows o Android.");
 
-        return _native.SynthesizeAsync(request, ct);
+        try
+        {
+            return await _native.SynthesizeAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            ReportError("No se pudo sintetizar el audio del fragmento.", ex);
+            throw;
+        }
     }
 
     public async Task SpeakAsync(SpeechRequest request, CancellationToken ct = default)
     {
         if (_native is not null)
         {
-            await _native.SpeakAsync(request, ct).ConfigureAwait(false);
+            try
+            {
+                await _native.SpeakAsync(request, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                ReportError("No se pudo reproducir el fragmento con la voz nativa.", ex);
+                throw;
+            }
             return;
         }
 
@@ -148,7 +172,16 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 
     public void Stop()
     {
-        _native?.Stop();
+        try
+        {
+            _native?.Stop();
+        }
+        catch (Exception ex)
+        {
+            // Se informa, pero la limpieza del fallback debe completarse igualmente.
+            ReportError("No se pudo detener la voz nativa.", ex);
+        }
+
         CancellationTokenSource previous;
         lock (_fallbackStopSync)
         {
@@ -192,8 +225,22 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         _pitch = Math.Clamp(state.Pitch, 0.0, 2.0);
     }
 
-    public event EventHandler<SpeechProgress>? ProgressChanged;
+    // El progreso con posición lo publica ISpeechPlaybackEngine y la API de MAUI no
+    // expone ninguno: se conserva el contrato sin emisión para no fingir progreso.
+    public event EventHandler<SpeechProgress>? ProgressChanged
+    {
+        add { }
+        remove { }
+    }
+
+    // Los errores sí se reenvían a quien escuche, además de propagarse al llamador.
     public event EventHandler<SpeechError>? ErrorOccurred;
+
+    private void ReportError(string message, Exception exception)
+    {
+        try { ErrorOccurred?.Invoke(this, new SpeechError(Id, message, true, exception)); }
+        catch { /* un suscriptor no rompe el motor */ }
+    }
 
     private async Task EnsureLocalesAsync(CancellationToken ct)
     {

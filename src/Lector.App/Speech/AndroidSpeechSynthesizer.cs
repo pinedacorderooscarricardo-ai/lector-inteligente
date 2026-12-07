@@ -7,6 +7,7 @@ using Lector.Core.Abstractions;
 using Lector.Core.Audio;
 using Lector.Shared.Enums;
 using Lector.Shared.Models;
+using TextToSpeech = Android.Speech.Tts.TextToSpeech;
 
 namespace Lector.App.Speech;
 
@@ -349,6 +350,14 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         catch (ObjectDisposedException) { }
     }
 
+    /// <summary>Aplica la voz pedida; si no existe, conserva la voz actual del motor.</summary>
+    private static void ApplyVoice(TextToSpeech tts, string? voiceId, string? culture)
+    {
+        var selected = FindVoice(tts, voiceId, culture);
+        if (selected is not null)
+            tts.SetVoice(selected);
+    }
+
     /// <summary>Identificador estable: el nombre es localizable; el par nombre+locale no.</summary>
     private static string VoiceKey(Android.Speech.Tts.Voice voice) =>
         $"{voice.Name}|{voice.Locale?.ToLanguageTag()}";
@@ -467,9 +476,10 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
             _error = error;
         }
 
-        public override void OnDone(string utteranceId) => _done(utteranceId);
-        public override void OnError(string utteranceId) => _error(utteranceId);
-        public override void OnStart(string utteranceId) { }
+        public override void OnDone(string? utteranceId) => _done(utteranceId ?? string.Empty);
+        [Obsolete("Android usa OnError(string, ErrorCode); la sobrecarga de un argumento sigue recibiendo el callback.")]
+        public override void OnError(string? utteranceId) => _error(utteranceId ?? string.Empty);
+        public override void OnStart(string? utteranceId) { }
     }
 }
 #endif

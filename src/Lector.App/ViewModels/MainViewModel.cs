@@ -13,12 +13,6 @@ using Microsoft.Maui.Storage;
 
 namespace Lector.App.ViewModels;
 
-/// <summary>Opción estable del selector: la identidad es VoiceId+EngineId, nunca el texto visible.</summary>
-public sealed record VoiceOption(string Key, string Label, VoiceAvailability Availability)
-{
-    public string VoiceId => Availability.Voice.Id;
-}
-
 /// <summary>
 /// Expone al usuario todas las opciones que realmente llegan a los procesadores:
 /// símbolos, emojis, números, voz local, velocidad e idioma. Ningún control es decorativo.
@@ -30,6 +24,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private readonly IVoiceCatalog _catalog;
     private readonly IPreferencesStore _preferences;
     private readonly IDocumentImportService _documents;
+    private readonly Func<Task<string?>> _pasteText;
+    private readonly Func<Task<string?>> _pickFile;
+    private readonly Action<Action> _dispatch;
+    private readonly Func<bool> _isMainThread;
     private readonly SemaphoreSlim _loadGate = new(1, 1);
     private readonly SemaphoreSlim _selectionGate = new(1, 1);
 
@@ -56,13 +54,22 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _importError = string.Empty;
 
     public MainViewModel(ReadingCoordinator coordinator, ISpeechPlaybackEngine playback,
-        IVoiceCatalog catalog, IPreferencesStore preferences, IDocumentImportService documents)
+        IVoiceCatalog catalog, IPreferencesStore preferences, IDocumentImportService documents,
+        Func<Task<string?>>? pasteText = null, Func<Task<string?>>? pickFile = null,
+        Action<Action>? dispatch = null, Func<bool>? isMainThread = null)
     {
         _coordinator = coordinator;
         _playback = playback;
         _catalog = catalog;
         _preferences = preferences;
         _documents = documents;
+
+        // Los servicios de plataforma se pueden sustituir en pruebas; en producción se
+        // usan las implementaciones de MAUI.
+        _pasteText = pasteText ?? (() => Clipboard.Default.GetTextAsync());
+        _pickFile = pickFile ?? PickFileAsync;
+        _dispatch = dispatch ?? RunOnUiThread;
+        _isMainThread = isMainThread ?? (() => MainThread.IsMainThread);
 
         // Las preferencias se recuperan al iniciar; los valores por defecto solo se
         // aplican la primera vez (símbolos interpretados, modo código desactivado).
@@ -72,15 +79,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _readingRate = _preferences.Get<double?>("ReadingRate") ?? 1.0;
         _offlineOnly = _preferences.Get<bool?>("OfflineVoicesOnly") ?? true;
 
-        _catalog.ErrorOccurred += (_, e) => RunOnUiThread(() => Status = e.Message);
-        _playback.StatusChanged += (_, s) => RunOnUiThread(() =>
+        _catalog.ErrorOccurred += (_, e) => _dispatch(() => Status = e.Message);
+        _playback.StatusChanged += (_, s) => _dispatch(() =>
         {
             Status = PlaybackStatusFormatter.Compact(s);
             Progress = s.Fraction;
             CurrentText = s.CurrentText ?? string.Empty;
             RefreshPlaybackUi();
         });
-        _playback.ErrorOccurred += (_, e) => RunOnUiThread(() => Status = e.Message);
+        _playback.ErrorOccurred += (_, e) => _dispatch(() => Status = e.Message);
 
         PlayCommand = new Command(async () => await SafeAsync(PlayAsync), () => !string.IsNullOrWhiteSpace(Text));
         PauseCommand = new Command(async () => await SafeAsync(() => _playback.PauseAsync()),
@@ -241,7 +248,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string SelectedVoiceDetails => SelectedVoiceOption is null
         ? "Ninguna voz seleccionada: se usará la voz del sistema."
         : $"{SelectedVoiceOption.Availability.Voice.Culture} · {SelectedVoiceOption.Availability.Platform} · " +
-          StateText(SelectedVoiceOption.Availability.State);
+          VoicePresentation.StateText(SelectedVoiceOption.Availability.State);
 
     /// <summary>Mensaje estable sobre el catálogo de voces (no se sobrescribe con cada evento).</summary>
     public string VoiceStatus
@@ -358,7 +365,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             var available = await _catalog.GetVoicesAsync();
             var options = available
                 .Where(v => !_offlineOnly || v.IsAvailableOffline)
-                .Select(v => new VoiceOption(KeyOf(v), LabelOf(v), v))
+                .Select(v => new VoiceOption(VoicePresentation.KeyOf(v),
+                    VoicePresentation.LabelOf(v), v))
                 .OrderBy(v => v.Label, StringComparer.CurrentCultureIgnoreCase)
                 .ToArray();
 
@@ -390,7 +398,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             }
 
             _voicesLoaded = true;
-            VoiceStatus = BuildVoiceStatus(available, options, restored is not null,
+            VoiceStatus = VoicePresentation.BuildStatus(available, options, restored is not null,
                 VoiceStatus, _voiceWasReconciled);
         }
         catch (Exception ex)
@@ -418,42 +426,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
             VoiceStatus = "La voz guardada no funciona sin conexión. Se propone una alternativa local.";
     }
 
-    private static string BuildVoiceStatus(IReadOnlyList<VoiceAvailability> available,
-        IReadOnlyList<VoiceOption> options, bool restored, string currentStatus, bool reconciled)
-    {
-        if (reconciled)
-            return currentStatus;
-
-        if (available.Count == 0 || options.Count == 0)
-        {
-            if (available.Any(v => v.State == VoiceAvailabilityState.RequiresInternet))
-                return "Todas las voces requieren conexión; no hay alternativa local.";
-            if (available.Count > 0)
-                return "Ninguna voz superó la verificación local; no se puede garantizar uso sin Internet.";
-            return "No hay voces locales verificadas en este dispositivo.";
-        }
-
-        return restored
-            ? $"{options.Count} voz/voces disponibles."
-            : $"{options.Count} voz/voces disponibles. Se seleccionó la primera de forma automática.";
-    }
-
-    private static string KeyOf(VoiceAvailability v) => $"{v.EngineId}:{v.Voice.Id}";
-
-    private static string LabelOf(VoiceAvailability v) =>
-        $"{v.Voice.Name} ({v.Voice.Culture}) · {v.Platform}" +
-        (v.State == VoiceAvailabilityState.VerifiedOffline ? " · local" : string.Empty);
-
-    private static string StateText(VoiceAvailabilityState state) => state switch
-    {
-        VoiceAvailabilityState.VerifiedOffline => "verificada offline",
-        VoiceAvailabilityState.Installed => "instalada (sin verificar)",
-        VoiceAvailabilityState.RequiresInternet => "requiere conexión",
-        VoiceAvailabilityState.VerificationFailed => "verificación fallida",
-        VoiceAvailabilityState.Unavailable => "no disponible",
-        _ => "estado indeterminado"
-    };
-
     /// <summary>Escribe una preferencia fuera del hilo de UI y no propaga fallos de SQLite.</summary>
     private async Task PersistAsync<T>(string key, T value)
     {
@@ -463,7 +435,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            RunOnUiThread(() =>
+            _dispatch(() =>
                 Status = $"No se pudo guardar la preferencia: {UserFacingErrors.Describe(ex)}");
         }
     }
@@ -476,7 +448,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         try
         {
-            if (showBusy) RunOnUiThread(() => IsBusy = true);
+            if (showBusy) _dispatch(() => IsBusy = true);
 
             // Sin ConfigureAwait(false): las continuaciones deben volver al hilo
             // de UI para actualizar propiedades enlazadas.
@@ -484,15 +456,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         catch (OperationCanceledException)
         {
-            RunOnUiThread(() => Status = "Operación cancelada.");
+            _dispatch(() => Status = "Operación cancelada.");
         }
         catch (Exception ex)
         {
-            RunOnUiThread(() => Status = $"Error: {UserFacingErrors.Describe(ex)}");
+            _dispatch(() => Status = $"Error: {UserFacingErrors.Describe(ex)}");
         }
         finally
         {
-            if (showBusy) RunOnUiThread(() => IsBusy = false);
+            if (showBusy) _dispatch(() => IsBusy = false);
         }
     }
 
@@ -546,7 +518,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task PasteAsync()
     {
-        var text = await Clipboard.Default.GetTextAsync();
+        var text = await _pasteText();
         if (!string.IsNullOrWhiteSpace(text))
             Text = text;
     }
@@ -556,14 +528,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ImportError = string.Empty;
         try
         {
-            var result = await FilePicker.Default.PickAsync(new PickOptions
-            {
-                PickerTitle = "Selecciona un documento de texto o código"
-            });
-            if (result is null)
+            var path = await _pickFile();
+            if (path is null)
                 return;
 
-            var document = await _documents.ImportAsync(result.FullPath);
+            var document = await _documents.ImportAsync(path);
             Text = document.Content;
             CodeModeEnabled = document.IsCode;
             ImportError = string.Empty;
@@ -580,7 +549,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void OnPropertyChanged([CallerMemberName] string? name = null)
     {
-        if (MainThread.IsMainThread)
+        if (_isMainThread())
         {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
             return;
@@ -588,8 +557,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         // Red de seguridad: cualquier ruta que se olvide de marshalar no debe
         // tocar controles de plataforma desde un hilo secundario.
-        MainThread.BeginInvokeOnMainThread(() =>
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name)));
+        _dispatch(() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name)));
+    }
+
+    private static async Task<string?> PickFileAsync()
+    {
+        var result = await FilePicker.Default.PickAsync(new PickOptions
+        {
+            PickerTitle = "Selecciona un documento de texto o código"
+        });
+        return result?.FullPath;
     }
 
     private static void RunOnUiThread(Action action)

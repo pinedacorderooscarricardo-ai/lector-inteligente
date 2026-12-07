@@ -1,6 +1,7 @@
 #if ANDROID
 using System.Diagnostics;
 using Android.Media;
+using Stream = System.IO.Stream;
 using Lector.Core.Audio;
 using Lector.Core.Abstractions;
 
@@ -22,6 +23,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
     private readonly ErrorListener _errorListener;
 
     private MediaPlayer? _player;
+    private TempAudioFileStream? _fallbackBuffer;
     private TaskCompletionSource? _prepared;
     private TaskCompletionSource? _ended;
     private double _volume = 1.0;
@@ -74,9 +76,38 @@ public sealed class AndroidAudioOutput : IAudioOutput
             var player = _player ??= new MediaPlayer();
 
             if (audio is TempAudioFileStream temporary)
+            {
                 player.SetDataSource(temporary.FilePath);
-            else
+            }
+            else if (OperatingSystem.IsAndroidVersionAtLeast(23))
+            {
                 player.SetDataSource(new StreamMediaDataSource(audio));
+            }
+            else
+            {
+                // MediaDataSource llegó en API 23. En Android 5.x se copia el
+                // fragmento a un temporal privado que se libera al detenerlo.
+                Interlocked.Exchange(ref _fallbackBuffer, null)?.Dispose();
+                var path = Path.Combine(Path.GetTempPath(), $"lector-out-{Guid.NewGuid():N}.wav");
+                try
+                {
+                    await using (var file = File.Create(path))
+                        await audio.CopyToAsync(file, ct).ConfigureAwait(false);
+                    var fallback = new TempAudioFileStream(path);
+                    _fallbackBuffer = fallback;
+                    player.SetDataSource(fallback.FilePath);
+                }
+                catch
+                {
+                    // Ni la copia ni la preparación del reproductor pueden dejar el
+                    // temporal huérfano: se libera aquí antes de propagar.
+                    Interlocked.Exchange(ref _fallbackBuffer, null)?.Dispose();
+                    try { File.Delete(path); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    throw;
+                }
+            }
 
             var volume = Math.Clamp(_synthesizer?.Volume ?? _volume, 0, 1);
             player.SetVolume((float)volume, (float)volume);
@@ -172,6 +203,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
     {
         _pausedByUs = false;
         Complete();
+        Interlocked.Exchange(ref _fallbackBuffer, null)?.Dispose();
         var player = _player;
         if (player is null) return;
 
@@ -243,8 +275,10 @@ public sealed class AndroidAudioOutput : IAudioOutput
 
         public override long Size => _size;
 
-        public override int ReadAt(long position, byte[] buffer, int offset, int size)
+        public override int ReadAt(long position, byte[]? buffer, int offset, int size)
         {
+            if (buffer is null || size <= 0)
+                return 0;
             if (_stream.CanSeek)
                 _stream.Position = position;
             return _stream.Read(buffer, offset, size);
@@ -257,21 +291,21 @@ public sealed class AndroidAudioOutput : IAudioOutput
     {
         private readonly Action _action;
         public PreparedListener(Action action) => _action = action;
-        public void OnPrepared(MediaPlayer mp) => _action();
+        public void OnPrepared(MediaPlayer? mp) => _action();
     }
 
     private sealed class CompletionListener : Java.Lang.Object, MediaPlayer.IOnCompletionListener
     {
         private readonly Action _action;
         public CompletionListener(Action action) => _action = action;
-        public void OnCompletion(MediaPlayer mp) => _action();
+        public void OnCompletion(MediaPlayer? mp) => _action();
     }
 
     private sealed class ErrorListener : Java.Lang.Object, MediaPlayer.IOnErrorListener
     {
-        private readonly Func<MediaPlayer, MediaError, int, bool> _action;
-        public ErrorListener(Func<MediaPlayer, MediaError, int, bool> action) => _action = action;
-        public bool OnError(MediaPlayer mp, MediaError what, int extra) => _action(mp, what, extra);
+        private readonly Func<MediaPlayer?, MediaError, int, bool> _action;
+        public ErrorListener(Func<MediaPlayer?, MediaError, int, bool> action) => _action = action;
+        public bool OnError(MediaPlayer? mp, MediaError what, int extra) => _action(mp, what, extra);
     }
 }
 #endif
