@@ -7,14 +7,77 @@ modificó código**: el árbol de trabajo contiene cambios sin confirmar del usu
 
 ## Estado de ejecución (aprobado por el usuario: aplicar todo por lotes)
 
-- [/] **Lote A** — correctitud: P0-1, P0-2, INF-2, CLI-2, QA-1, QA-2, QA-3. *En curso.*
-- [/] **Lote B (parcial)** — LAYER-2 + guards de CI. *Entregado; pendiente de verificación central. Requiere CLI-1 para que el guard deje de fallar.*
-- [x] **Lote C (parcial)** — QA-4 (presupuesto de importación). *Entregado; pendiente de verificación central. Revisar el cambio de `"\r\n"` a `"\n"` en DOCX/EPUB y la carga de whitespace en RTF.*
-- [x] **Lote D (parcial)** — CORE-4 (cultura de emojis). *Entregado; pendiente de verificación central.*
-- [ ] **Lote B (resto)** — LAYER-1 (mover tipos de plataforma) y CLI-1.
-- [ ] **Lote C (resto)** — INF-1, INF-3, INF-4, INF-5.
-- [ ] **Lote D (resto)** — CORE-1..3, CORE-5, CORE-6, CORE-2.
-- [ ] **Lote E** — composition roots y sesión: CLI-3, CLI-4, APP-1.
+- [/] **Lote A** — correctitud: P0-1, P0-2, INF-2, CLI-2, QA-2 entregados; QA-1 y QA-3 parciales.
+- [x] **Lote B (parcial)** — LAYER-2 + CLI-1 + guards de CI. *Verificado el 2026-12-06.*
+- [x] **Lote C (parcial)** — QA-4 (presupuesto de importación). *Verificado el 2026-12-06.*
+- [x] **Lote D** — CORE-1, CORE-2, CORE-3, CORE-4, CORE-5 y CORE-6. *Entregado y verificado el 2026-12-06.*
+- [x] **Lote B (resto)** — LAYER-1: `IPlatformAudioSynthesizer` movido a `Lector.App`;
+  `TempAudioFileStream` permanece en Core por ser independiente de plataforma y estar
+  cubierto por pruebas que no pueden referenciar App. *Verificado el 2026-12-06.*
+- [x] **Lote C (resto)** — INF-1, INF-3, INF-4, INF-5. *Entregado y verificado el 2026-12-06.*
+- [x] **Lote E** — composition roots y sesión: CLI-3, CLI-4, APP-1. *Entregado y verificado el 2026-12-06.*
+
+### Actualización de entorno (2026-12-07)
+
+- Workloads `maui-android` y `maui-windows` 10.0.110 instalados, Microsoft OpenJDK
+  **17.0.14** y Android SDK **36.1.118** en el perfil del usuario (sin administrador).
+- `Lector.App` compila para `net10.0-android` y
+  `net10.0-windows10.0.19041.0` con **0 advertencias y 0 errores** (`-warnaserror`).
+- Las afirmaciones de «no se puede compilar aquí» que aparecen más abajo son
+  históricas (2026-11-29); ya no describen el entorno actual.
+
+### Lote C ejecutado (2026-12-06)
+
+- **INF-3/INF-4** — `LocalStore` centraliza la apertura de conexiones (`OpenConnection`),
+  activa WAL y `busy_timeout=5000`, y configura `DefaultTimeout`. Nuevas APIs
+  `SetSettings`/`DeleteSettings` escriben varias claves en una sola transacción, de modo
+  que `DefaultVoiceId`/`DefaultEngineId` y el perfil activo no quedan a medias.
+- **INF-1/INF-5** — `VoiceManager` acepta un `TimeProvider` inyectable para el TTL de
+  verificación y serializa las sondas y selecciones por motor con un `SemaphoreSlim`.
+  La caché se revalida tras adquirir la compuerta; `_defaultVoiceId` se lee y escribe
+  bajo `_stateGate`, y la búsqueda del motor usa `TryGetValue`.
+- **Pruebas nuevas (6)** — atomicidad de `SetSettings`, borrado transaccional, lecturas y
+  escrituras concurrentes, expiración con reloj falso, sondas solapadas y selección
+  durante una verificación. Total verificado en ese lote: **387/387** (299 + 72 + 16).
+
+### Lote D ejecutado (2026-12-06)
+
+- **CORE-1** — `SpeechPlaybackEngine` delega la posición en `PlaybackCursor` y las
+  métricas en `PlaybackMetricsRecorder`; `PauseGate` sustituye el `TaskCompletionSource`
+  manual. `RaiseStatus` pasa de 7 a 3 parámetros y el motor reduce sus campos de estado.
+- **CORE-2/CORE-3** — `RetryPolicy` es la política única de reintentos: el motor directo
+  ya no reintenta cancelaciones ajenas y ambos motores comparten backoff y reporte.
+  `PlaybackProgress.Fraction` elimina las cinco copias del cálculo de progreso. La
+  secuencia de parada sigue siendo específica de cada motor: uno libera la salida de
+  audio y el otro el motor nativo, y unificarla ocultaría esas diferencias.
+- **CORE-4** — `EmojiProcessingOptions` propaga la cultura desde `TextProcessor`.
+- **CORE-5** — Las cinco clases de opciones son `sealed record` con propiedades `init`.
+  `ReadingCoordinator` y `CodeReadingEngine` usan `with`; se eliminó el `Clone` manual.
+- **CORE-6** — `CodeStructureParser.Classify` delega en `TrySql`, `TryHtml`, `TryCss` y
+  `TryAssignment`. `NarrationPolicy.FromOptions` es la única fábrica de la política.
+- **Pruebas nuevas (11)** — compuerta de pausa (3), cancelación ajena en el motor directo
+  (1) e integridad de las opciones inmutables (7). Total verificado: **398/398**
+  (310 + 72 + 16).
+
+### Lote E ejecutado (2026-12-06)
+
+- **CLI-3** — `LectorComposition` (Infrastructure) crea el almacén, el catálogo de voces,
+  el coordinador y el importador. La CLI y `MauiProgram` comparten ese grafo y conservan
+  su reproductor propio: directo en la consola, con búfer y audio en la app.
+- **CLI-4** — `PlaybackSession` concentra el `TaskCompletionSource`, el timeout de 30
+  minutos, la salida y la limpieza de la suscripción. Ctrl+C sigue en `Program` porque es
+  entrada de consola, no lógica de reproducción.
+- **APP-1** — `VoiceOption` y `VoicePresentation` viven en Shared; la reconciliación de
+  voces tiene 11 pruebas en Core.Tests. `MainViewModel` acepta delegados opcionales para
+  pegar, elegir archivo, despachar al hilo de UI y consultar el hilo, sin cambiar el
+  comportamiento de producción.
+- **LAYER-1** — `IPlatformAudioSynthesizer` se movió a `Lector.App/Speech` y un guard
+  comprueba que Core no lo exponga. `TempAudioFileStream` se mantiene en Core: es
+  independiente de plataforma y sus pruebas viven en Core/Infrastructure, que no pueden
+  referenciar App sin los workloads MAUI.
+- **Pruebas nuevas (21)** — presentación de voces (11), composición compartida (5),
+  sesión de consola (4) y guard del contrato de audio (1). Total verificado:
+  **419/419** (321 + 78 + 20).
 
 ## 0. Estado de partida
 
@@ -33,10 +96,10 @@ modificó código**: el árbol de trabajo contiene cambios sin confirmar del usu
   de «0 advertencias» (`SECURITY_AUDIT.md:54-56`, `docs/estado-de-etapas.md:12-14`)
   no es verificable porque `Directory.Build.props:8` fija
   `TreatWarningsAsErrors=false` y el script no usa `-warnaserror`.
-- Cifra vigente documentada: **362/362** casos (285 Core + 61 Infrastructure +
-  16 CLI). Pero 76 de los 285 del núcleo salen de un solo archivo
+- Cifra vigente tras los lotes: **419/419** casos (321 Core + 78 Infrastructure +
+  20 CLI). Pero una parte importante de los 321 del núcleo sale de un solo archivo
   (`RequirementsCoverageTests.cs`, 54 filas de datos + 15 `InlineData`), así que
-  «362» significa casos de datos, no 362 riesgos distintos.
+  «398» significa casos de datos, no 398 riesgos distintos.
 
 ## 1. Hallazgos P0 — corregir primero
 

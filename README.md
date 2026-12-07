@@ -47,7 +47,8 @@ LectorInteligente/
 
 ## Compilación y pruebas
 
-Requiere .NET SDK (canal LTS) y workloads `maui` y `android` para las aplicaciones.
+Requiere .NET SDK (canal LTS), los workloads `maui-android` y `maui-windows`,
+JDK 17 y Android SDK 36 para compilar las aplicaciones.
 
 ```powershell
 # En este equipo el SDK se instaló en el perfil (sin administrador):
@@ -57,11 +58,16 @@ dotnet --version                 # 10.0.404 (verificado); TFM objetivo: net10.0
 dotnet build src/Lector.Core/Lector.Core.csproj          # ✅ verificado
 dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verificado
 dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado
-dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 285/285
-dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 61/61
-dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 16/16
-# Total: 362/362 verificadas el 2026-11-29
+dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado
+dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Debug -warnaserror # ✅ verificado
+dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 321/321
+dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 78/78
+dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 20/20
+# Total: 419/419 verificadas el 2026-12-07
 ```
+
+Para Android, `scripts/verificar.ps1` configura automáticamente `JAVA_HOME`,
+`ANDROID_HOME` y el `PATH` cuando detecta el JDK 17 y el SDK en el perfil del usuario.
 
 También está disponible `scripts/verificar.ps1`, que ejecuta estas comprobaciones
 (incluida la consola y sus pruebas) y limpia `bin/` y `obj/` antes de compilar para
@@ -77,9 +83,11 @@ Las instrucciones de instalación del entorno están en
   Las construcciones muy anidadas pueden narrarse en modo técnico.
 - El catálogo de emojis cubre los emojis frecuentes; los desconocidos se narran como "emoji".
 - La síntesis con búfer usa `Windows.Media.SpeechSynthesis` en Windows y
-  `TextToSpeech.SynthesizeToFile` en Android (temporales acotados). No se han podido
-  compilar ni probar en dispositivo: los workloads `maui`/`android` y el JDK no están
-  instalados en este entorno. Ver `docs/estado-de-etapas.md`.
+  `TextToSpeech.SynthesizeToFile` en Android (temporales acotados). `Lector.App`
+  compila para Android y Windows con 0 advertencias (`-warnaserror`) desde el
+  2026-12-07; la ejecución en dispositivo/emulador y la medición de audio real
+  siguen pendientes porque no hay dispositivo conectado. Ver
+  `docs/estado-de-etapas.md`.
 - El extractor de PDF propio cubre texto con `FlateDecode` y fuentes simples
   (Type1/TrueType con codificación estándar). Rechaza con un error claro los PDF
   con codificación Identity-H y los Type0 sin mapa `/ToUnicode`, porque no
@@ -91,6 +99,9 @@ Las instrucciones de instalación del entorno están en
   [`sistema-voces-implementacion.md`](docs/informes/sistema-voces-implementacion.md).
 - La continuidad se ha mejorado con pregeneración y un reproductor persistente, pero los
   silencios reales entre fragmentos no se han medido: requiere prueba en dispositivo.
+- El ejecutable Windows se genera *unpackaged*: para ejecutarlo hacen falta el
+  Windows App Runtime 1.8 y `DOTNET_ROOT` apuntando al SDK instalado en el perfil.
+  Son requisitos de ejecución, no de compilación.
 
 El detalle de la auditoría vigente y sus correcciones está en
 [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md); los informes fechados en

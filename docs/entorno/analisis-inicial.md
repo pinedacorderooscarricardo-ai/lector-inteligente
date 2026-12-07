@@ -38,6 +38,21 @@ MAUI/Android para poder compilar y ejecutar pruebas reales).
 - `dotnet --version` → `10.0.404`.
 - Falta verificar: workloads de MAUI/Android, JDK y compilación de la solución.
 
+## Actualización (2026-12-07)
+
+- Workloads instalados: **`maui-android`** y **`maui-windows` 10.0.110**.
+- **Microsoft OpenJDK 17.0.14** en `C:\Users\cordero\AppData\Local\Microsoft\jdk-17`.
+- **Android SDK 36.1.118** en `C:\Users\cordero\AppData\Local\Android\Sdk`
+  (platform `android-36`, build-tools `36.0.0`, cmdline-tools `19.0`).
+- Variables de usuario: `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`,
+  `DOTNET_ROOT` y las rutas de `dotnet`, JDK, `platform-tools` y `cmdline-tools`
+  en `PATH`.
+- `Lector.App` compila para `net10.0-android` y
+  `net10.0-windows10.0.19041.0` con **0 advertencias y 0 errores** (`-warnaserror`).
+- Pendiente: no hay dispositivo/emulador Android conectado. El ejecutable Windows
+  es *unpackaged* y requiere el **Windows App Runtime** instalado en el sistema
+  (no forma parte del SDK de compilación).
+
 ## Limitaciones conocidas
 
 - La instalación requiere conexión a Internet y permisos de administrador.

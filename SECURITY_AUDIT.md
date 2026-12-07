@@ -49,22 +49,25 @@ Verificación positiva: no hay `Process.Start`, `Assembly.Load`, compilación di
 
 ## Pruebas ejecutadas
 
-| Comando | Antes (histórico) | Vigente (2026-11-29) |
+| Comando | Antes (histórico) | Vigente (2026-12-07) |
 |---|---:|---:|
 | `dotnet build src/Lector.Core` | ✅ 0 errores | ✅ 0 errores, 0 advertencias |
 | `dotnet build src/Lector.Infrastructure` | ✅ 0 errores (`-m:1`) | ✅ 0 errores, 0 advertencias (`-m:1`) |
 | `dotnet build src/Lector.Cli` | ✅ 0 errores | ✅ 0 errores, 0 advertencias |
-| `dotnet test tests/Lector.Core.Tests` | 230/230 | **285/285** |
-| `dotnet test tests/Lector.Infrastructure.Tests` | 46/46 | **61/61** |
-| `dotnet test tests/Lector.Cli.Tests` | 14/14 | **16/16** |
-| Total | 290/290 | **362/362** |
+| `dotnet build src/Lector.App -f net10.0-android` | — | ✅ 0 errores, 0 advertencias (`-warnaserror`) |
+| `dotnet build src/Lector.App -f net10.0-windows10.0.19041.0` | — | ✅ 0 errores, 0 advertencias (`-warnaserror`) |
+| `dotnet test tests/Lector.Core.Tests` | 230/230 | **321/321** |
+| `dotnet test tests/Lector.Infrastructure.Tests` | 46/46 | **78/78** |
+| `dotnet test tests/Lector.Cli.Tests` | 14/14 | **20/20** |
+| Total | 290/290 | **419/419** |
 
 `scripts/verificar.ps1` antes no propagaba fallos (siempre terminaba con código 0).
 Se corrigió para verificar `$LASTEXITCODE`, limpiar `bin/` y `obj/` antes de
 compilar (los artefactos obsoletos en `obj/Refint` hacían fallar las tres suites
-con 109 errores CS0246) y comprobar que la UI no dependa de Infrastructure.
-Una ejecución aislada registró un fallo intermitente (257/258) que no se reprodujo
-en diez repeticiones; la verificación final pasa 362/362.
+con 109 errores CS0246), compilar con `-warnaserror`, ejecutar las pruebas con
+`--blame-hang-timeout 120s` y comprobar que la UI y la CLI no dependan de capas
+superiores. Una ejecución aislada registró un fallo intermitente (257/258) que no
+se reprodujo en diez repeticiones; la verificación final pasa 419/419.
 
 ## Hallazgos
 
@@ -163,9 +166,10 @@ en diez repeticiones; la verificación final pasa 362/362.
 - **Corrección:** `global.json` fija el SDK 10.0.404 con `rollForward: latestFeature`;
   `Directory.Build.props` habilita `RestorePackagesWithLockFile` en los siete
   proyectos compilables aquí y hay un `packages.lock.json` por proyecto. `Lector.App`
-  queda excluido hasta instalar los workloads.
-- **Recomendación pendiente:** actualizar `System.Speech` y verificar la versión de
-  MAUI al instalar los workloads.
+  sigue excluido del lock file por diseño: las versiones de MAUI/Android las fija el
+  workload, y los workloads ya están instalados (`maui-android`/`maui-windows` 10.0.110).
+- **Recomendación pendiente:** actualizar `System.Speech`. La versión de MAUI ya está
+  verificada en 10.0.110.
 
 ### F-09 / M5 — Sustituciones de regex en pronunciaciones (INFORMATIVO, corregido)
 
@@ -198,7 +202,7 @@ en diez repeticiones; la verificación final pasa 362/362.
 | Ejecución de código del usuario | No: analizador puramente léxico. |
 | Inyección SSML | No: APIs de texto plano. |
 | Secretos | No: búsqueda exhaustiva sin coincidencias reales. |
-| Permisos Android | Sin permiso `INTERNET`; `targetSdk=34` (mejorable, informativo). |
+| Permisos Android | Sin permiso `INTERNET`; `targetSdk=36` actualizado con el SDK instalado. |
 | Archivos temporales | `Guid.NewGuid()` + `FileOptions.DeleteOnClose` + limpieza; sin colisiones previsibles. |
 
 ## Recomendaciones pendientes
@@ -206,16 +210,17 @@ en diez repeticiones; la verificación final pasa 362/362.
 1. `System.Speech` sigue en 8.0.0 (sin CVE conocida): valorar 10.0.15 o versión
    alineada con `net10.0` cuando se confirme compatibilidad. Lock files y SDK ya
    están fijados (`global.json`, `packages.lock.json`).
-2. Instalar workloads `maui`/`android` y JDK; ejecutar pruebas reales en dispositivo
-   (silencios inter-fragmento, persistencia de voz, audio continuo) y verificar la
-   versión de MAUI.
+2. Workloads `maui-android`/`maui-windows`, JDK 17 y Android SDK instalados
+   (2026-12-07). Pendiente: ejecutar pruebas reales en dispositivo/emulador
+   (silencios inter-fragmento, persistencia de voz, audio continuo). El ejecutable
+   Windows *unpackaged* requiere el Windows App Runtime en el sistema.
 
 *Ya resueltas (histórico): presupuesto global de caracteres (`ImportBudget`) y
 mensajes de error estables con detalle en log local (`UserFacingErrors`).*
 
-## Resultado de la segunda auditoría (estado verificado 2026-11-29)
+## Resultado de la segunda auditoría (estado verificado 2026-12-06)
 
-- **362/362 pruebas superadas** (285 + 61 + 16), 0 errores y 0 advertencias de
+- **419/419 pruebas superadas** (321 + 78 + 20), 0 errores y 0 advertencias de
   compilación en Core/Infrastructure/CLI tras limpiar `bin/` y `obj/`.
 - Hallazgos ALTO: 2 → **0 abiertos** (2 corregidos).
 - Hallazgos MEDIO: 4 → **0 abiertos** (F-03, F-04, F-05 y F-10 corregidos; F-04
@@ -228,6 +233,16 @@ mensajes de error estables con detalle en log local (`UserFacingErrors`).*
   correcciones. Los trabajos restantes son mantenimiento de dependencias y
   verificación en plataforma, no vulnerabilidades explotables confirmadas.
 
-> Nota: la capa MAUI/Android no se pudo compilar ni ejecutar en este entorno (sin
-> workloads ni JDK), por lo que los cambios en `Lector.App` están verificados solo por
-> inspección estática.
+## Actualización de plataforma (2026-12-07)
+
+- **`Lector.App` compila** para `net10.0-android` y `net10.0-windows10.0.19041.0`
+  con **0 errores y 0 advertencias** usando `-warnaserror`.
+- Se generó el APK firmado de Android y el ejecutable Windows.
+- La app Windows arranca el proceso, pero el ejecutable *unpackaged* necesita el
+  **Windows App Runtime** instalado (no forma parte del SDK de compilación).
+- **Sigue pendiente** la prueba de audio real en dispositivo/emulador; no hay
+  dispositivo Android conectado.
+
+> Nota: la antigua validación «solo por inspección estática» de `Lector.App` quedó
+> superada por estas compilaciones reales. Las limitaciones restantes son de
+> ejecución en dispositivo y del runtime de Windows, no de compilación.

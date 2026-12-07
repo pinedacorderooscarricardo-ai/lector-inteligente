@@ -1,6 +1,6 @@
 # ADR-0003: Sistema de audio continuo sin Internet
 
-- **Estado:** Aceptado (implementado; compilación de plataforma pendiente de workloads)
+- **Estado:** Aceptado (implementado y compilado para Android/Windows; prueba en dispositivo pendiente)
 - **Fecha:** 2026-11-21
 - **Contexto:** FASE 2 y FASE 3 del documento maestro
 

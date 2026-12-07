@@ -2,6 +2,10 @@
 
 > Propuesta para revisar y confirmar. Fecha: 2026-11-28.
 > Estado: **plan**, aún sin cambios en el código de la aplicación.
+>
+> **Actualización 2026-12-07:** la app MAUI ya compila para Android y Windows con
+> 0 advertencias (`-warnaserror`); las afirmaciones de «no se puede compilar» de este
+> borrador son históricas. La prueba visual y de audio en dispositivo sigue pendiente.
 
 ## 1. Revisión del proyecto
 
