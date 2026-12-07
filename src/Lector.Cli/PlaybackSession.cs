@@ -1,0 +1,82 @@
+using Lector.Core.Abstractions;
+using Lector.Shared.Enums;
+using Lector.Shared.Models;
+
+namespace Lector.Cli;
+
+/// <summary>
+/// Espera el final de una lectura y traduce los estados del reproductor a mensajes de
+/// consola. La salida, el tiempo máximo y el propio reproductor se inyectan, de modo
+/// que la sesión puede probarse sin SAPI ni una consola real.
+/// </summary>
+public sealed class PlaybackSession
+{
+    private readonly ISpeechPlaybackEngine _playback;
+    private readonly TextWriter _output;
+    private readonly TimeSpan _timeout;
+
+    public PlaybackSession(ISpeechPlaybackEngine playback, TextWriter output, TimeSpan timeout)
+    {
+        _playback = playback ?? throw new ArgumentNullException(nameof(playback));
+        _output = output ?? throw new ArgumentNullException(nameof(output));
+        _timeout = timeout;
+    }
+
+    public async Task<PlaybackState> PlayAsync(PlaybackRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var completed = new TaskCompletionSource<PlaybackState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // El reproductor emite "Stopped" al limpiar una sesión anterior antes de empezar.
+        // Solo se acepta un estado terminal después de haber visto el arranque real.
+        // Los eventos pueden llegar desde hilos distintos: 'started' se protege con candado.
+        var started = false;
+        var stateGate = new object();
+        EventHandler<PlaybackStatus>? handler = null;
+        handler = (_, status) =>
+        {
+            lock (stateGate)
+            {
+                if (status.State is PlaybackState.Initializing or PlaybackState.Preparing or PlaybackState.Playing)
+                    started = true;
+                if (!started || status.State is not (PlaybackState.Completed or PlaybackState.Stopped or
+                    PlaybackState.Failed or PlaybackState.Error or PlaybackState.Idle))
+                    return;
+            }
+            completed.TrySetResult(status.State);
+        };
+
+        _playback.StatusChanged += handler;
+        try
+        {
+            await _playback.PlayAsync(request, ct).ConfigureAwait(false);
+            var final = await completed.Task.WaitAsync(_timeout, ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested)
+            {
+                _output.WriteLine("[lectura cancelada]");
+                return PlaybackState.Stopped;
+            }
+
+            _output.WriteLine(final == PlaybackState.Completed
+                ? "[lectura terminada]"
+                : $"[lectura finalizada: {final}]");
+            return final;
+        }
+        catch (OperationCanceledException)
+        {
+            _output.WriteLine("[lectura cancelada]");
+            return PlaybackState.Stopped;
+        }
+        catch (TimeoutException)
+        {
+            // No dejar audio sonando mientras el prompt vuelve a aceptar comandos.
+            await _playback.StopAsync().ConfigureAwait(false);
+            _output.WriteLine("[lectura detenida: se superó el tiempo máximo]");
+            return PlaybackState.Stopped;
+        }
+        finally
+        {
+            _playback.StatusChanged -= handler;
+        }
+    }
+}

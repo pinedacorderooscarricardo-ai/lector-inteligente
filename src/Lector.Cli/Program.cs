@@ -7,10 +7,8 @@ using Lector.Core.Configuration;
 using Lector.Core.Reading;
 using Lector.Core.Speech;
 using Lector.Core.TextProcessing;
-using Lector.Infrastructure.Adapters;
-using Lector.Infrastructure.Documents;
+using Lector.Infrastructure.Composition;
 using Lector.Infrastructure.Storage;
-using Lector.Infrastructure.Voice;
 using Lector.Shared.Enums;
 using Lector.Shared.Errors;
 using Lector.Shared.Models;
@@ -19,7 +17,7 @@ namespace Lector.Cli;
 
 /// <summary>
 /// Interfaz de línea de comandos del Lector Inteligente. Reutiliza el núcleo real
-/// (ReadingCoordinator, TextProcessor, CodeReadingEngine, DocumentImporter) y el
+/// (ReadingCoordinator, TextProcessor, CodeReadingEngine, DocumentImportAdapter) y el
 /// reproductor continuo del proyecto, con SAPI de Windows como motor de voz local.
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -27,9 +25,11 @@ internal static class Program
 {
     private static SapiSpeechEngine _engine = null!;
     private static DirectSpeechPlaybackEngine _playback = null!;
+    private static PlaybackSession _session = null!;
     private static ReadingCoordinator _coordinator = null!;
     private static LocalStore? _store;
-    private static VoiceCatalogAdapter _voiceCatalog = null!;
+    private static IVoiceCatalog _voiceCatalog = null!;
+    private static IDocumentImportService _documentImportService = null!;
     private static readonly CliPlaybackCoordinator PlaybackCoordinator = new();
     // Preferencias que se conservan entre comandos (voz, velocidad y volumen).
     private static readonly CliState PersistentState = new();
@@ -84,16 +84,17 @@ internal static class Program
     {
         _engine = new SapiSpeechEngine();
         _playback = new DirectSpeechPlaybackEngine(_engine);
-        _coordinator = new ReadingCoordinator(new TextProcessor(), new CodeReadingEngine(), _playback);
         _playback.ErrorOccurred += (_, error) =>
             Console.Error.WriteLine($"[aviso de {error.EngineId}] {error.Message}");
 
         var dbPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Lector", "lector.db");
-        _store = new LocalStore(dbPath);
-        _voiceCatalog = new VoiceCatalogAdapter(new VoiceManager(_store));
-        _voiceCatalog.RegisterEngines(new[] { _engine });
-        _voiceCatalog.EnsureHasEngines();
+        var services = LectorComposition.Create(dbPath, _engine, _playback);
+        _store = services.Store;
+        _voiceCatalog = services.VoiceCatalog;
+        _documentImportService = services.Documents;
+        _coordinator = services.Reading;
+        _session = new PlaybackSession(_playback, Console.Out, TimeSpan.FromMinutes(30));
     }
 
     private static void PrintBanner()
@@ -339,7 +340,7 @@ internal static class Program
         if (!Path.IsPathRooted(path))
             path = Path.GetFullPath(path);
 
-        var document = await DocumentImporter.ImportAsync(path).ConfigureAwait(false);
+        var document = await _documentImportService.ImportAsync(path).ConfigureAwait(false);
         Console.WriteLine($"Documento: {document.Title} | formato: {document.Format} | " +
                           $"{(document.IsCode ? "código" : "texto")} | {document.Content.Length} caracteres");
         await ReadAsync(document.Content, interactive).ConfigureAwait(false);
@@ -373,21 +374,6 @@ internal static class Program
 
     private static async Task PlayAsync(PlaybackRequest request)
     {
-        var completed = new TaskCompletionSource<PlaybackState>(TaskCreationOptions.RunContinuationsAsynchronously);
-        // El reproductor emite "Stopped" al limpiar una sesión anterior antes de empezar.
-        // Solo se acepta un estado terminal después de haber visto el arranque real.
-        var started = false;
-        EventHandler<PlaybackStatus>? handler = null;
-        handler = (_, status) =>
-        {
-            if (status.State is PlaybackState.Initializing or PlaybackState.Preparing or PlaybackState.Playing)
-                started = true;
-            if (started && status.State is (PlaybackState.Completed or PlaybackState.Stopped or
-                PlaybackState.Failed or PlaybackState.Error or PlaybackState.Idle))
-                completed.TrySetResult(status.State);
-        };
-
-        _playback.StatusChanged += handler;
         using var cancel = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, e) =>
         {
@@ -397,29 +383,11 @@ internal static class Program
         Console.CancelKeyPress += onCancel;
         try
         {
-            await _playback.PlayAsync(request, cancel.Token).ConfigureAwait(false);
-            var final = await completed.Task.WaitAsync(TimeSpan.FromMinutes(30)).ConfigureAwait(false);
-            if (cancel.IsCancellationRequested)
-                Console.WriteLine("[lectura cancelada]");
-            else
-                Console.WriteLine(final == PlaybackState.Completed
-                    ? "[lectura terminada]"
-                    : $"[lectura finalizada: {final}]");
-        }
-        catch (OperationCanceledException)
-        {
-            Console.WriteLine("[lectura cancelada]");
-        }
-        catch (TimeoutException)
-        {
-            // No dejar audio sonando mientras el prompt vuelve a aceptar comandos.
-            await _playback.StopAsync().ConfigureAwait(false);
-            Console.WriteLine("[lectura detenida: se superó el tiempo máximo]");
+            await _session.PlayAsync(request, cancel.Token).ConfigureAwait(false);
         }
         finally
         {
             Console.CancelKeyPress -= onCancel;
-            _playback.StatusChanged -= handler;
         }
     }
 
