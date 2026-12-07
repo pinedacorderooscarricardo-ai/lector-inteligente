@@ -5,16 +5,14 @@ using Lector.Shared.Models;
 namespace Lector.Core.Speech;
 
 /// <summary>
-/// Política de reintentos de síntesis de un fragmento. Extraída del reproductor
-/// continuo para poder probarla sin montar una sesión de reproducción completa.
-/// El comportamiento es el mismo: reintentos acotados, backoff lineal corto y
-/// cancelación cooperativa; si se agotan, devuelve <see langword="null"/>.
+/// Reintentos de síntesis de un fragmento sobre la <see cref="RetryPolicy"/> común.
+/// Si se agotan los intentos o la operación se cancela, devuelve <see langword="null"/>.
 /// </summary>
 internal sealed class SynthesisRetry
 {
-    private readonly ISpeechEngine _engine;
     private readonly int _maxRetries;
     private readonly Action<SpeechError> _reportError;
+    private readonly ISpeechEngine _engine;
 
     public SynthesisRetry(ISpeechEngine engine, int maxRetries, Action<SpeechError> reportError)
     {
@@ -24,33 +22,15 @@ internal sealed class SynthesisRetry
     }
 
     public async Task<Stream?> SynthesizeAsync(SpeechRequest request, int fragment,
-        long generation, CancellationToken ct = default)
+        CancellationToken ct = default)
     {
-        for (var attempt = 0; attempt <= _maxRetries; attempt++)
-        {
-            try
-            {
-                return await _engine.SynthesizeAsync(request, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Toda cancelación es terminal, venga o no del token del llamador:
-                // reintentarla con backoff solo retrasa la cancelación y ensucia
-                // los informes de error con una cancelación ajena.
-                return null;
-            }
-            catch (Exception ex)
-            {
-                _reportError(new SpeechError(_engine.Id,
-                    $"Error al sintetizar el fragmento {fragment + 1} (lectura {generation}): {UserFacingErrors.Describe(ex)}",
-                    attempt < _maxRetries, ex));
+        var (ok, audio) = await RetryPolicy.TryAsync(_maxRetries,
+            token => _engine.SynthesizeAsync(request, token),
+            (attempt, ex) => _reportError(new SpeechError(_engine.Id,
+                $"Error al sintetizar el fragmento {fragment + 1}: {UserFacingErrors.Describe(ex)}",
+                attempt < _maxRetries, ex)),
+            ct).ConfigureAwait(false);
 
-                if (attempt == _maxRetries)
-                    return null;
-
-                await Task.Delay(TimeSpan.FromMilliseconds(50 * (attempt + 1)), ct).ConfigureAwait(false);
-            }
-        }
-        return null;
+        return ok ? audio : null;
     }
 }

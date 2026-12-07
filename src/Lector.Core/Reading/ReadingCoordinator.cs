@@ -56,13 +56,21 @@ public sealed class ReadingCoordinator
 
         if (isCode)
         {
-            var codeOptions = (request.CodeOptions ?? new CodeReadingOptions()).Clone();
-            codeOptions.Mode = request.CodeMode;
+            // Las opciones son registros inmutables: cada ajuste produce una copia y
+            // las opciones del llamador nunca se modifican.
+            var codeOptions = (request.CodeOptions ?? new CodeReadingOptions()) with
+            {
+                Mode = request.CodeMode
+            };
             if (request.TextOptions is not null)
             {
-                codeOptions.Culture = request.TextOptions.Culture;
-                codeOptions.SymbolMode = request.TextOptions.SymbolMode;
-                codeOptions.SymbolExceptions = request.TextOptions.SymbolExceptions;
+                codeOptions = codeOptions with
+                {
+                    Culture = request.TextOptions.Culture,
+                    SymbolMode = request.TextOptions.SymbolMode,
+                    SymbolExceptions = new HashSet<string>(request.TextOptions.SymbolExceptions,
+                        StringComparer.Ordinal)
+                };
             }
             var result = _codeEngine.Read(request.Content, codeOptions);
             var processed = _textProcessor.Process(result.Narration, request.TextOptions);

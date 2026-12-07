@@ -24,30 +24,20 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
     private readonly IAudioOutput _output;
     private readonly ITextSegmenter _segmenter;
     private readonly object _sync = new();
-    private readonly object _metricsSync = new();
+    private readonly PlaybackCursor _cursor = new();
+    private readonly PlaybackMetricsRecorder _metrics = new();
     private readonly SemaphoreSlim _sessionGate = new(1, 1);
     private readonly PlaybackStateMachine _states = new();
     private readonly AdaptivePrefetchController _prefetch = new(2, 1, 8);
+    private readonly PauseGate _pauseGate = new();
 
     private CancellationTokenSource? _lifetime;
-    private TaskCompletionSource? _resumeSignal;
     private Task? _worker;
     private IReadOnlyList<TextSegment> _segments = Array.Empty<TextSegment>();
-    private int _currentFragment;
-    private int _totalFragments;
-    private string _currentText = string.Empty;
-    private TimeSpan _pausedPosition;
-    private TimeSpan _pausedDuration;
     private long _generation;
     private volatile bool _producerCompleted;
     private int _played;
     private bool _playbackFailed;
-    private PlaybackMetrics _metrics = new();
-    private WavFormatInfo? _firstFormat;
-    private Stopwatch? _sessionClock;
-    private TimeSpan _interFragmentSum;
-    private TimeSpan _maxInterFragmentGap;
-    private int _interFragmentCount;
     private readonly SynthesisRetry _synthesisRetry;
 
     public SpeechPlaybackEngine(ISpeechEngine engine, IAudioOutput output, ITextSegmenter? segmenter = null)
@@ -61,10 +51,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
     public PlaybackState State => _states.State;
 
-    public PlaybackMetrics CurrentMetrics
-    {
-        get { lock (_metricsSync) return _metrics.Snapshot(); }
-    }
+    public PlaybackMetrics CurrentMetrics => _metrics.Snapshot();
 
     public PlaybackStatus CurrentStatus
     {
@@ -72,11 +59,10 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         {
             var state = _states.State;
             var (position, duration) = OutputPosition(state);
-            lock (_sync)
-            {
-                return new PlaybackStatus(state, _currentFragment, _totalFragments,
-                    Fraction(), _currentText, null, position, duration);
-            }
+            var cursor = _cursor.Snapshot();
+            return new PlaybackStatus(state, cursor.Current, cursor.Total,
+                PlaybackProgress.Fraction(cursor.Current, cursor.Total),
+                cursor.Text, null, position, duration);
         }
     }
 
@@ -98,14 +84,13 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             if (segments.Count == 0)
             {
                 _states.TryTransition(_states.Generation, PlaybackState.Idle);
-                RaiseStatus(PlaybackState.Idle, string.Empty, 0, 0);
+                _cursor.Reset(0, string.Empty);
+                RaiseStatus(PlaybackState.Idle, string.Empty);
                 return;
             }
 
             if (!_states.TryBegin(out var generation))
                 throw new InvalidOperationException("Ya hay una reproducción activa.");
-
-            RaiseStatus(PlaybackState.Initializing, segments[0].Text, 0, segments.Count);
 
             var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var capacity = Math.Clamp(request.PrefetchFragments, 1, 8) + 1;
@@ -121,36 +106,19 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             {
                 _generation = generation;
                 _lifetime = lifetime;
-                _resumeSignal = null;
                 _segments = segments;
-                _currentFragment = 0;
-                _totalFragments = segments.Count;
-                _currentText = segments[0].Text;
-                _pausedPosition = TimeSpan.Zero;
-                _pausedDuration = TimeSpan.Zero;
                 _producerCompleted = false;
                 _played = 0;
                 _playbackFailed = false;
-                _firstFormat = null;
-                _sessionClock = Stopwatch.StartNew();
-                _interFragmentSum = TimeSpan.Zero;
-                _maxInterFragmentGap = TimeSpan.Zero;
-                _interFragmentCount = 0;
             }
             _prefetch.Reset();
-            lock (_metricsSync)
-            {
-                _metrics = new PlaybackMetrics
-                {
-                    Generation = generation,
-                    StartedAt = DateTimeOffset.UtcNow,
-                    TotalFragments = segments.Count,
-                    AdaptivePrefetchTarget = _prefetch.Target
-                };
-            }
+            _pauseGate.Open();
+            _cursor.Reset(segments.Count, segments[0].Text);
+            _metrics.StartSession(generation, segments.Count, _prefetch.Target);
 
+            RaiseStatus(PlaybackState.Initializing);
             _states.TryTransition(generation, PlaybackState.Preparing);
-            RaiseStatus(PlaybackState.Preparing, segments[0].Text, 0, segments.Count);
+            RaiseStatus(PlaybackState.Preparing);
 
             try
             {
@@ -184,6 +152,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
     {
         TimeSpan position;
         TimeSpan duration;
+        long gateVersion;
         lock (_sync)
         {
             if (!PlaybackStateMachine.CanPause(_states.State))
@@ -191,19 +160,14 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
             // Cierra cualquier espera anterior y abre una nueva compuerta compartida
             // por productor y consumidor: ni se sintetiza ni se inicia audio en pausa.
-            _resumeSignal?.TrySetResult();
-            _resumeSignal = NewTcs();
+            gateVersion = _pauseGate.Close();
         }
 
         // Leer la posición/duración de la salida puede bloquear o lanzar: se hace
         // fuera del lock para no retenerlo mientras se consulta el dispositivo.
         position = SafeOutputPosition();
         duration = SafeOutputDuration();
-        lock (_sync)
-        {
-            _pausedPosition = position;
-            _pausedDuration = duration;
-        }
+        _cursor.SetPausedPosition(position, duration);
 
         var paused = false;
         try
@@ -215,7 +179,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         {
             // La cancelación llegó antes de pausar: se reabre la compuerta para
             // que el pipeline no quede esperando una reanudación que no existirá.
-            ReleasePauseGate();
+            _pauseGate.OpenIfCurrent(gateVersion);
             throw;
         }
         catch (Exception ex)
@@ -227,13 +191,13 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         {
             // La salida sigue sonando: se reabre la compuerta para no bloquear el
             // pipeline y no se declara una pausa que no existe.
-            ReleasePauseGate();
+            _pauseGate.OpenIfCurrent(gateVersion);
             return;
         }
 
         var generation = _generation;
         if (_states.TryTransition(generation, PlaybackState.Paused))
-            RaiseStatus(PlaybackState.Paused, _currentText, _currentFragment, _totalFragments, position, duration);
+            RaiseStatus(PlaybackState.Paused);
     }
 
     public async Task ResumeAsync(CancellationToken ct = default)
@@ -268,15 +232,12 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         finally
         {
             if (releaseGate)
-                ReleasePauseGate();
+                _pauseGate.Open();
         }
 
         var generation = _generation;
         if (_states.TryTransition(generation, PlaybackState.Playing))
-        {
-            var (position, duration) = OutputPosition(PlaybackState.Playing);
-            RaiseStatus(PlaybackState.Playing, _currentText, _currentFragment, _totalFragments, position, duration);
-        }
+            RaiseStatus(PlaybackState.Playing);
     }
 
     public async Task StopAsync(CancellationToken ct = default)
@@ -305,11 +266,14 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         if (wasActive)
             _states.TryBeginStop(generation);
 
-        var lifetime = _lifetime;
-        _lifetime = null;
-        lifetime?.Cancel();
+        // El worker puede liberar el CTS al terminar su sesión: el intercambio
+        // atómico evita quedarse con una instancia ya liberada y la cancelación
+        // tolera la carrera restante entre el intercambio y la liberación.
+        var lifetime = Interlocked.Exchange(ref _lifetime, null);
+        try { lifetime?.Cancel(); }
+        catch (ObjectDisposedException) { /* la sesión ya terminó y liberó su CTS */ }
 
-        ReleasePauseGate();
+        _pauseGate.Open();
 
         // La síntesis pendiente se cancela en el motor nativo, no solo en el token:
         // Android y Windows pueden seguir escribiendo audio después de cancelar.
@@ -346,21 +310,16 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
         lifetime?.Dispose();
         _prefetch.Reset();
-
-        lock (_metricsSync)
-        {
-            _metrics.StopResponseTime = sw.Elapsed;
-            _metrics.AdaptivePrefetchTarget = _prefetch.Target;
-        }
+        _metrics.RecordStopResponse(sw.Elapsed, _prefetch.Target);
 
         if (wasActive && _states.TryTransition(generation, PlaybackState.Stopped))
-            RaiseStatus(PlaybackState.Stopped, string.Empty, _currentFragment, _totalFragments);
+            RaiseStatus(PlaybackState.Stopped, string.Empty);
     }
 
     private async Task RunPipelineAsync(Channel<PreparedFragment> channel, long generation,
         PlaybackRequest request, CancellationToken ct)
     {
-        var producer = ProduceAsync(channel, generation, request, ct);
+        var producer = ProduceAsync(channel, request, ct);
         var consumer = ConsumeAsync(channel, generation, ct);
         var sessionLifetime = _lifetime;
 
@@ -388,7 +347,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         try
         {
             if (_states.TryTransition(generation, PlaybackState.Buffering))
-                RaiseStatus(PlaybackState.Buffering, _currentText, 0, _totalFragments);
+                RaiseStatus(PlaybackState.Buffering);
 
             await Task.WhenAll(producer, consumer).ConfigureAwait(false);
 
@@ -397,11 +356,12 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
             var played = Volatile.Read(ref _played);
             var pending = channel.Reader.Count;
+            var total = _cursor.Snapshot().Total;
             if (_playbackFailed)
             {
                 Fail(generation, "La reproducción terminó con errores de salida.");
             }
-            else if (played == _totalFragments && pending == 0)
+            else if (played == total && pending == 0)
             {
                 // Una pausa diferida sobre el último fragmento deja el estado en
                 // Paused: se cierra la pausa antes de publicar la finalización.
@@ -410,7 +370,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
                 // Completed solo si no queda audio en la cola y se reproducen todos.
                 if (_states.TryTransition(generation, PlaybackState.Completed))
-                    RaiseStatus(PlaybackState.Completed, string.Empty, _totalFragments - 1, _totalFragments);
+                    RaiseStatus(PlaybackState.Completed, string.Empty);
             }
             else
             {
@@ -426,7 +386,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                 // Stopping; la máquina de estados lo exige también aquí.
                 _states.TryTransition(generation, PlaybackState.Stopping);
                 if (_states.TryTransition(generation, PlaybackState.Stopped))
-                    RaiseStatus(PlaybackState.Stopped, string.Empty, _currentFragment, _totalFragments);
+                    RaiseStatus(PlaybackState.Stopped, string.Empty);
             }
         }
         catch (Exception ex)
@@ -442,23 +402,16 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             if (generation == Interlocked.Read(ref _generation))
             {
                 _worker = null;
-                var lifetime = _lifetime;
-                _lifetime = null;
-                lifetime?.Dispose();
+                // Intercambio atómico: StopCoreAsync puede estar leyendo el CTS
+                // en paralelo y no debe quedarse con una instancia ya liberada.
+                Interlocked.Exchange(ref _lifetime, null)?.Dispose();
             }
 
-            lock (_metricsSync)
-            {
-                _metrics.AdaptivePrefetchTarget = _prefetch.Target;
-                _metrics.MaxInterFragmentGap = _maxInterFragmentGap;
-                _metrics.AverageInterFragmentGap = _interFragmentCount == 0
-                    ? TimeSpan.Zero
-                    : TimeSpan.FromTicks(_interFragmentSum.Ticks / _interFragmentCount);
-            }
+            _metrics.CompleteSession(_prefetch.Target);
         }
     }
 
-    private async Task ProduceAsync(Channel<PreparedFragment> channel, long generation,
+    private async Task ProduceAsync(Channel<PreparedFragment> channel,
         PlaybackRequest request, CancellationToken ct)
     {
         var mismatchReported = false;
@@ -470,7 +423,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             for (var i = 0; i < segments.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                await WaitWhilePausedAsync(ct).ConfigureAwait(false);
+                await _pauseGate.WaitAsync(ct).ConfigureAwait(false);
 
                 // Límite adaptativo: como máximo 'target' fragmentos preparados.
                 await _prefetch.WaitForCapacityAsync(() => channel.Reader.Count, ct).ConfigureAwait(false);
@@ -481,43 +434,29 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                     request.Volume, request.Pitch, request.Culture).Validate();
 
                 var clock = Stopwatch.StartNew();
-                var audio = await _synthesisRetry.SynthesizeAsync(spoken, i, generation, ct).ConfigureAwait(false);
+                var audio = await _synthesisRetry.SynthesizeAsync(spoken, i, ct).ConfigureAwait(false);
                 clock.Stop();
                 _prefetch.RecordSynthesis(clock.Elapsed);
-
-                lock (_metricsSync)
-                {
-                    _metrics.TotalSynthesisTime += clock.Elapsed;
-                    _metrics.SynthesizedFragments++;
-                    _metrics.AdaptivePrefetchTarget = _prefetch.Target;
-                }
+                _metrics.RecordSynthesis(clock.Elapsed, _prefetch.Target);
 
                 if (audio is null)
                 {
-                    lock (_metricsSync) _metrics.SkippedFragments++;
+                    _metrics.RecordSkippedSynthesis();
                     continue;
                 }
 
                 try
                 {
-                    if (WavFormatInspector.TryRead(audio, out var format))
+                    if (WavFormatInspector.TryRead(audio, out var format) &&
+                        _metrics.TryAcceptFormat(format))
                     {
-                        WavFormatInfo first;
-                        lock (_sync)
+                        _metrics.RecordFormatMismatch();
+                        if (!mismatchReported)
                         {
-                            _firstFormat ??= format;
-                            first = _firstFormat.Value;
-                        }
-                        if (first != format)
-                        {
-                            lock (_metricsSync) _metrics.FormatMismatches++;
-                            if (!mismatchReported)
-                            {
-                                mismatchReported = true;
-                                Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
-                                    "Los fragmentos no comparten el mismo formato WAV; cada uno se reproduce de forma independiente.",
-                                    true)));
-                            }
+                            mismatchReported = true;
+                            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                                "Los fragmentos no comparten el mismo formato WAV; cada uno se reproduce de forma independiente.",
+                                true)));
                         }
                     }
 
@@ -531,8 +470,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                     throw;
                 }
 
-                lock (_metricsSync)
-                    _metrics.PrefetchPeak = Math.Max(_metrics.PrefetchPeak, channel.Reader.Count);
+                _metrics.RecordPrefetchPeak(channel.Reader.Count);
             }
         }
         finally
@@ -551,13 +489,13 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         {
             while (await channel.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
             {
-                await WaitWhilePausedAsync(ct).ConfigureAwait(false);
+                await _pauseGate.WaitAsync(ct).ConfigureAwait(false);
 
                 if (channel.Reader.Count == 0 && !_producerCompleted &&
                     _states.StateOf(generation) == PlaybackState.Playing &&
                     _states.TryTransition(generation, PlaybackState.Buffering))
                 {
-                    RaiseStatus(PlaybackState.Buffering, _currentText, _currentFragment, _totalFragments);
+                    RaiseStatus(PlaybackState.Buffering);
                 }
 
                 while (channel.Reader.TryRead(out var fragment))
@@ -568,7 +506,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                     try
                     {
                         ct.ThrowIfCancellationRequested();
-                        await WaitWhilePausedAsync(ct).ConfigureAwait(false);
+                        await _pauseGate.WaitAsync(ct).ConfigureAwait(false);
 
                         _prefetch.OnFragmentConsumed();
 
@@ -576,33 +514,19 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                         if (first)
                         {
                             first = false;
-                            lock (_metricsSync)
-                            {
-                                if (_metrics.TimeToFirstFragment == TimeSpan.Zero && _sessionClock is not null)
-                                    _metrics.TimeToFirstFragment = _sessionClock.Elapsed;
-                            }
+                            _metrics.RecordFirstFragment(_metrics.SessionElapsed);
                         }
                         else if (previousEnd is not null)
                         {
-                            var gap = now - previousEnd.Value;
-                            if (gap < TimeSpan.Zero) gap = TimeSpan.Zero;
-                            _interFragmentSum += gap;
-                            _interFragmentCount++;
-                            if (gap > _maxInterFragmentGap)
-                                _maxInterFragmentGap = gap;
+                            _metrics.RecordInterFragmentGap(now - previousEnd.Value);
                         }
 
-                        lock (_sync)
-                        {
-                            _currentFragment = fragment.Segment.FragmentIndex;
-                            _currentText = fragment.Segment.Text;
-                        }
+                        _cursor.MoveTo(fragment.Segment.FragmentIndex, fragment.Segment.Text);
 
                         if (_states.StateOf(generation) != PlaybackState.Playing)
                             _states.TryTransition(generation, PlaybackState.Playing);
 
-                        RaiseStatus(PlaybackState.Playing, fragment.Segment.Text,
-                            fragment.Segment.FragmentIndex, fragment.Segment.FragmentCount);
+                        RaiseStatus(PlaybackState.Playing);
 
                         var clock = Stopwatch.StartNew();
                         try
@@ -611,8 +535,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                             // Solo un fragmento reproducido correctamente cuenta como
                             // reproducido; un fallo no debe inflar el progreso ni métricas.
                             Interlocked.Increment(ref _played);
-                            lock (_metricsSync)
-                                _metrics.PlayedFragments++;
+                            _metrics.RecordPlayed();
                         }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested)
                         {
@@ -631,12 +554,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                             previousEnd = DateTimeOffset.UtcNow;
                             _prefetch.RecordPlayback(clock.Elapsed);
 
-                            lock (_metricsSync)
-                            {
-                                _metrics.TotalPlaybackTime += clock.Elapsed;
-                                _metrics.ActiveAudioStreamsPeak = Math.Max(
-                                    _metrics.ActiveAudioStreamsPeak, channel.Reader.Count + 1);
-                            }
+                            _metrics.RecordPlayback(clock.Elapsed, channel.Reader.Count + 1);
                         }
                     }
                     finally
@@ -649,28 +567,6 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         catch (OperationCanceledException)
         {
             throw;
-        }
-    }
-
-    /// <summary>Abre la compuerta compartida por productor y consumidor, si está cerrada.</summary>
-    private void ReleasePauseGate()
-    {
-        lock (_sync)
-        {
-            _resumeSignal?.TrySetResult();
-            _resumeSignal = null;
-        }
-    }
-
-    private async Task WaitWhilePausedAsync(CancellationToken ct)
-    {
-        while (true)
-        {
-            TaskCompletionSource? signal;
-            lock (_sync) signal = _resumeSignal;
-            if (signal is null || signal.Task.IsCompleted)
-                return;
-            await signal.Task.WaitAsync(ct).ConfigureAwait(false);
         }
     }
 
@@ -703,9 +599,6 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         catch (ObjectDisposedException) { return TimeSpan.Zero; }
     }
 
-    private double Fraction() =>
-        _totalFragments == 0 ? 0 : Math.Min(1.0, (double)(_currentFragment + 1) / _totalFragments);
-
     /// <summary>
     /// Si la cancelación la originó el token del llamador (no StopAsync), nadie ha
     /// detenido la salida nativa. Se hace aquí sin esperar a este propio worker,
@@ -733,16 +626,21 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
     {
         Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, message, false, exception)));
         if (_states.TryTransition(generation, PlaybackState.Error))
-            RaiseStatus(PlaybackState.Error, _currentText, _currentFragment, _totalFragments, null, null, message);
+            RaiseStatus(PlaybackState.Error, message: message);
     }
 
-    private void RaiseStatus(PlaybackState state, string text, int current, int total,
-        TimeSpan? position = null, TimeSpan? duration = null, string? message = null)
+    /// <summary>
+    /// Publica una instantánea coherente del cursor. El texto puede sobrescribirse
+    /// (por ejemplo, al detenerse); el resto de campos se leen de una sola vez.
+    /// </summary>
+    private void RaiseStatus(PlaybackState state, string? text = null, string? message = null)
     {
-        var pos = position ?? (state is PlaybackState.Paused ? _pausedPosition : TimeSpan.Zero);
-        var dur = duration ?? (state is PlaybackState.Paused ? _pausedDuration : TimeSpan.Zero);
+        var (current, total, currentText) = _cursor.Snapshot();
+        var (pos, dur) = state == PlaybackState.Paused
+            ? _cursor.PausedPosition()
+            : OutputPosition(state);
         Safe(() => StatusChanged?.Invoke(this, new PlaybackStatus(state, current, total,
-            total == 0 ? 0 : Math.Min(1.0, (double)(current + 1) / total), text, message, pos, dur)));
+            PlaybackProgress.Fraction(current, total), text ?? currentText, message, pos, dur)));
     }
 
     /// <summary>Un suscriptor que lanza no debe romper la máquina de estados ni el worker.</summary>
@@ -751,9 +649,6 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         try { action(); }
         catch { /* un suscriptor no rompe el motor */ }
     }
-
-    private static TaskCompletionSource NewTcs() =>
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private sealed record PreparedFragment(TextSegment Segment, Stream Audio);
 
