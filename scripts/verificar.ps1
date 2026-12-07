@@ -47,11 +47,9 @@ $projectsWithLock = @(
     'tests\Lector.Cli.Tests\Lector.Cli.Tests.csproj'
 )
 
-# DOC-2: -warnaserror queda preparado pero desactivado mientras persista CS8604 en
-# src/Lector.Infrastructure/Adapters/PreferencesStoreAdapter.cs:21 (INF-2).
-# Activar la linea siguiente cuando ese archivo este corregido:
-# $warningArgs = @('-warnaserror')
-$warningArgs = @()
+# DOC-2: -warnaserror queda activo: INF-2 (CS8604 en PreferencesStoreAdapter)
+# se corrigio haciendo que LocalStore.SetSetting acepte object? sin suprimir con '!'.
+$warningArgs = @('-warnaserror')
 # --locked-mode solo es valido en `dotnet restore`; la restauracion bloqueada ya
 # se ejecuta arriba para los siete proyectos con lock file.
 $buildArgs = @('-v', 'minimal', '--no-restore') + $warningArgs
@@ -75,27 +73,60 @@ Invoke-VerificationStep 'Compilacion de infraestructura' $infraBuildArgs
 $cliBuildArgs = @('build', (Join-Path $root 'src\Lector.Cli\Lector.Cli.csproj')) + $buildArgs
 Invoke-VerificationStep 'Compilacion de la consola (CLI)' $cliBuildArgs
 
+# La app MAUI se compila cuando el entorno tiene sus dependencias. En este equipo
+# se instalaron sin administrador en el perfil del usuario (JDK 17 + Android SDK).
+$appProject = Join-Path $root 'src\Lector.App\Lector.App.csproj'
+$androidSdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+$jdk = Join-Path $env:LOCALAPPDATA 'Microsoft\jdk-17'
+
+if (Test-Path $appProject) {
+    if ([System.Environment]::OSVersion.Platform -eq 'Win32NT') {
+        Invoke-VerificationStep 'Compilacion de Lector.App (Windows)' @(
+            'build', $appProject, '-f', 'net10.0-windows10.0.19041.0',
+            '-c', 'Debug', '-v', 'minimal', '-warnaserror')
+    }
+
+    if ((Test-Path $androidSdk) -and (Test-Path $jdk)) {
+        $env:JAVA_HOME = $jdk
+        $env:ANDROID_HOME = $androidSdk
+        $env:ANDROID_SDK_ROOT = $androidSdk
+        $env:PATH = "$(Join-Path $jdk 'bin');$(Join-Path $androidSdk 'platform-tools');" +
+            "$(Join-Path $androidSdk 'cmdline-tools\19.0\bin');$env:PATH"
+        Invoke-VerificationStep 'Compilacion de Lector.App (Android)' @(
+            'build', $appProject, '-f', 'net10.0-android',
+            '-c', 'Debug', '-v', 'minimal', '-warnaserror')
+    }
+    else {
+        Write-Host 'AVISO: Lector.App (Android) omitida: faltan Android SDK o JDK 17.' -ForegroundColor Yellow
+    }
+}
+
 $resultsDir = Join-Path $root 'TestResults'
 
-Invoke-VerificationStep 'Pruebas del nucleo' @(
+# Un test bloqueado debe fallar con diagnóstico (secuencia de blame), no dejar
+# colgada la verificación ni un posible CI.
+$testArgs = @('--blame-hang', '--blame-hang-timeout', '120s', '--blame-hang-dump-type', 'none')
+
+Invoke-VerificationStep 'Pruebas del nucleo' (@(
     'test', (Join-Path $root 'tests\Lector.Core.Tests\Lector.Core.Tests.csproj'),
     '-v', 'minimal', '--results-directory', $resultsDir,
-    '--logger', 'trx;LogFileName=Lector.Core.Tests.trx')
+    '--logger', 'trx;LogFileName=Lector.Core.Tests.trx') + $testArgs)
 
-Invoke-VerificationStep 'Pruebas de infraestructura' @(
+Invoke-VerificationStep 'Pruebas de infraestructura' (@(
     'test', (Join-Path $root 'tests\Lector.Infrastructure.Tests\Lector.Infrastructure.Tests.csproj'),
     '-v', 'minimal', '--results-directory', $resultsDir,
-    '--logger', 'trx;LogFileName=Lector.Infrastructure.Tests.trx')
+    '--logger', 'trx;LogFileName=Lector.Infrastructure.Tests.trx') + $testArgs)
 
-Invoke-VerificationStep 'Pruebas de la consola (CLI)' @(
+Invoke-VerificationStep 'Pruebas de la consola (CLI)' (@(
     'test', (Join-Path $root 'tests\Lector.Cli.Tests\Lector.Cli.Tests.csproj'),
     '-v', 'minimal', '--results-directory', $resultsDir,
-    '--logger', 'trx;LogFileName=Lector.Cli.Tests.trx')
+    '--logger', 'trx;LogFileName=Lector.Cli.Tests.trx') + $testArgs)
 
 Invoke-VerificationStep 'Cargas de trabajo instaladas (para compilacion MAUI)' @('workload', 'list')
 
-# ADR-0001:31 prohibe que la UI acceda directamente a Infrastructure. MAUI no se
-# compila en este entorno, asi que se comprueba por codigo fuente.
+# ADR-0001:31 prohibe que la UI acceda directamente a Infrastructure. La app se
+# compila arriba cuando el entorno tiene workloads/JDK; este guard comprueba además
+# por código fuente que ningún archivo fuera del composition root dependa de Infrastructure.
 # DOC-2: ya no se mira solo ViewModels: se recorre todo src/Lector.App (Views/,
 # Speech/, Platforms/, etc.) salvo MauiProgram.cs, composition root legitimo.
 function Assert-LayerBoundaries {
