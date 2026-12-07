@@ -72,6 +72,53 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public void SetSettings_IsAtomicWhenOneWriteFails()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+
+        // La segunda clave no se puede serializar: la transacción debe deshacer
+        // también la primera fila, que ya se había insertado.
+        Assert.ThrowsAny<Exception>(() =>
+            store.SetSettings(("valida", 1), ("rota", new CyclicSetting())));
+
+        Assert.Null(store.GetSetting<int?>("valida"));
+    }
+
+    [Fact]
+    public void DeleteSettings_RemovesAllKeysInOneTransaction()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        store.SetSettings(("a", 1), ("b", 2), ("c", 3));
+
+        store.DeleteSettings("a", "b");
+
+        Assert.Null(store.GetSetting<int?>("a"));
+        Assert.Null(store.GetSetting<int?>("b"));
+        Assert.Equal(3, store.GetSetting<int>("c"));
+    }
+
+    [Fact]
+    public async Task Store_SupportsConcurrentReadsAndWrites()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+
+        var writers = Enumerable.Range(0, 8).Select(worker => Task.Run(() =>
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                store.SetSetting($"clave-{worker}", i);
+                Assert.Equal(i, store.GetSetting<int>($"clave-{worker}"));
+                _ = store.GetDocuments();
+            }
+        }));
+
+        await Task.WhenAll(writers);
+
+        for (var worker = 0; worker < 8; worker++)
+            Assert.Equal(9, store.GetSetting<int>($"clave-{worker}"));
+    }
+
+    [Fact]
     public void ImportBudget_AppendLine_ChargesExactlyTheAppendedCharacters()
     {
         var budget = new ImportBudget(100);
@@ -804,6 +851,71 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public async Task VerificationCache_ExpiresWithInjectedClock()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store, clock);
+        var engine = new FakeEngine("local", false, true);
+        manager.RegisterEngine(engine);
+        var voice = new SpeechVoice("x", "X", "es-ES", "X", true, EngineId: "local");
+
+        Assert.True(await manager.IsAvailableOfflineAsync(voice, engine));
+        clock.Advance(TimeSpan.FromMinutes(9));
+        Assert.True(await manager.IsAvailableOfflineAsync(voice, engine));
+        clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.True(await manager.IsAvailableOfflineAsync(voice, engine));
+
+        // La tercera llamada cae fuera del TTL de 10 minutos y vuelve a sintetizar.
+        Assert.Equal(2, engine.SynthesisCalls);
+    }
+
+    [Fact]
+    public async Task VoiceManager_SerializesOverlappingProbesForSameEngine()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var engine = new FakeEngine("local", false, true,
+            synthesisDelay: TimeSpan.FromMilliseconds(120));
+        manager.RegisterEngine(engine);
+        var voice = new SpeechVoice("x", "X", "es-ES", "X", true, EngineId: "local");
+
+        var results = await Task.WhenAll(
+            manager.IsAvailableOfflineAsync(voice, engine),
+            manager.IsAvailableOfflineAsync(voice, engine));
+
+        Assert.All(results, result => Assert.True(result));
+        Assert.Equal(1, engine.MaxConcurrentSynthesis);
+        // La segunda espera a la primera y reutiliza su resultado cacheado.
+        Assert.Equal(1, engine.SynthesisCalls);
+    }
+
+    [Fact]
+    public async Task SelectVoice_WaitsForOngoingVerification()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var engine = new FakeEngine("local", false, true,
+            synthesisDelay: TimeSpan.FromMilliseconds(150));
+        manager.RegisterEngine(engine);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.OnSynthesisStarted = () => started.TrySetResult();
+        var other = new SpeechVoice("otra", "Otra", "es-ES", "Otra", true, EngineId: "local");
+        var availability = new VoiceAvailability(other, "local", true, "Prueba",
+            VoiceAvailabilityState.VerifiedOffline, null, true, true, false);
+
+        var voicesTask = manager.GetVoicesAsync();
+        await started.Task;
+        await manager.SelectAvailableAsync(availability, requireVerified: true, persist: false);
+
+        var voices = await voicesTask;
+        Assert.True(Assert.Single(voices).IsAvailableOffline);
+        // La selección se aplica después de la prueba y de restaurar su estado;
+        // sin la compuerta, la restauración posterior pisaría la voz elegida.
+        Assert.Equal("otra", engine.CurrentVoiceId);
+    }
+
+    [Fact]
     public async Task SelectDefaultAsync_UnknownVoice_ThrowsInformativeError()
     {
         using var store = new LocalStore(TempFile(".db"));
@@ -1051,6 +1163,22 @@ public class InfrastructureTests
                 """<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><manifest><item id="c1" href="cap1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"""),
             ("OEBPS/cap1.xhtml", xhtml));
 
+    private sealed class CyclicSetting
+    {
+        public CyclicSetting Self => this;
+    }
+
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _utcNow;
+
+        public FakeTimeProvider(DateTimeOffset utcNow) => _utcNow = utcNow;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public void Advance(TimeSpan delta) => _utcNow += delta;
+    }
+
 #pragma warning disable CS0067 // eventos exigidos por ISpeechEngine y no consumidos en la prueba
     private sealed class FakeEngine : ISpeechEngine, ISpeechEngineStateKeeper
     {
@@ -1062,6 +1190,7 @@ public class InfrastructureTests
         private readonly Exception? _synthesisError;
         private readonly TimeSpan _synthesisDelay;
         private readonly byte[] _audioBytes;
+        private int _activeSynthesis;
 
         public FakeEngine(string id, bool requiresInternet, bool isOfflineVoice, bool works = true,
             bool duplicateVoice = false, bool failEnumeration = false,
@@ -1089,9 +1218,11 @@ public class InfrastructureTests
         public double Volume { get; private set; } = 1.0;
         public double Pitch { get; private set; } = 1.0;
         public int SynthesisCalls { get; private set; }
+        public int MaxConcurrentSynthesis { get; private set; }
         public int EnumerationCalls { get; private set; }
         public List<string> SelectedVoices { get; } = new();
         public List<SpeechEngineState> RestoredStates { get; } = new();
+        public Action? OnSynthesisStarted { get; set; }
 
         public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
         {
@@ -1119,12 +1250,22 @@ public class InfrastructureTests
         {
             ct.ThrowIfCancellationRequested();
             SynthesisCalls++;
-            if (_synthesisError is not null)
-                throw _synthesisError;
-            if (_synthesisDelay > TimeSpan.Zero)
-                await Task.Delay(_synthesisDelay, ct).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
-            return new MemoryStream(_works ? _audioBytes : Array.Empty<byte>());
+            var active = Interlocked.Increment(ref _activeSynthesis);
+            MaxConcurrentSynthesis = Math.Max(MaxConcurrentSynthesis, active);
+            OnSynthesisStarted?.Invoke();
+            try
+            {
+                if (_synthesisError is not null)
+                    throw _synthesisError;
+                if (_synthesisDelay > TimeSpan.Zero)
+                    await Task.Delay(_synthesisDelay, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                return new MemoryStream(_works ? _audioBytes : Array.Empty<byte>());
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeSynthesis);
+            }
         }
 
         public Task SpeakAsync(SpeechRequest request, CancellationToken ct = default) => Task.CompletedTask;

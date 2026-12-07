@@ -138,11 +138,15 @@ public class SegmenterAndPlaybackTests
     public async Task Playback_StopCancelsPromptly()
     {
         var engine = new FakeSpeechEngine();
-        var output = new FakeAudioOutput { PlayDelay = TimeSpan.FromMilliseconds(20) };
+        // Una reproducción de 200 ms por fragmento garantiza que la sesión sigue
+        // activa al detener: con 20 ms la lectura podía terminar antes del Stop y
+        // el estado final era Completed, no Stopped.
+        var output = new FakeAudioOutput { PlayDelay = TimeSpan.FromMilliseconds(200) };
         var playback = new SpeechPlaybackEngine(engine, output);
 
         await playback.PlayAsync(new PlaybackRequest(string.Join(' ', Enumerable.Repeat("texto", 200))));
-        await Task.Delay(30);
+        await WaitForStateAsync(playback, PlaybackState.Playing);
+        await WaitForConditionAsync(() => output.Played.Count >= 1, "No empezó la reproducción.");
         await playback.StopAsync();
 
         Assert.Equal(PlaybackState.Stopped, playback.State);
@@ -209,18 +213,33 @@ public class SegmenterAndPlaybackTests
     }
 
     [Fact]
+    public async Task DirectPlayback_UnrelatedCancellationIsTerminalWithoutRetryOrReport()
+    {
+        using var unrelated = new CancellationTokenSource();
+        unrelated.Cancel();
+        var engine = new FakeSpeechEngine
+        {
+            SpeakException = new OperationCanceledException("cancelación del motor", unrelated.Token)
+        };
+        var playback = new DirectSpeechPlaybackEngine(engine);
+        var errors = new List<string>();
+        playback.ErrorOccurred += (_, e) => errors.Add(e.Message);
+
+        await playback.PlayAsync(new PlaybackRequest("uno dos tres"));
+        await WaitForStateAsync(playback, PlaybackState.Failed);
+
+        // Solo un intento: una cancelación ajena no se reintenta ni se reporta.
+        Assert.Single(engine.SpokenTexts);
+        Assert.Empty(errors);
+        await playback.DisposeAsync();
+    }
+
+    [Fact]
     public async Task DirectPlayback_StopAndResumeConcurrently_NeverPublishesPlayingAfterStopped()
     {
         var engine = new FakeSpeechEngine { SpeakDelay = TimeSpan.FromMilliseconds(200) };
-        // StopAsync queda retenido justo después de pasar a Stopping: es la ventana
-        // exacta en la que un Resume concurrente publicaba Playing por error.
         var stopEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        engine.OnStop = () =>
-        {
-            stopEntered.TrySetResult();
-            releaseStop.Task.GetAwaiter().GetResult();
-        };
 
         var playback = new DirectSpeechPlaybackEngine(engine);
         var states = new List<PlaybackState>();
@@ -229,6 +248,19 @@ public class SegmenterAndPlaybackTests
         await playback.PlayAsync(new PlaybackRequest(
             string.Join(' ', Enumerable.Repeat("palabra", 40)), MaxFragmentLength: 60));
         await WaitForConditionAsync(() => engine.SpokenTexts.Count >= 1, "No empezó la reproducción.");
+
+        // El hook se instala después del primer PlayAsync: ese arranque llama a
+        // StopAsync internamente y, con OnStop ya puesto, el test quedaría
+        // bloqueado esperando una liberación que solo ocurre más abajo.
+        // A partir de aquí, StopAsync queda retenido justo después de pasar a
+        // Stopping: es la ventana exacta en la que un Resume concurrente
+        // publicaba Playing por error.
+        engine.OnStop = () =>
+        {
+            stopEntered.TrySetResult();
+            releaseStop.Task.GetAwaiter().GetResult();
+        };
+
         await playback.PauseAsync();
         Assert.Equal(PlaybackState.Paused, playback.State);
 
@@ -363,6 +395,7 @@ public class SegmenterAndPlaybackTests
         public int MaxConcurrentSpeak { get; private set; }
         public int FailuresRemaining { get; set; }
         public int SpeakFailuresRemaining { get; set; }
+        public Exception? SpeakException { get; set; }
         public TimeSpan SynthesisDelay { get; set; } = TimeSpan.FromMilliseconds(1);
         public TimeSpan SpeakDelay { get; set; } = TimeSpan.FromMilliseconds(1);
         public List<string> SpokenTexts { get; } = new();
@@ -409,6 +442,8 @@ public class SegmenterAndPlaybackTests
             try
             {
                 lock (SpokenTexts) SpokenTexts.Add(request.Text);
+                if (SpeakException is not null)
+                    throw SpeakException;
                 if (SpeakFailuresRemaining > 0)
                 {
                     SpeakFailuresRemaining--;

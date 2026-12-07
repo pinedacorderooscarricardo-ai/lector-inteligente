@@ -13,7 +13,7 @@ public class SynthesisRetryTests
         var errors = new List<SpeechError>();
         var retry = new SynthesisRetry(engine, 2, errors.Add);
 
-        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0, 1);
+        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0);
 
         Assert.NotNull(audio);
         Assert.Equal(1, engine.Attempts);
@@ -27,7 +27,7 @@ public class SynthesisRetryTests
         var errors = new List<SpeechError>();
         var retry = new SynthesisRetry(engine, 2, errors.Add);
 
-        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0, 1);
+        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0);
 
         Assert.NotNull(audio);
         Assert.Equal(3, engine.Attempts);
@@ -43,13 +43,14 @@ public class SynthesisRetryTests
         var errors = new List<SpeechError>();
         var retry = new SynthesisRetry(engine, 2, errors.Add);
 
-        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 2, 7);
+        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 2);
 
         Assert.Null(audio);
         Assert.Equal(3, engine.Attempts);
         Assert.Equal(3, errors.Count);
         Assert.False(errors[^1].IsRecoverable);
-        Assert.Contains("lectura 7", errors[^1].Message);
+        // El número de generación es un detalle interno: no debe filtrarse al usuario.
+        Assert.DoesNotContain("lectura", errors[^1].Message);
         Assert.Contains("fragmento 3", errors[^1].Message);
     }
 
@@ -62,7 +63,7 @@ public class SynthesisRetryTests
         using var cts = new System.Threading.CancellationTokenSource();
         cts.Cancel();
 
-        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0, 1, cts.Token);
+        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0, cts.Token);
 
         Assert.Null(audio);
         Assert.Equal(0, engine.Attempts);
@@ -84,7 +85,7 @@ public class SynthesisRetryTests
         var retry = new SynthesisRetry(engine, 3, errors.Add);
         using var caller = new System.Threading.CancellationTokenSource();
 
-        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0, 1, caller.Token);
+        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0, caller.Token);
 
         Assert.Null(audio);
         Assert.Equal(1, engine.Attempts);

@@ -41,6 +41,17 @@ public class AdapterTests
     }
 
     [Fact]
+    public async Task PreferencesStoreAdapter_PersistsNullWithoutThrowing()
+    {
+        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
+        var adapter = new PreferencesStoreAdapter(store);
+
+        await adapter.SetAsync<string?>("SinValor", null);
+
+        Assert.Null(adapter.Get<string>("SinValor"));
+    }
+
+    [Fact]
     public async Task PreferencesStoreAdapter_WriteFailureIsObservable()
     {
         var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db");

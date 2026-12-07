@@ -26,4 +26,17 @@ public class LayerBoundariesTests
         Assert.True(leaked.Length == 0,
             $"Tipos de Shared redefinidos en Infrastructure: {string.Join(", ", leaked)}");
     }
+
+    [Fact]
+    public void Core_DoesNotExposePlatformSpecificAudioContracts()
+    {
+        var core = typeof(ISpeechEngine).Assembly;
+
+        var platformContracts = core.GetExportedTypes()
+            .Where(type => type.Name == "IPlatformAudioSynthesizer")
+            .Select(type => type.FullName!)
+            .ToArray();
+
+        Assert.Empty(platformContracts);
+    }
 }
