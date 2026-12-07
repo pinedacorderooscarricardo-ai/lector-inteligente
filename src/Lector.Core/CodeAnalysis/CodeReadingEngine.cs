@@ -126,9 +126,9 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
         lock (_cacheGate)
             analyzer = _analyzers.TryGetValue(language, out var specialized) ? specialized : _fallbackAnalyzer;
 
-        // Se evita detectar dos veces el mismo lenguaje dentro del analizador.
-        var analysisOptions = options.Clone();
-        analysisOptions.Language = language;
+        // Se evita detectar dos veces el mismo lenguaje dentro del analizador. El
+        // registro inmutable garantiza que las opciones del llamador no cambian.
+        var analysisOptions = options with { Language = language };
         var statements = analyzer.Analyze(source, analysisOptions);
 
         var notes = new List<ProcessingNote>();
@@ -185,9 +185,12 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
 
         // Modo técnico: contenido original, símbolos precisos y sin explicaciones inventadas.
         var tokens = SourceLexer.Tokenize(statement.Original.TrimEnd(';'), language);
-        var text = ExpressionNarrator.NarrateTokens(tokens, options.Culture, new NarrationPolicy(
-            options.ReadStrings, SymbolMode.Verbatim, options.SymbolExceptions,
-            IdentifierPronunciation.Verbatim));
+        var text = ExpressionNarrator.NarrateTokens(tokens, options.Culture,
+            NarrationPolicy.FromOptions(options) with
+            {
+                SymbolMode = SymbolMode.Verbatim,
+                IdentifierStyle = IdentifierPronunciation.Verbatim
+            });
         if (options.ReadComments && !string.IsNullOrWhiteSpace(statement.CommentTail))
             text += $" {statement.CommentTail}";
         return text;

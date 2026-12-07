@@ -1,4 +1,5 @@
 using System.Text;
+using Lector.Core.Configuration;
 using Lector.Core.SymbolProcessing;
 using Lector.Core.TextProcessing;
 using Lector.Shared.Enums;
@@ -10,7 +11,16 @@ internal sealed record NarrationPolicy(
     bool ReadStrings = true,
     SymbolMode SymbolMode = SymbolMode.Interpret,
     IReadOnlySet<string>? SymbolExceptions = null,
-    IdentifierPronunciation IdentifierStyle = IdentifierPronunciation.Natural);
+    IdentifierPronunciation IdentifierStyle = IdentifierPronunciation.Natural)
+{
+    /// <summary>Única fábrica: evita que cada narrador reconstruya la política a mano.</summary>
+    public static NarrationPolicy FromOptions(CodeReadingOptions options) =>
+        new(options.ReadStrings, options.SymbolMode, options.SymbolExceptions,
+            options.IdentifierStyle);
+
+    /// <summary>Política histórica para expresiones sin opciones del usuario.</summary>
+    public static NarrationPolicy Default { get; } = new();
+}
 
 /// <summary>
 /// Convierte operadores, símbolos e identificadores en palabras habladas. Trabaja sobre
@@ -78,7 +88,7 @@ public static class ExpressionNarrator
     {
         if (string.IsNullOrWhiteSpace(expression)) return string.Empty;
         var tokens = SourceLexer.Tokenize(expression, "generic");
-        return TextNormalization.CollapseWhitespace(NarrateTokens(tokens, culture, new NarrationPolicy()));
+        return TextNormalization.CollapseWhitespace(NarrateTokens(tokens, culture, NarrationPolicy.Default));
     }
 
     /// <summary>Palabra hablada de un operador, o el símbolo original si no se conoce.</summary>

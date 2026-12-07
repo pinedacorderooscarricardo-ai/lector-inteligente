@@ -361,8 +361,48 @@ internal static class CodeStructureParser
             return new ParsedStatement(span.Line, span.Text, "type", tokens,
                 Name: tokens[1].Text);
 
-        // SQL. 'WITH' solo inicia SQL cuando va seguido de otra sentencia SQL
-        // (WITH cte AS (...)); en Python abre un bloque ('with open(...) as f:').
+        if (TrySql(span, tokens) is { } sql)
+            return sql;
+
+        if (TryHtml(span, tokens, language) is { } html)
+            return html;
+
+        if (TryCss(span, tokens, language) is { } css)
+            return css;
+
+        // JSON: se conserva cada par clave/valor del objeto o arreglo.
+        if (language == "json")
+            return new ParsedStatement(span.Line, span.Text, "json", tokens);
+
+        if (TryAssignment(span, tokens) is { } assignment)
+            return assignment;
+
+        if (TryCall(tokens, out var callName, out var args))
+            return new ParsedStatement(span.Line, span.Text, "call", tokens,
+                Name: callName, ValueTokens: args);
+
+        // Comandos de shell sin paréntesis: 'echo "hola"', 'set -e', 'cd /ruta'.
+        if (language == "bash" && first.Kind is CodeTokenKind.Identifier or CodeTokenKind.Keyword)
+            return new ParsedStatement(span.Line, span.Text, "call", tokens,
+                Name: first.Text, ValueTokens: Slice(tokens, 1, tokens.Count));
+
+        // Comandos PHP habituales que no usan paréntesis.
+        if (language == "php" && first.Kind is CodeTokenKind.Identifier or CodeTokenKind.Keyword &&
+            (first.IsWord("echo") || first.IsWord("print")))
+            return new ParsedStatement(span.Line, span.Text, "call", tokens,
+                Name: first.Text, ValueTokens: Slice(tokens, 1, tokens.Count));
+
+        // Reserva: se conserva el contenido original sin inventar una estructura.
+        return new ParsedStatement(span.Line, span.Text, "fallback", tokens, WasFallback: true);
+    }
+
+    /// <summary>
+    /// Reconoce sentencias SQL. 'WITH' solo inicia SQL cuando va seguido de otra
+    /// sentencia SQL (WITH cte AS (...)); en Python abre un bloque.
+    /// </summary>
+    private static ParsedStatement? TrySql(CodeStatementSpan span, IReadOnlyList<CodeToken> tokens)
+    {
+        var first = tokens[0];
         if (first.IsWord("with"))
         {
             var asIndex = FindIndex(tokens, t => t.IsWord("as"));
@@ -378,7 +418,17 @@ internal static class CodeStructureParser
             return new ParsedStatement(span.Line, span.Text, "sql", tokens,
                 SqlText: span.Text.Trim().TrimEnd(';'));
 
-        // Etiquetas HTML/XML, con atributos, contenido en la misma línea y cierre.
+        return null;
+    }
+
+    /// <summary>
+    /// Etiquetas HTML/XML con atributos, contenido en la misma línea y cierre. También
+    /// reconoce pares clave/valor de documentos HTML/XML.
+    /// </summary>
+    private static ParsedStatement? TryHtml(CodeStatementSpan span, IReadOnlyList<CodeToken> tokens,
+        string? language)
+    {
+        var first = tokens[0];
         if (first.Is("<") && tokens.Count > 1 &&
             (tokens[1].Kind == CodeTokenKind.Identifier || (tokens[1].Is("/") && tokens.Count > 2)))
         {
@@ -411,30 +461,6 @@ internal static class CodeStructureParser
                 HasClosingTag: hasClosingTag, SelfClosing: selfClosing);
         }
 
-        // Hojas de estilo: at-rules, selectores y declaraciones.
-        if (language == "css")
-        {
-            if (first.Is("@") && tokens.Count > 1)
-                return new ParsedStatement(span.Line, span.Text, "at-rule", tokens,
-                    Name: tokens[1].Text,
-                    Value: Join(Slice(tokens, 2, tokens.Count)).TrimEnd('{').Trim());
-            var openBrace = FindIndex(tokens, t => t.Is("{"));
-            if (openBrace > 0)
-                return new ParsedStatement(span.Line, span.Text, "selector", tokens,
-                    Name: span.Text[..Math.Max(0, tokens[openBrace].Start - tokens[0].Start)].Trim());
-            var cssColon = FindIndex(tokens, t => t.Is(":"));
-            if (cssColon > 0)
-                return new ParsedStatement(span.Line, span.Text, "property", tokens,
-                    Name: Join(Slice(tokens, 0, cssColon)).Trim(),
-                    ValueTokens: Slice(tokens, cssColon + 1, tokens.Count)
-                        .TakeWhile(t => !t.Is(";") && !t.Is(",")).ToArray());
-        }
-
-        // JSON: se conserva cada par clave/valor del objeto o arreglo.
-        if (language == "json")
-            return new ParsedStatement(span.Line, span.Text, "json", tokens);
-
-        // Propiedades CSS y pares clave/valor JSON.
         if (language is "html" or "xml" &&
             FindIndex(tokens, t => t.Is(":")) is var colon && colon > 0)
         {
@@ -446,40 +472,54 @@ internal static class CodeStructureParser
                     .TakeWhile(t => !t.Is(";") && !t.Is(",")).ToArray());
         }
 
-        // Declaraciones de variables, asignaciones y llamadas.
+        return null;
+    }
+
+    /// <summary>Hojas de estilo: at-rules, selectores y declaraciones.</summary>
+    private static ParsedStatement? TryCss(CodeStatementSpan span, IReadOnlyList<CodeToken> tokens,
+        string? language)
+    {
+        if (language != "css")
+            return null;
+
+        var first = tokens[0];
+        if (first.Is("@") && tokens.Count > 1)
+            return new ParsedStatement(span.Line, span.Text, "at-rule", tokens,
+                Name: tokens[1].Text,
+                Value: Join(Slice(tokens, 2, tokens.Count)).TrimEnd('{').Trim());
+        var openBrace = FindIndex(tokens, t => t.Is("{"));
+        if (openBrace > 0)
+            return new ParsedStatement(span.Line, span.Text, "selector", tokens,
+                Name: span.Text[..Math.Max(0, tokens[openBrace].Start - tokens[0].Start)].Trim());
+        var cssColon = FindIndex(tokens, t => t.Is(":"));
+        if (cssColon > 0)
+            return new ParsedStatement(span.Line, span.Text, "property", tokens,
+                Name: Join(Slice(tokens, 0, cssColon)).Trim(),
+                ValueTokens: Slice(tokens, cssColon + 1, tokens.Count)
+                    .TakeWhile(t => !t.Is(";") && !t.Is(",")).ToArray());
+
+        return null;
+    }
+
+    /// <summary>Declaraciones de variables y asignaciones.</summary>
+    private static ParsedStatement? TryAssignment(CodeStatementSpan span,
+        IReadOnlyList<CodeToken> tokens)
+    {
         var assignIndex = FindIndex(tokens, t => t.Kind == CodeTokenKind.Operator &&
             AssignmentOperators.Contains(t.Text));
-        if (assignIndex > 0)
-        {
-            var left = Slice(tokens, 0, assignIndex);
-            var right = Slice(tokens, assignIndex + 1, tokens.Count);
-            var op = tokens[assignIndex].Text;
+        if (assignIndex <= 0)
+            return null;
 
-            if (TryVariable(left, out var name, out var typeName, out var valueStart))
-                return new ParsedStatement(span.Line, span.Text, "variable", tokens,
-                    Name: name, TypeName: typeName, ValueTokens: Slice(right, valueStart, right.Count));
+        var left = Slice(tokens, 0, assignIndex);
+        var right = Slice(tokens, assignIndex + 1, tokens.Count);
+        var op = tokens[assignIndex].Text;
 
-            return new ParsedStatement(span.Line, span.Text, "assignment", tokens,
-                Target: Join(left), Operator: op, ValueTokens: right);
-        }
+        if (TryVariable(left, out var name, out var typeName, out var valueStart))
+            return new ParsedStatement(span.Line, span.Text, "variable", tokens,
+                Name: name, TypeName: typeName, ValueTokens: Slice(right, valueStart, right.Count));
 
-        if (TryCall(tokens, out var callName, out var args))
-            return new ParsedStatement(span.Line, span.Text, "call", tokens,
-                Name: callName, ValueTokens: args);
-
-        // Comandos de shell sin paréntesis: 'echo "hola"', 'set -e', 'cd /ruta'.
-        if (language == "bash" && first.Kind is CodeTokenKind.Identifier or CodeTokenKind.Keyword)
-            return new ParsedStatement(span.Line, span.Text, "call", tokens,
-                Name: first.Text, ValueTokens: Slice(tokens, 1, tokens.Count));
-
-        // Comandos PHP habituales que no usan paréntesis.
-        if (language == "php" && first.Kind is CodeTokenKind.Identifier or CodeTokenKind.Keyword &&
-            (first.IsWord("echo") || first.IsWord("print")))
-            return new ParsedStatement(span.Line, span.Text, "call", tokens,
-                Name: first.Text, ValueTokens: Slice(tokens, 1, tokens.Count));
-
-        // Reserva: se conserva el contenido original sin inventar una estructura.
-        return new ParsedStatement(span.Line, span.Text, "fallback", tokens, WasFallback: true);
+        return new ParsedStatement(span.Line, span.Text, "assignment", tokens,
+            Target: Join(left), Operator: op, ValueTokens: right);
     }
 
     private static string TextBetween(CodeStatementSpan span, CodeToken from, CodeToken to)

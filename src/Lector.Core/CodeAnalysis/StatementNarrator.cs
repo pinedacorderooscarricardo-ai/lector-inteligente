@@ -17,8 +17,7 @@ internal static class StatementNarrator
             return new CodeStatement(statement.Line, statement.Original, string.Empty, string.Empty,
                 statement.Kind, statement.WasFallback, statement.Depth, statement.CommentTail);
 
-        var policy = new NarrationPolicy(options.ReadStrings, options.SymbolMode,
-            options.SymbolExceptions, options.IdentifierStyle);
+        var policy = NarrationPolicy.FromOptions(options);
 
         var expression = ExpressionNarrator.NarrateTokens(statement.ValueTokens ?? Array.Empty<CodeToken>(),
             options.Culture, policy);
@@ -333,8 +332,7 @@ internal static class StatementNarrator
     private static string NarrateHtml(ParsedStatement statement, CodeReadingOptions options, bool spanish)
     {
         var culture = options.Culture;
-        var policy = new NarrationPolicy(options.ReadStrings, options.SymbolMode,
-            options.SymbolExceptions, options.IdentifierStyle);
+        var policy = NarrationPolicy.FromOptions(options);
         var language = options.Language ?? "html";
         var tag = statement.Tag ?? string.Empty;
         if (statement.IsClosingTag)
@@ -370,8 +368,7 @@ internal static class StatementNarrator
         var close = Array.FindLastIndex(tokens.ToArray(), t => t.Is("}"));
         if (close <= open) close = tokens.Count;
 
-        var policy = new NarrationPolicy(options.ReadStrings, options.SymbolMode,
-            options.SymbolExceptions, options.IdentifierStyle);
+        var policy = NarrationPolicy.FromOptions(options);
         var declarations = new List<string>();
         var start = open + 1;
         for (var i = start; i <= close; i++)
@@ -395,8 +392,7 @@ internal static class StatementNarrator
     private static string NarrateJson(ParsedStatement statement, CodeReadingOptions options)
     {
         var culture = options.Culture;
-        var policy = new NarrationPolicy(options.ReadStrings, options.SymbolMode,
-            options.SymbolExceptions, options.IdentifierStyle);
+        var policy = NarrationPolicy.FromOptions(options);
         var tokens = statement.Tokens;
         var start = 0;
         var end = tokens.Count;
@@ -438,8 +434,10 @@ internal static class StatementNarrator
 
     private static string SqlText(ParsedStatement statement, CodeReadingOptions options)
     {
-        var policy = new NarrationPolicy(options.ReadStrings, options.SymbolMode,
-            options.SymbolExceptions, IdentifierPronunciation.Verbatim);
+        var policy = NarrationPolicy.FromOptions(options) with
+        {
+            IdentifierStyle = IdentifierPronunciation.Verbatim
+        };
         var tokens = statement.Tokens.Select(t => t.Is("*")
             ? new CodeToken(CodeTokenKind.Identifier,
                 options.Culture == ProcessingCulture.Spanish ? "asterisco" : "asterisk", t.Line, t.Start, t.End)
