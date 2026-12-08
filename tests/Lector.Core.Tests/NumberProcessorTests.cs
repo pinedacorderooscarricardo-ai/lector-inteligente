@@ -45,6 +45,14 @@ public class NumberProcessorTests
     }
 
     [Fact]
+    public void ConvertsEnglishPercent()
+    {
+        var result = _processor.Process("50%",
+            new NumberProcessingOptions { Culture = ProcessingCulture.English });
+        Assert.Equal("fifty percent", result);
+    }
+
+    [Fact]
     public void PreservesVersionNumber()
     {
         var result = _processor.Process("versión 1.2.3");
@@ -88,6 +96,54 @@ public class NumberProcessorTests
             new NumberProcessingOptions { Culture = ProcessingCulture.English });
 
         Assert.Equal("one thousand point five zero", result);
+    }
+
+    [Theory]
+    [InlineData("1,000", "one thousand")]
+    [InlineData("10,000", "ten thousand")]
+    [InlineData("1,234,567", "one million two hundred thirty-four thousand five hundred sixty-seven")]
+    [InlineData("-1,000", "minus one thousand")]
+    public void ConvertsEnglishGroupedInteger(string input, string expected)
+    {
+        var result = _processor.Process(input,
+            new NumberProcessingOptions { Culture = ProcessingCulture.English });
+
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData("1.000", "mil")]
+    [InlineData("1.234.567", "un millón doscientos treinta y cuatro mil quinientos sesenta y siete")]
+    [InlineData("-1.000", "menos mil")]
+    public void ConvertsSpanishGroupedInteger(string input, string expected)
+    {
+        var result = _processor.Process(input,
+            new NumberProcessingOptions { Culture = ProcessingCulture.Spanish });
+
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public void KeepsSpanishDecimalWithTwoFractionDigits()
+    {
+        Assert.Equal("tres coma uno cuatro", _processor.Process("3.14"));
+    }
+
+    [Fact]
+    public void ConvertsSpanishDecimalWithThousandsSeparator()
+    {
+        var result = _processor.Process("1.000,50",
+            new NumberProcessingOptions { Culture = ProcessingCulture.Spanish });
+
+        Assert.Equal("mil coma cinco cero", result);
+    }
+
+    [Fact]
+    public void PreservesVersionWithExplicitPrefix()
+    {
+        var result = _processor.Process("v1.234.567");
+
+        Assert.Equal("uno punto dos tres cuatro punto cinco seis siete", result);
     }
 
     // Regresión: -long.MinValue desbordaba al negarse y causaba StackOverflow.

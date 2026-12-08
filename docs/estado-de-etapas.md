@@ -16,15 +16,15 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 | `dotnet build src/Lector.Cli/Lector.Cli.csproj` | ✅ 0 errores, 0 advertencias |
 | `dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -warnaserror` | ✅ 0 errores, 0 advertencias; APK generado |
 | `dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -warnaserror` | ✅ 0 errores, 0 advertencias; ejecutable generado |
-| `dotnet test tests/Lector.Core.Tests` | ✅ **321/321** |
-| `dotnet test tests/Lector.Infrastructure.Tests` | ✅ **78/78** |
+| `dotnet test tests/Lector.Core.Tests` | ✅ **332/332** |
+| `dotnet test tests/Lector.Infrastructure.Tests` | ✅ **83/83** |
 | `dotnet test tests/Lector.Cli.Tests` | ✅ **20/20** |
-| Total | ✅ **419/419** |
+| Total | ✅ **435/435** |
 | `scripts/verificar.ps1` | Propaga códigos de salida, limpia `bin/` y `obj/` antes de compilar, compila con `-warnaserror`, **compila `Lector.App` para Android y Windows cuando detecta el entorno**, ejecuta las suites con `--blame-hang-timeout 120s` y verifica que la UI y la CLI respeten sus capas. |
 | Pruebas en dispositivo/emulador | ⚠️ Pendientes: no hay dispositivo conectado; la compilación no sustituye la medición de audio real. |
 
 Una ejecución aislada dio un fallo intermitente (257/258) que no se reprodujo en
-diez repeticiones; la verificación final pasa 419/419. El detalle del estado de seguridad está en
+diez repeticiones; la verificación final pasa 435/435. El detalle del estado de seguridad está en
 [`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md); el de la revisión y las correcciones
 de 2026-11-28, en
 [`informes/revision-codigo-2026-11-28.md`](informes/revision-codigo-2026-11-28.md).
@@ -63,10 +63,10 @@ de 2026-11-28, en
 | 5. Símbolos | ✅ Implementado y probado | Catálogo ampliado (paréntesis, corchetes, llaves, comillas, barras, guiones, operadores y signos matemáticos); tres modos coherentes; negativos, decimales, identificadores, URLs, correos y cadenas protegidos; prueba por carácter. |
 | 6. Configuración en UI | ✅ Implementado | `SymbolMode`, `EmojiMode`, `NumberMode`, `CodeReadingMode`, `SelectedVoiceOption`, `ReadingRate`, `ReadingCulture` enlazados y propagados a los procesadores; botones Pausa/Reanudación. |
 | 7. Analizador de código | ✅ Mejorado (PROMPT 04) | Lexer propio, parser estructural sobre tokens, detección con confianza/ambigüedad para 14 lenguajes, cadenas y comentarios indivisibles, modos natural/explicación/técnico, caché LRU y lectura asíncrona. Ver [`informes/analizador-inteligente-codigo.md`](informes/analizador-inteligente-codigo.md). |
-| 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode); archivo original intacto. PDF escaneado/cifrado se rechaza con mensaje explícito. |
-| 9. Pruebas | ✅ Ampliadas | **419 pruebas automatizadas (321 núcleo + 78 infraestructura + 20 CLI)**: audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline, perfiles, composición compartida y sesión de consola. Las cifras de 398, 362, 302, 122/16/138 que aparecen más abajo son instantáneas históricas. |
+| 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode); archivo original intacto. Se rechazan con mensaje explícito los PDF escaneados, cifrados o con fuentes Type0/CMap. |
+| 9. Pruebas | ✅ Ampliadas | **435 pruebas automatizadas (332 núcleo + 83 infraestructura + 20 CLI)**: audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline, perfiles, composición compartida y sesión de consola. Las cifras de 398, 362, 302, 122/16/138 que aparecen más abajo son instantáneas históricas. |
 | 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` excluye `bin/` y `obj/`; `scripts/empaquetar.ps1` los elimina antes de crear el zip (toda compilación posterior los regenera). |
-| 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 419 pruebas ✅ en net10.0. `Lector.App` compila ✅ para Android y Windows con `-warnaserror`; pruebas de audio reales en dispositivo **pendientes**. |
+| 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 435 pruebas ✅ en net10.0. `Lector.App` compila ✅ para Android y Windows con `-warnaserror`; pruebas de audio reales en dispositivo **pendientes**. |
 
 ## Condición de aceptación
 
@@ -89,7 +89,8 @@ Además, los controles de interfaz exigidos se implementaron como interruptores 
 símbolos desactivado.
 
 El estado de las fases se mantiene con la misma honestidad: núcleo e infraestructura
-verificados; plataformas y audio real siguen pendientes por falta de workloads y dispositivo.
+verificados; la app compila para Android y Windows, pero el audio real sigue pendiente
+por falta de dispositivo o emulador.
 
 ## Próximos pasos para cerrar la aceptación
 
@@ -215,7 +216,7 @@ pruebas de regresión. No se añadieron dependencias ni se cambió la arquitectu
 |---|---|---|
 | Codificación de texto | ✅ Corregido | `DocumentImporter` respeta BOM UTF-32 LE/BE, UTF-16 LE/BE y UTF-8; sin BOM mantiene UTF-8 estricto con reserva CP1252. Pruebas con `.txt` y `.py` en UTF-16 LE y BE. |
 | EPUB | ✅ Corregido | `LoadSafe` usa `DtdProcessing.Ignore` y un reintento que elimina DOCTYPE/declaración XML y expande entidades HTML (`&nbsp;`); `AppendBlock` recorre listas y tablas anidadas sin concatenar bloques (`PrimeroSegundo`). |
-| PDF | ✅ Ajustado | Las fuentes simples Type1/TrueType con codificación estándar se aceptan sin `/ToUnicode`; Identity-H y Type0 sin mapa Unicode se rechazan con un mensaje claro. |
+| PDF | ✅ Ajustado | Las fuentes simples Type1/TrueType con codificación estándar se aceptan sin `/ToUnicode`; todas las fuentes Type0 (Identity-H y las que declaran `/ToUnicode`) se rechazan con un mensaje claro porque el extractor no interpreta CMaps. |
 | Lexer JavaScript | ✅ Corregido | La barra se reconoce como expresión regular tras `[`, `{`, `:`, `;` y palabras que esperan una expresión (`return`, `throw`, `case`, `typeof`, `await`…). |
 | Consola interactiva | ✅ Corregido | `CliPlaybackCoordinator` reproduce en segundo plano y el prompt sigue aceptando `pausa`, `reanudar`, `detener` y `estado`; la petición captura voz, velocidad y volumen al iniciar la lectura. |
 | Estado de la consola | ✅ Corregido | `CliStatusFormatter` omite la fracción cuando no hay fragmentos: en reposo muestra `Estado: Idle`, nunca `fragmento 1/0`. |
@@ -245,5 +246,5 @@ Revisión de todo el árbol (código fuente, pruebas, documentación y scripts) 
 | Persistencia SQLite | ✅ Corregido | La cadena de conexión se construye con `SqliteConnectionStringBuilder`, que escapa `;` y otros caracteres de la ruta. |
 | Documentación | ✅ Corregido | La fase 10 ya no afirma "0 directorios bin/obj": `.gitignore` los excluye y `scripts/empaquetar.ps1` los elimina antes de empaquetar. |
 | MAUI/Android y audio real | ⚠️ Sin verificar | Sin workloads ni dispositivo; los cambios nativos y de UI siguen verificados solo por inspección. |
-| Compilación y pruebas | ✅ Verificadas (cifras históricas de 2026-11-28) | `scripts/verificar.ps1` (ahora con propagación de errores): núcleo, infraestructura y consola compilan con **0 errores, 0 advertencias**; núcleo **238/238**, infraestructura **49/49**, consola **15/15** (**302**). Pruebas de regresión añadidas desde entonces: números extremos y Unicode, fechas en inglés, pronunciaciones literales, `with` de Python, concurrencia del reproductor directo, ReDoS del PDF, escape de prefijos SQLite y valores inválidos de la CLI. El estado vigente es 321/78/20 (**419/419**), en la sección «Evidencia vigente (2026-12-06)». |
+| Compilación y pruebas | ✅ Verificadas (cifras históricas de 2026-11-28) | `scripts/verificar.ps1` (ahora con propagación de errores): núcleo, infraestructura y consola compilan con **0 errores, 0 advertencias**; núcleo **238/238**, infraestructura **49/49**, consola **15/15** (**302**). Pruebas de regresión añadidas desde entonces: números extremos y Unicode, fechas en inglés, pronunciaciones literales, `with` de Python, concurrencia del reproductor directo, ReDoS del PDF, escape de prefijos SQLite y valores inválidos de la CLI. El estado vigente es 332/83/20 (**435/435**), en la sección «Evidencia vigente (2026-12-07)». |
 

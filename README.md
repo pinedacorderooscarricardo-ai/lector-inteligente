@@ -60,10 +60,10 @@ dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verif
 dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Debug -warnaserror # ✅ verificado
-dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 321/321
-dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 78/78
+dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 332/332
+dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 83/83
 dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 20/20
-# Total: 419/419 verificadas el 2026-12-07
+# Total: 435/435 verificadas el 2026-12-07
 ```
 
 Para Android, `scripts/verificar.ps1` configura automáticamente `JAVA_HOME`,
@@ -90,8 +90,8 @@ Las instrucciones de instalación del entorno están en
   `docs/estado-de-etapas.md`.
 - El extractor de PDF propio cubre texto con `FlateDecode` y fuentes simples
   (Type1/TrueType con codificación estándar). Rechaza con un error claro los PDF
-  con codificación Identity-H y los Type0 sin mapa `/ToUnicode`, porque no
-  interpreta CMaps; no procesa escaneos ni PDF cifrados.
+  con fuentes Type0 (incluidas Identity-H y las que declaran `/ToUnicode`), porque
+  no interpreta CMaps; no procesa escaneos ni PDF cifrados.
 - La verificación de voces offline exige una síntesis de prueba real por voz y valida el
   búfer generado. La prueba captura y restaura voz, velocidad, tono y volumen anteriores
   del motor; en SAPI 5 el tono se conserva en el estado pero el motor no lo aplica a la

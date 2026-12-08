@@ -12,8 +12,9 @@ internal static class RtfTextExtractor
     public static string Extract(string rtf, ImportBudget budget)
     {
         var sb = new BudgetStringBuilder(budget, rtf.Length / 2);
-        var stack = new Stack<bool>();
+        var stack = new Stack<(bool Emit, int Uc)>();
         var emit = true;
+        var unicodeSkip = 1;
         var index = 0;
 
         while (index < rtf.Length)
@@ -22,11 +23,12 @@ internal static class RtfTextExtractor
             switch (current)
             {
                 case '{':
-                    stack.Push(emit);
+                    stack.Push((emit, unicodeSkip));
                     index++;
                     continue;
                 case '}':
-                    emit = stack.Count > 0 ? stack.Pop() : true;
+                    if (stack.Count > 0)
+                        (emit, unicodeSkip) = stack.Pop();
                     index++;
                     continue;
                 case '\r':
@@ -34,7 +36,7 @@ internal static class RtfTextExtractor
                     index++;
                     continue;
                 case '\\':
-                    index = HandleEscape(rtf, index, ref emit, sb);
+                    index = HandleEscape(rtf, index, ref emit, ref unicodeSkip, sb);
                     continue;
             }
 
@@ -46,7 +48,8 @@ internal static class RtfTextExtractor
         return Normalize(sb.ToString());
     }
 
-    private static int HandleEscape(string rtf, int index, ref bool emit, BudgetStringBuilder sb)
+    private static int HandleEscape(string rtf, int index, ref bool emit, ref int unicodeSkip,
+        BudgetStringBuilder sb)
     {
         index++; // consume '\'
         if (index >= rtf.Length)
@@ -82,27 +85,41 @@ internal static class RtfTextExtractor
             index++;
         var word = rtf[start..index];
 
-        var valueStart = index;
         var negative = index < rtf.Length && rtf[index] == '-';
         if (negative) index++;
+        var digitsStart = index;
         while (index < rtf.Length && char.IsDigit(rtf[index]))
             index++;
-        var hasValue = index > valueStart;
-        var value = hasValue && int.TryParse(rtf[valueStart..index], out var parsed)
+        var hasValue = index > digitsStart;
+        // Los dígitos se parsean sin el signo y este se aplica una sola vez.
+        var value = hasValue && int.TryParse(rtf[digitsStart..index], out var parsed)
             ? negative ? -parsed : parsed
             : 0;
 
-        // '\uN?' → carácter Unicode con carácter de sustitución opcional.
+        // '\ucN' define cuántos caracteres de reserva siguen a cada '\uN'.
+        if (word.Equals("uc", StringComparison.OrdinalIgnoreCase) && hasValue)
+        {
+            unicodeSkip = Math.Max(0, value);
+            if (index < rtf.Length && rtf[index] == ' ')
+                index++;
+            return index;
+        }
+
+        // '\uN?' → unidad UTF-16 con carácter de sustitución opcional. Se añade
+        // como char para que los pares sustitutos (emoji) se recompongan solos.
         if (word.Equals("u", StringComparison.OrdinalIgnoreCase) && hasValue)
         {
             if (emit)
             {
                 var code = value < 0 ? value + 65536 : value;
-                if (code is >= 0 and <= 0x10FFFF)
-                    sb.Append(char.ConvertFromUtf32(code));
+                if (code is >= 0 and <= 0xFFFF)
+                    sb.Append((char)code);
             }
-            if (index < rtf.Length && rtf[index] == '?')
+
+            // Un espacio tras '\uN' delimita el control word y no es reserva.
+            if (index < rtf.Length && rtf[index] == ' ')
                 index++;
+            index = SkipFallback(rtf, index, unicodeSkip);
             return index;
         }
 
@@ -128,6 +145,31 @@ internal static class RtfTextExtractor
         // Un espacio después del control word es solo delimitador, no contenido.
         if (index < rtf.Length && rtf[index] == ' ')
             index++;
+        return index;
+    }
+
+    /// <summary>
+    /// Salta los caracteres de reserva que siguen a un <c>\uN</c>. Un escape
+    /// <c>\'hh</c> cuenta como un solo carácter aunque ocupe cuatro posiciones.
+    /// </summary>
+    private static int SkipFallback(string rtf, int index, int count)
+    {
+        for (var i = 0; i < count && index < rtf.Length; i++)
+        {
+            if (rtf[index] == '\\')
+            {
+                if (index + 3 < rtf.Length && rtf[index + 1] == '\'' &&
+                    Uri.IsHexDigit(rtf[index + 2]) && Uri.IsHexDigit(rtf[index + 3]))
+                    index += 4;
+                else if (index + 1 < rtf.Length)
+                    index += 2;
+                else
+                    index++;
+                continue;
+            }
+
+            index++;
+        }
         return index;
     }
 

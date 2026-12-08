@@ -44,7 +44,20 @@ public sealed partial class NumberProcessor : INumberProcessor
             return raw;
 
         if (match.Groups["version"].Success)
-            return ReadDigits(raw.TrimStart('v', 'V'), options.Culture);
+        {
+            var versionCore = raw.TrimStart('v', 'V');
+            // "1.234.567" es un número con agrupación de miles en español, no una
+            // versión. Solo se reinterpreta si no lleva el prefijo "v" explícito.
+            if (raw[0] is not ('v' or 'V') &&
+                options.Culture == ProcessingCulture.Spanish &&
+                IsGroupedNumber(versionCore, '.'))
+            {
+                return ReadInteger(versionCore.Replace(".", string.Empty, StringComparison.Ordinal),
+                    options.Culture);
+            }
+
+            return ReadDigits(versionCore, options.Culture);
+        }
 
         if (match.Groups["sci"].Success)
             return ReadDigits(raw, options.Culture);
@@ -65,14 +78,17 @@ public sealed partial class NumberProcessor : INumberProcessor
         var core = percent ? raw[..^1] : raw;
 
         if (options.Mode == NumberMode.Digits)
-            return ReadDigits(core, options.Culture) + (percent ? " por ciento" : "");
+            return ReadDigits(core, options.Culture) + (percent ? PercentWord(options.Culture) : "");
 
         var spoken = core.Contains('.') || core.Contains(',')
             ? ReadDecimal(core, options.Culture)
             : ReadInteger(core, options.Culture);
 
-        return percent ? spoken + " por ciento" : spoken;
+        return percent ? spoken + PercentWord(options.Culture) : spoken;
     }
+
+    private static string PercentWord(ProcessingCulture culture) =>
+        culture == ProcessingCulture.Spanish ? " por ciento" : " percent";
 
     private static string ReadInteger(string core, ProcessingCulture culture)
     {
@@ -85,22 +101,78 @@ public sealed partial class NumberProcessor : INumberProcessor
 
     private static string ReadDecimal(string core, ProcessingCulture culture)
     {
-        // Con ambos separadores presentes, el último es el decimal y el otro es de
-        // agrupación: "1,000.50" y "1.000,50" se leen como mil con cincuenta.
+        // Con ambos separadores presentes, el último es el decimal y el otro agrupa:
+        // "1,000.50" y "1.000,50" se leen como mil con cincuenta.
         var comma = core.LastIndexOf(',');
         var dot = core.LastIndexOf('.');
         var decimalIndex = Math.Max(comma, dot);
         if (decimalIndex < 0)
             return ReadInteger(core, culture);
 
-        var grouping = decimalIndex == comma ? '.' : ',';
+        var sign = core.Length > 0 && core[0] == '-' ? "-" : string.Empty;
+        var unsigned = sign.Length == 0 ? core : core[1..];
+
+        // Con un solo separador, la convención de la cultura decide si es agrupación
+        // o separador decimal: "1,000" en inglés y "1.000" en español son mil.
+        if (comma < 0 || dot < 0)
+        {
+            var separator = comma >= 0 ? ',' : '.';
+            var grouping = culture == ProcessingCulture.Spanish ? '.' : ',';
+            if (separator == grouping && IsGroupedNumber(unsigned, separator))
+            {
+                var digits = sign + unsigned.Replace(separator.ToString(), string.Empty,
+                    StringComparison.Ordinal);
+                return ReadInteger(digits, culture);
+            }
+
+            return FormatDecimal(core[..decimalIndex], core[(decimalIndex + 1)..], culture);
+        }
+
+        var groupingSeparator = decimalIndex == comma ? '.' : ',';
         var integerPart = core[..decimalIndex]
-            .Replace(grouping.ToString(), string.Empty, StringComparison.Ordinal);
+            .Replace(groupingSeparator.ToString(), string.Empty, StringComparison.Ordinal);
+        return FormatDecimal(integerPart, core[(decimalIndex + 1)..], culture);
+    }
+
+    /// <summary>
+    /// Comprueba que el texto usa el separador como agrupación de miles: primer
+    /// grupo de 1 a 3 dígitos y los siguientes exactamente de 3. Evita confundir
+    /// "3.14" (decimal) con una agrupación.
+    /// </summary>
+    private static bool IsGroupedNumber(string core, char separator)
+    {
+        var groups = core.Split(separator);
+        if (groups.Length < 2 || groups[0].Length is < 1 or > 3)
+            return false;
+
+        foreach (var c in groups[0])
+        {
+            if (!char.IsAsciiDigit(c))
+                return false;
+        }
+
+        for (var i = 1; i < groups.Length; i++)
+        {
+            if (groups[i].Length != 3)
+                return false;
+            foreach (var c in groups[i])
+            {
+                if (!char.IsAsciiDigit(c))
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string FormatDecimal(string integerPart, string fraction, ProcessingCulture culture)
+    {
         var integer = ReadInteger(integerPart, culture);
         var separatorWord = culture == ProcessingCulture.Spanish ? " coma " : " point ";
-        var fraction = string.Join(" ", core[(decimalIndex + 1)..]
-            .Where(char.IsDigit).Select(c => DigitWord(c, culture)));
-        return $"{integer}{separatorWord}{fraction}";
+        var fractionText = string.Join(" ", fraction
+            .Where(char.IsDigit)
+            .Select(c => DigitWord(c, culture)));
+        return $"{integer}{separatorWord}{fractionText}";
     }
 
     private static string ReadDigits(string core, ProcessingCulture culture)

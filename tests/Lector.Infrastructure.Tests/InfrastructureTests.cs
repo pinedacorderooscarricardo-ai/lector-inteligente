@@ -240,6 +240,57 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public async Task DocumentImporter_DecodesRtfUnicodeEscapes()
+    {
+        var path = TempFile(".rtf", @"{\rtf1\ansi\deff0 Hola \u225? y \u241? fin}");
+        try
+        {
+            var document = await DocumentImporter.ImportAsync(path);
+            Assert.Contains("Hola á y ñ fin", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_DecodesRtfSurrogatePairs()
+    {
+        // D83D DE00 = 😀 expresado como dos unidades UTF-16 con signo.
+        var path = TempFile(".rtf", @"{\rtf1\ansi\deff0 Hola \u-10179?\u-8704? fin}");
+        try
+        {
+            var document = await DocumentImporter.ImportAsync(path);
+            Assert.Contains("Hola 😀 fin", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_SkipsRtfFallbackCharactersAccordingToUc()
+    {
+        // \uc2 indica que tras \u225 hay dos caracteres de reserva (\'e1 y ?).
+        var path = TempFile(".rtf", @"{\rtf1\ansi\uc2 Hola \u225\'e1? fin}");
+        try
+        {
+            var document = await DocumentImporter.ImportAsync(path);
+            Assert.Contains("Hola á fin", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_SkipsRtfDelimiterAfterUnicodeEscape()
+    {
+        // El espacio tras \u225 delimita el control word; solo el '?' es reserva.
+        var path = TempFile(".rtf", @"{\rtf1\ansi Hola \u225 ? fin}");
+        try
+        {
+            var document = await DocumentImporter.ImportAsync(path);
+            Assert.Contains("Hola á fin", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task DocumentImporter_ExtractsDocxText()
     {
         var path = TempFile(".docx");
@@ -616,6 +667,34 @@ public class InfrastructureTests
                 () => DocumentImporter.ImportAsync(path));
 
             Assert.Contains("mapa Unicode", error.Message);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_RejectsType0EvenWithToUnicodeMap()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            const string body = "BT /F1 12 Tf 72 720 Td (Hola) Tj ET";
+            var pdf = "%PDF-1.4\n" +
+                      "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+                      "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> " +
+                      "/Contents 4 0 R >> endobj\n" +
+                      $"4 0 obj << /Length {Encoding.Latin1.GetByteCount(body)} >> stream\n{body}\n" +
+                      "endstream endobj\n" +
+                      "5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Foo " +
+                      "/Encoding /UniJIS-UCS2-H /ToUnicode 6 0 R >> endobj\n" +
+                      "6 0 obj << /Length 0 >> stream\nendstream endobj\n" +
+                      "trailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(
+                () => DocumentImporter.ImportAsync(path));
+
+            Assert.Contains("Type0", error.Message);
         }
         finally { File.Delete(path); }
     }

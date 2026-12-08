@@ -17,19 +17,19 @@ internal static partial class PdfTextExtractor
     // más que el propio archivo, y el presupuesto global acota el agregado.
     private const long MaxDecompressedBytes = 50L * 1024 * 1024;
     private static readonly string[] Operators = { "Tj", "Td", "TD", "Tm", "T*", "'", "\"" };
-    private const string NoUnicodeMap =
-        "El PDF usa fuentes sin mapa Unicode";
+    private const string UnsupportedCmap =
+        "El PDF usa fuentes Type0/CMap no soportadas (no se interpreta su mapa Unicode)";
 
     public static string Extract(byte[] pdf, ImportBudget budget)
     {
         var raw = Encoding.Latin1.GetString(pdf);
-        // Los glifos de Identity-H son códigos de fuente, no caracteres Latin-1:
-        // intentar leerlos directamente produce basura en vez de un error claro.
-        // Las fuentes simples (Type1/TrueType con WinAnsi, MacRoman o Standard)
-        // sí se decodifican directamente aunque no tengan /ToUnicode.
-        if (IdentityHPattern().IsMatch(raw) ||
-            (Type0Pattern().IsMatch(raw) && !ToUnicodePattern().IsMatch(raw)))
-            throw new InvalidDataException(NoUnicodeMap);
+        // Los glifos de las fuentes Type0 (Identity-H u otras CMaps) son códigos de
+        // fuente, no caracteres Latin-1: leerlos directamente produce basura. El
+        // extractor no interpreta CMaps, así que se rechazan todas, tengan o no
+        // /ToUnicode. Las fuentes simples (Type1/TrueType con WinAnsi, MacRoman o
+        // Standard) sí se decodifican directamente aunque no tengan /ToUnicode.
+        if (IdentityHPattern().IsMatch(raw) || Type0Pattern().IsMatch(raw))
+            throw new InvalidDataException(UnsupportedCmap);
 
         var sb = new BudgetStringBuilder(budget);
         foreach (var (stream, dict) in EnumerateStreams(raw, pdf))
@@ -385,7 +385,4 @@ internal static partial class PdfTextExtractor
 
     [GeneratedRegex(@"/Subtype\s*/Type0\b", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
     private static partial Regex Type0Pattern();
-
-    [GeneratedRegex(@"/ToUnicode\b", RegexOptions.Compiled)]
-    private static partial Regex ToUnicodePattern();
 }
