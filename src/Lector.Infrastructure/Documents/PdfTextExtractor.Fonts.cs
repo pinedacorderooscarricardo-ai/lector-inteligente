@@ -1,0 +1,539 @@
+using System.Globalization;
+using System.Text;
+
+namespace Lector.Infrastructure.Documents;
+
+internal static partial class PdfTextExtractor
+{
+    private sealed class FontMaps
+    {
+        public Dictionary<string, PdfCMap> ByResource { get; } = new(StringComparer.Ordinal);
+        public HashSet<int> CMapObjects { get; } = new();
+    }
+
+    // Un PDF legítimo de 50 MB no necesita más objetos; el límite evita que un
+    // archivo malformado con millones de objetos agote la memoria.
+    private const int MaxObjects = 100_000;
+
+    private sealed class PdfObject
+    {
+        public int Number { get; init; }
+        public string Dictionary { get; init; } = string.Empty;
+        public string? Stream { get; init; }
+    }
+
+    /// <summary>
+    /// Localiza las fuentes Type0 del documento y construye su mapa /ToUnicode.
+    /// También devuelve los números de objeto de los CMaps para no tratarlos como
+    /// contenido de página.
+    /// </summary>
+    private static FontMaps BuildFontMaps(string raw)
+    {
+        var objects = IndexObjects(raw);
+        ExpandObjectStreams(objects);
+
+        var result = new FontMaps();
+        var hasType0 = false;
+        foreach (var obj in objects.Values)
+        {
+            if (Type0Pattern().IsMatch(obj.Dictionary))
+            {
+                hasType0 = true;
+                break;
+            }
+        }
+
+        foreach (var obj in objects.Values)
+        {
+            foreach (var resources in FindFontDictionaries(obj.Dictionary, objects))
+            {
+                foreach (var (name, fontNumber) in ParseFontEntries(resources))
+                {
+                    if (!objects.TryGetValue(fontNumber, out var font) ||
+                        !Type0Pattern().IsMatch(font.Dictionary))
+                        continue;
+
+                    var cmap = BuildCMap(font, objects, result.CMapObjects);
+                    if (cmap is null)
+                        throw new InvalidDataException(UnsupportedCmap);
+
+                    result.ByResource[name] = cmap;
+                }
+            }
+        }
+
+        // Hay fuentes Type0 pero ninguna se pudo asociar a un recurso /Font: el
+        // documento no se puede interpretar con garantías.
+        if (hasType0 && result.ByResource.Count == 0)
+            throw new InvalidDataException(UnsupportedCmap);
+
+        return result;
+    }
+
+    private static PdfCMap? BuildCMap(PdfObject font,
+        IReadOnlyDictionary<int, PdfObject> objects, HashSet<int> cmapObjects)
+    {
+        var reference = FindReference(font.Dictionary, "/ToUnicode");
+        if (reference is null ||
+            !objects.TryGetValue(reference.Value, out var cmapObject) ||
+            cmapObject.Stream is null)
+            return null;
+
+        string content = cmapObject.Stream;
+        if (cmapObject.Dictionary.Contains("FlateDecode", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                content = Encoding.Latin1.GetString(
+                    Inflate(Encoding.Latin1.GetBytes(cmapObject.Stream)));
+            }
+            catch (InvalidDataException)
+            {
+                return null;
+            }
+        }
+
+        var cmap = PdfCMap.Parse(content);
+        if (cmap is null)
+            return null;
+
+        cmapObjects.Add(cmapObject.Number);
+        return cmap;
+    }
+
+    private static Dictionary<int, PdfObject> IndexObjects(string raw)
+    {
+        var objects = new Dictionary<int, PdfObject>();
+        var position = 0;
+        while (position < raw.Length)
+        {
+            if (objects.Count >= MaxObjects)
+                break;
+
+            var objIndex = raw.IndexOf("obj", position, StringComparison.Ordinal);
+            if (objIndex < 0)
+                break;
+
+            if (!IsKeywordAt(raw, objIndex, "obj") ||
+                TryReadObjectNumber(raw, objIndex) is not int number)
+            {
+                position = objIndex + 3;
+                continue;
+            }
+
+            var bodyStart = objIndex + 3;
+            var endObj = FindKeyword(raw, "endobj", bodyStart, raw.Length);
+            if (endObj < 0)
+                break;
+
+            var valueStart = SkipWhitespace(raw, bodyStart);
+            var dictionaryEnd = valueStart;
+            string dictionary;
+            if (TryReadDictionary(raw, valueStart, out var parsed, out var parsedEnd))
+            {
+                dictionary = parsed;
+                dictionaryEnd = parsedEnd;
+            }
+            else
+            {
+                dictionary = raw[bodyStart..endObj];
+            }
+
+            var streamIndex = FindKeyword(raw, "stream", dictionaryEnd, endObj);
+            if (streamIndex >= 0)
+            {
+                var dataStart = streamIndex + "stream".Length;
+                if (dataStart < raw.Length && raw[dataStart] == '\r') dataStart++;
+                if (dataStart < raw.Length && raw[dataStart] == '\n') dataStart++;
+
+                var endStream = raw.IndexOf("endstream", dataStart, StringComparison.Ordinal);
+                if (endStream < 0)
+                    break;
+
+                var stream = TrimTrailingEol(raw[dataStart..endStream]);
+                if (!objects.ContainsKey(number))
+                {
+                    objects[number] = new PdfObject
+                    {
+                        Number = number,
+                        Dictionary = dictionary,
+                        Stream = stream
+                    };
+                }
+
+                var after = endStream + "endstream".Length;
+                var nextEnd = FindKeyword(raw, "endobj", after, raw.Length);
+                position = nextEnd >= 0 ? nextEnd + "endobj".Length : after;
+            }
+            else
+            {
+                if (!objects.ContainsKey(number))
+                {
+                    objects[number] = new PdfObject
+                    {
+                        Number = number,
+                        Dictionary = dictionary,
+                        Stream = null
+                    };
+                }
+                position = endObj + "endobj".Length;
+            }
+        }
+
+        return objects;
+    }
+
+    /// <summary>Expande los objetos comprimidos dentro de un /ObjStm.</summary>
+    private static void ExpandObjectStreams(Dictionary<int, PdfObject> objects)
+    {
+        var objectStreams = objects.Values
+            .Where(o => o.Stream is not null &&
+                        o.Dictionary.Contains("/ObjStm", StringComparison.Ordinal))
+            .ToArray();
+
+        foreach (var objectStream in objectStreams)
+        {
+            // La expansión también cuenta para el límite global: un archivo con
+            // muchos /ObjStm no debe poder inflar el índice indefinidamente.
+            if (objects.Count >= MaxObjects)
+                break;
+            if (!TryGetInt(objectStream.Dictionary, "/N", out var count) ||
+                !TryGetInt(objectStream.Dictionary, "/First", out var first) ||
+                count <= 0 || count > 10_000 || first < 0)
+                continue;
+
+            string data;
+            try
+            {
+                data = objectStream.Dictionary.Contains("FlateDecode",
+                        StringComparison.OrdinalIgnoreCase)
+                    ? Encoding.Latin1.GetString(
+                        Inflate(Encoding.Latin1.GetBytes(objectStream.Stream!)))
+                    : objectStream.Stream!;
+            }
+            catch (InvalidDataException)
+            {
+                continue;
+            }
+
+            if (first > data.Length)
+                continue;
+
+            var header = data[..first];
+            var pairs = new List<(int Number, int Offset)>();
+            var headerIndex = 0;
+            for (var n = 0; n < count; n++)
+            {
+                if (!TryReadInt(header, ref headerIndex, out var objectNumber) ||
+                    !TryReadInt(header, ref headerIndex, out var offset))
+                    break;
+                pairs.Add((objectNumber, offset));
+            }
+
+            for (var p = 0; p < pairs.Count; p++)
+            {
+                if (objects.Count >= MaxObjects)
+                    break;
+                var start = first + pairs[p].Offset;
+                var end = p + 1 < pairs.Count
+                    ? first + pairs[p + 1].Offset
+                    : data.Length;
+                if (start < first || start >= data.Length ||
+                    end > data.Length || end < start)
+                    continue;
+                if (objects.ContainsKey(pairs[p].Number))
+                    continue;
+
+                objects[pairs[p].Number] = new PdfObject
+                {
+                    Number = pairs[p].Number,
+                    Dictionary = data[start..end],
+                    Stream = null
+                };
+            }
+        }
+    }
+
+    private static IEnumerable<string> FindFontDictionaries(string dictionary,
+        IReadOnlyDictionary<int, PdfObject> objects)
+    {
+        var position = 0;
+        while (position < dictionary.Length)
+        {
+            var index = dictionary.IndexOf("/Font", position, StringComparison.Ordinal);
+            if (index < 0)
+                yield break;
+
+            position = index + "/Font".Length;
+            if (!IsKeywordAt(dictionary, index, "/Font"))
+                continue;
+
+            var valueStart = SkipWhitespace(dictionary, position);
+            if (TryReadDictionary(dictionary, valueStart, out var nested, out var end))
+            {
+                position = end;
+                yield return nested;
+                continue;
+            }
+
+            var referenceIndex = valueStart;
+            if (!TryReadReference(dictionary, ref referenceIndex, out var number))
+                continue;
+
+            position = referenceIndex;
+            if (!objects.TryGetValue(number, out var target))
+                continue;
+
+            var targetStart = SkipWhitespace(target.Dictionary, 0);
+            if (TryReadDictionary(target.Dictionary, targetStart, out var targetDictionary, out _))
+                yield return targetDictionary;
+        }
+    }
+
+    private static IEnumerable<(string Name, int ObjectNumber)> ParseFontEntries(
+        string dictionary)
+    {
+        var index = 0;
+        while (index < dictionary.Length)
+        {
+            if (dictionary[index] != '/')
+            {
+                index++;
+                continue;
+            }
+
+            var name = ReadName(dictionary, ref index);
+            if (name.Length == 0)
+                continue;
+
+            var afterName = index;
+            if (!TryReadReference(dictionary, ref index, out var number))
+            {
+                index = afterName;
+                continue;
+            }
+
+            yield return (name, number);
+        }
+    }
+
+    private static int? FindReference(string dictionary, string key)
+    {
+        var index = FindKey(dictionary, key);
+        if (index < 0)
+            return null;
+
+        index += key.Length;
+        return TryReadReference(dictionary, ref index, out var number) ? number : null;
+    }
+
+    private static int FindKey(string text, string key)
+    {
+        var position = 0;
+        while (position < text.Length)
+        {
+            var index = text.IndexOf(key, position, StringComparison.Ordinal);
+            if (index < 0)
+                return -1;
+            if (IsKeywordAt(text, index, key))
+                return index;
+            position = index + 1;
+        }
+        return -1;
+    }
+
+    private static bool TryGetInt(string dictionary, string key, out int value)
+    {
+        value = 0;
+        var index = FindKey(dictionary, key);
+        if (index < 0)
+            return false;
+        index += key.Length;
+        return TryReadInt(dictionary, ref index, out value);
+    }
+
+    private static bool TryReadInt(string text, ref int index, out int value)
+    {
+        value = 0;
+        while (index < text.Length && char.IsWhiteSpace(text[index]))
+            index++;
+
+        var start = index;
+        if (index < text.Length && text[index] == '-')
+            index++;
+        var digits = index;
+        while (index < text.Length && char.IsAsciiDigit(text[index]))
+            index++;
+        if (index == digits)
+            return false;
+
+        return int.TryParse(text[start..index], NumberStyles.Integer,
+            CultureInfo.InvariantCulture, out value);
+    }
+
+    private static bool TryReadReference(string text, ref int index, out int number)
+    {
+        number = 0;
+        while (index < text.Length && char.IsWhiteSpace(text[index]))
+            index++;
+
+        var start = index;
+        while (index < text.Length && char.IsAsciiDigit(text[index]))
+            index++;
+        if (index == start || !int.TryParse(text[start..index], NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out number))
+            return false;
+
+        while (index < text.Length && char.IsWhiteSpace(text[index]))
+            index++;
+        var generationStart = index;
+        while (index < text.Length && char.IsAsciiDigit(text[index]))
+            index++;
+        if (index == generationStart)
+            return false;
+
+        while (index < text.Length && char.IsWhiteSpace(text[index]))
+            index++;
+        if (index >= text.Length || text[index] != 'R')
+            return false;
+
+        index++;
+        return true;
+    }
+
+    private static bool TryReadDictionary(string text, int start, out string dictionary,
+        out int end)
+    {
+        dictionary = string.Empty;
+        end = start;
+        if (start + 1 >= text.Length || text[start] != '<' || text[start + 1] != '<')
+            return false;
+
+        var depth = 0;
+        var index = start;
+        while (index < text.Length)
+        {
+            if (text[index] == '<' && index + 1 < text.Length && text[index + 1] == '<')
+            {
+                depth++;
+                index += 2;
+                continue;
+            }
+            if (text[index] == '>' && index + 1 < text.Length && text[index + 1] == '>')
+            {
+                depth--;
+                index += 2;
+                if (depth == 0)
+                {
+                    dictionary = text[start..index];
+                    end = index;
+                    return true;
+                }
+                continue;
+            }
+            if (text[index] == '(')
+            {
+                index = SkipLiteralString(text, index);
+                continue;
+            }
+            if (text[index] == '<')
+            {
+                index++;
+                while (index < text.Length && text[index] != '>')
+                    index++;
+                if (index < text.Length)
+                    index++;
+                continue;
+            }
+            index++;
+        }
+
+        return false;
+    }
+
+    private static int SkipLiteralString(string text, int index)
+    {
+        var depth = 1;
+        var i = index + 1;
+        while (i < text.Length && depth > 0)
+        {
+            var c = text[i++];
+            if (c == '\\' && i < text.Length)
+            {
+                i++;
+                continue;
+            }
+            if (c == '(') depth++;
+            else if (c == ')') depth--;
+        }
+        return i;
+    }
+
+    private static string ReadName(string text, ref int index)
+    {
+        if (index >= text.Length || text[index] != '/')
+            return string.Empty;
+
+        var sb = new StringBuilder("/");
+        index++;
+        while (index < text.Length && !IsDelimiter(text[index]))
+        {
+            if (text[index] == '#' && index + 2 < text.Length &&
+                Uri.IsHexDigit(text[index + 1]) && Uri.IsHexDigit(text[index + 2]))
+            {
+                sb.Append((char)Convert.ToByte(text.Substring(index + 1, 2), 16));
+                index += 3;
+            }
+            else
+            {
+                sb.Append(text[index]);
+                index++;
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static int SkipWhitespace(string text, int index)
+    {
+        while (index < text.Length && char.IsWhiteSpace(text[index]))
+            index++;
+        return index;
+    }
+
+    private static bool IsKeywordAt(string text, int index, string keyword)
+    {
+        if (index < 0 || index + keyword.Length > text.Length)
+            return false;
+        if (!text.AsSpan(index, keyword.Length).SequenceEqual(keyword))
+            return false;
+        if (index > 0 && !IsDelimiter(text[index - 1]))
+            return false;
+
+        var after = index + keyword.Length;
+        return after >= text.Length || IsDelimiter(text[after]);
+    }
+
+    private static int FindKeyword(string text, string keyword, int start, int end)
+    {
+        var position = start;
+        while (position < end)
+        {
+            var index = text.IndexOf(keyword, position, end - position,
+                StringComparison.Ordinal);
+            if (index < 0)
+                return -1;
+            if (IsKeywordAt(text, index, keyword))
+                return index;
+            position = index + 1;
+        }
+        return -1;
+    }
+
+    private static string TrimTrailingEol(string value)
+    {
+        var end = value.Length;
+        while (end > 0 && value[end - 1] is '\r' or '\n')
+            end--;
+        return value[..end];
+    }
+}

@@ -49,7 +49,7 @@ Verificación positiva: no hay `Process.Start`, `Assembly.Load`, compilación di
 
 ## Pruebas ejecutadas
 
-| Comando | Antes (histórico) | Vigente (2026-12-07) |
+| Comando | Antes (histórico) | Vigente (2026-12-08) |
 |---|---:|---:|
 | `dotnet build src/Lector.Core` | ✅ 0 errores | ✅ 0 errores, 0 advertencias |
 | `dotnet build src/Lector.Infrastructure` | ✅ 0 errores (`-m:1`) | ✅ 0 errores, 0 advertencias (`-m:1`) |
@@ -57,13 +57,14 @@ Verificación positiva: no hay `Process.Start`, `Assembly.Load`, compilación di
 | `dotnet build src/Lector.App -f net10.0-android` | — | ✅ 0 errores, 0 advertencias (`-warnaserror`) |
 | `dotnet build src/Lector.App -f net10.0-windows10.0.19041.0` | — | ✅ 0 errores, 0 advertencias (`-warnaserror`) |
 | `dotnet test tests/Lector.Core.Tests` | 230/230 | **332/332** |
-| `dotnet test tests/Lector.Infrastructure.Tests` | 46/46 | **83/83** |
+| `dotnet test tests/Lector.Infrastructure.Tests` | 46/46 | **89/89** |
 | `dotnet test tests/Lector.Cli.Tests` | 14/14 | **20/20** |
-| Total | 290/290 | **435/435** |
+| Total | 290/290 | **441/441** |
 
 Las cifras vigentes incluyen las pruebas de regresión de números agrupados y
-porcentajes en inglés, escapes Unicode RTF (incluidos emoji y `\ucN`) y rechazo
-explícito de PDF con fuentes Type0/CMap.
+porcentajes en inglés, escapes Unicode RTF (incluidos emoji y `\ucN`) y el
+tratamiento de PDF con fuentes Type0: extracción con `/ToUnicode` válido y
+rechazo de documentos con mapas vacíos o códigos de más de dos bytes.
 
 `scripts/verificar.ps1` antes no propagaba fallos (siempre terminaba con código 0).
 Se corrigió para verificar `$LASTEXITCODE`, limpiar `bin/` y `obj/` antes de
@@ -71,7 +72,7 @@ compilar (los artefactos obsoletos en `obj/Refint` hacían fallar las tres suite
 con 109 errores CS0246), compilar con `-warnaserror`, ejecutar las pruebas con
 `--blame-hang-timeout 120s` y comprobar que la UI y la CLI no dependan de capas
 superiores. Una ejecución aislada registró un fallo intermitente (257/258) que no
-se reprodujo en diez repeticiones; la verificación final pasa 435/435.
+se reprodujo en diez repeticiones; la verificación final pasa 441/441.
 
 ## Hallazgos
 

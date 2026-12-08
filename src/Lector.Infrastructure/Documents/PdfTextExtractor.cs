@@ -7,33 +7,31 @@ namespace Lector.Infrastructure.Documents;
 
 /// <summary>
 /// Extractor de texto PDF sin dependencias externas. Cubre flujos de texto con
-/// codificación FlateDecode y operadores Tj/TJ/'/: los formatos habituales generados
-/// por editores de texto. No reconoce PDFs escaneados (imágenes) ni cifrados: en ese
-/// caso devuelve una cadena vacía y el importador lo indica al usuario.
+/// codificación FlateDecode y operadores Tj/TJ/'/": los formatos habituales generados
+/// por editores de texto. También interpreta mapas /ToUnicode (bfchar/bfrange) para
+/// fuentes Type0 con códigos de uno o dos bytes. No reconoce PDFs escaneados
+/// (imágenes) ni cifrados: en ese caso devuelve una cadena vacía y el importador lo
+/// indica al usuario.
 /// </summary>
 internal static partial class PdfTextExtractor
 {
     // Alineado con el límite del documento en disco: un stream no puede amplificar
     // más que el propio archivo, y el presupuesto global acota el agregado.
     private const long MaxDecompressedBytes = 50L * 1024 * 1024;
-    private static readonly string[] Operators = { "Tj", "Td", "TD", "Tm", "T*", "'", "\"" };
     private const string UnsupportedCmap =
-        "El PDF usa fuentes Type0/CMap no soportadas (no se interpreta su mapa Unicode)";
+        "El PDF usa fuentes Type0/CMap sin un mapa Unicode (/ToUnicode) utilizable";
+    private static readonly string[] Operators =
+        { "Tj", "Td", "TD", "Tm", "T*", "'", "\"", "Tf" };
 
     public static string Extract(byte[] pdf, ImportBudget budget)
     {
         var raw = Encoding.Latin1.GetString(pdf);
-        // Los glifos de las fuentes Type0 (Identity-H u otras CMaps) son códigos de
-        // fuente, no caracteres Latin-1: leerlos directamente produce basura. El
-        // extractor no interpreta CMaps, así que se rechazan todas, tengan o no
-        // /ToUnicode. Las fuentes simples (Type1/TrueType con WinAnsi, MacRoman o
-        // Standard) sí se decodifican directamente aunque no tengan /ToUnicode.
-        if (IdentityHPattern().IsMatch(raw) || Type0Pattern().IsMatch(raw))
-            throw new InvalidDataException(UnsupportedCmap);
-
+        var fontMaps = BuildFontMaps(raw);
         var sb = new BudgetStringBuilder(budget);
-        foreach (var (stream, dict) in EnumerateStreams(raw, pdf))
+        foreach (var (objectNumber, stream, dict) in EnumerateStreams(raw, pdf))
         {
+            if (objectNumber is int number && fontMaps.CMapObjects.Contains(number))
+                continue;
             if (NonContentStreamPattern().IsMatch(dict))
                 continue;
 
@@ -44,12 +42,20 @@ internal static partial class PdfTextExtractor
                 catch (InvalidDataException) { continue; }
             }
 
-            ParseContent(ConvertToText(data), sb);
+            var text = ConvertToText(data);
+            // Un CMap no es contenido de página; si no se pudo identificar por
+            // número de objeto, su texto no debe narrarse.
+            if (text.Contains("begincmap", StringComparison.Ordinal) ||
+                text.Contains("CIDInit", StringComparison.Ordinal))
+                continue;
+
+            ParseContent(text, sb, fontMaps.ByResource);
         }
         return Normalize(sb.ToString());
     }
 
-    private static IEnumerable<(byte[] Data, string Dict)> EnumerateStreams(string latin, byte[] pdf)
+    private static IEnumerable<(int? ObjectNumber, byte[] Data, string Dict)> EnumerateStreams(
+        string latin, byte[] pdf)
     {
         var position = 0;
         while (position < latin.Length)
@@ -61,6 +67,7 @@ internal static partial class PdfTextExtractor
             // el 'obj' que abre el objeto, no solo desde el último '<<'.
             var objStart = latin.LastIndexOf("obj", start, StringComparison.Ordinal);
             var dict = objStart >= 0 ? latin[(objStart + 3)..start] : latin[..start];
+            var objectNumber = TryReadObjectNumber(latin, objStart);
 
             var dataStart = start + "stream".Length;
             if (dataStart < latin.Length && latin[dataStart] == '\r') dataStart++;
@@ -75,10 +82,30 @@ internal static partial class PdfTextExtractor
                 length--;
 
             if (length > 0)
-                yield return (pdf.AsSpan(dataStart, length).ToArray(), dict);
+                yield return (objectNumber, pdf.AsSpan(dataStart, length).ToArray(), dict);
 
             position = end + "endstream".Length;
         }
+    }
+
+    /// <summary>Lee el número de objeto que precede a la palabra "obj".</summary>
+    private static int? TryReadObjectNumber(string latin, int objIndex)
+    {
+        if (objIndex < 0) return null;
+
+        var i = objIndex - 1;
+        while (i >= 0 && char.IsWhiteSpace(latin[i])) i--;
+        var generationEnd = i + 1;
+        while (i >= 0 && char.IsAsciiDigit(latin[i])) i--;
+        if (i == generationEnd - 1) return null;
+
+        while (i >= 0 && char.IsWhiteSpace(latin[i])) i--;
+        var numberEnd = i + 1;
+        while (i >= 0 && char.IsAsciiDigit(latin[i])) i--;
+        if (i == numberEnd - 1) return null;
+
+        return int.TryParse(latin[(i + 1)..numberEnd], NumberStyles.Integer,
+            CultureInfo.InvariantCulture, out var number) ? number : null;
     }
 
     private static byte[] Inflate(byte[] data)
@@ -110,23 +137,35 @@ internal static partial class PdfTextExtractor
         return Encoding.Latin1.GetString(data);
     }
 
-    private static void ParseContent(string content, BudgetStringBuilder sb)
+    private static void ParseContent(string content, BudgetStringBuilder sb,
+        IReadOnlyDictionary<string, PdfCMap> fontMaps)
     {
         // Escaneo manual en lugar de regex: los cuantificadores ambiguos de
         // '[' ... ']' y '(' ... ')' tenían backtracking cuadrático con flujos
         // malformados (ReDoS con un PDF pequeño y comprimido).
+        string? selectedFont = null;
+        PdfCMap? currentMap = null;
         foreach (var (kind, value) in ScanContent(content))
         {
             switch (kind)
             {
+                case "name":
+                    selectedFont = value;
+                    break;
+                case "op" when value == "Tf":
+                    currentMap = selectedFont is not null &&
+                                 fontMaps.TryGetValue(selectedFont, out var map)
+                        ? map
+                        : null;
+                    break;
                 case "tj":
-                    ParseTjArray(value, sb);
+                    ParseTjArray(value, sb, currentMap);
                     break;
                 case "str":
-                    AppendPdfString(value, sb);
+                    AppendPdfString(value, sb, currentMap);
                     break;
                 case "hex":
-                    AppendPdfHex(value, sb);
+                    AppendPdfHex(value, sb, currentMap);
                     break;
                 case "op" when value is "Td" or "TD" or "Tm" or "T*" or "'" or "\"":
                     if (sb.Length > 0 && sb[^1] != '\n')
@@ -137,14 +176,14 @@ internal static partial class PdfTextExtractor
     }
 
     /// <summary>Los números de un array TJ son kerning: uno muy negativo separa palabras.</summary>
-    private static void ParseTjArray(string raw, BudgetStringBuilder sb)
+    private static void ParseTjArray(string raw, BudgetStringBuilder sb, PdfCMap? cmap)
     {
         foreach (var (kind, value) in ScanTjItems(raw))
         {
             if (kind == "str")
-                AppendPdfString(value, sb);
+                AppendPdfString(value, sb, cmap);
             else if (kind == "hex")
-                AppendPdfHex(value, sb);
+                AppendPdfHex(value, sb, cmap);
             else if (kind == "num" &&
                      double.TryParse(value, NumberStyles.Float,
                          CultureInfo.InvariantCulture, out var kern) &&
@@ -175,6 +214,12 @@ internal static partial class PdfTextExtractor
             if (content[i] == '<' && TryReadHex(content, ref i, out var hex))
             {
                 yield return ("hex", hex);
+                continue;
+            }
+            if (i >= content.Length) break;
+            if (content[i] == '/' && TryReadName(content, ref i, out var name))
+            {
+                yield return ("name", name);
                 continue;
             }
             if (i >= content.Length) break;
@@ -280,6 +325,37 @@ internal static partial class PdfTextExtractor
         return true;
     }
 
+    private static bool TryReadName(string text, ref int index, out string name)
+    {
+        name = string.Empty;
+        if (text[index] != '/') return false;
+
+        var sb = new StringBuilder("/");
+        var i = index + 1;
+        while (i < text.Length && !IsDelimiter(text[i]))
+        {
+            if (text[i] == '#' && i + 2 < text.Length &&
+                Uri.IsHexDigit(text[i + 1]) && Uri.IsHexDigit(text[i + 2]))
+            {
+                sb.Append((char)Convert.ToByte(text.Substring(i + 1, 2), 16));
+                i += 3;
+            }
+            else
+            {
+                sb.Append(text[i]);
+                i++;
+            }
+        }
+
+        name = sb.ToString();
+        index = i;
+        return true;
+    }
+
+    private static bool IsDelimiter(char c) =>
+        char.IsWhiteSpace(c) || c is '(' or ')' or '<' or '>' or '[' or ']' or
+            '{' or '}' or '/' or '%';
+
     private static bool TryReadNumber(string text, ref int index, out string number)
     {
         number = string.Empty;
@@ -312,19 +388,28 @@ internal static partial class PdfTextExtractor
         return false;
     }
 
-    private static void AppendPdfHex(string rawHex, BudgetStringBuilder sb)
+    private static void AppendPdfHex(string rawHex, BudgetStringBuilder sb, PdfCMap? cmap)
     {
         var hex = new string(rawHex.Where(Uri.IsHexDigit).ToArray());
         if (hex.Length < 2)
             return;
+        if ((hex.Length & 1) != 0)
+            hex += "0";
 
         var bytes = new byte[hex.Length / 2];
         for (var i = 0; i < bytes.Length; i++)
             bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+
+        if (cmap is not null)
+        {
+            sb.Append(cmap.Decode(bytes));
+            return;
+        }
+
         sb.Append(Encoding.Latin1.GetString(bytes));
     }
 
-    private static void AppendPdfString(string raw, BudgetStringBuilder sb)
+    private static void AppendPdfString(string raw, BudgetStringBuilder sb, PdfCMap? cmap)
     {
         var bytes = new List<byte>(raw.Length);
         for (var i = 0; i < raw.Length; i++)
@@ -363,6 +448,12 @@ internal static partial class PdfTextExtractor
             }
         }
 
+        if (cmap is not null)
+        {
+            sb.Append(cmap.Decode(bytes.ToArray()));
+            return;
+        }
+
         if (bytes.Count >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
             sb.Append(Encoding.BigEndianUnicode.GetString(bytes.ToArray(), 2, bytes.Count - 2));
         else
@@ -379,9 +470,6 @@ internal static partial class PdfTextExtractor
     [GeneratedRegex(@"/Subtype\s*/Image|/Length1\b|/Type\s*/XRef|/Type\s*/ObjStm",
         RegexOptions.Compiled | RegexOptions.IgnoreCase)]
     private static partial Regex NonContentStreamPattern();
-
-    [GeneratedRegex(@"/Encoding\s*/Identity-H|/Identity-H", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
-    private static partial Regex IdentityHPattern();
 
     [GeneratedRegex(@"/Subtype\s*/Type0\b", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
     private static partial Regex Type0Pattern();

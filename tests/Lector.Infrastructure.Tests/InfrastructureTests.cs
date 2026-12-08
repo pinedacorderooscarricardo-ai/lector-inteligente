@@ -672,7 +672,7 @@ public class InfrastructureTests
     }
 
     [Fact]
-    public async Task DocumentImporter_RejectsType0EvenWithToUnicodeMap()
+    public async Task DocumentImporter_RejectsType0WithEmptyToUnicodeMap()
     {
         var path = TempFile(".pdf");
         try
@@ -698,6 +698,237 @@ public class InfrastructureTests
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public async Task DocumentImporter_ExtractsType0PdfWithToUnicodeMap()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            const string body = "BT /F1 12 Tf 72 720 Td <0048006F006C0061> Tj ET";
+            var cmap = BuildCmap(
+                "1 beginbfchar\n<0048> <0048>\nendbfchar\n" +
+                "1 beginbfrange\n<0061> <007A> <0061>\nendbfrange\n");
+            var pdf = "%PDF-1.4\n" +
+                      "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+                      "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> " +
+                      "/Contents 4 0 R >> endobj\n" +
+                      $"4 0 obj << /Length {Encoding.Latin1.GetByteCount(body)} >> stream\n{body}\n" +
+                      "endstream endobj\n" +
+                      "5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Foo " +
+                      "/Encoding /Identity-H /ToUnicode 6 0 R >> endobj\n" +
+                      $"6 0 obj << /Length {Encoding.Latin1.GetByteCount(cmap)} >> stream\n{cmap}\n" +
+                      "endstream endobj\n" +
+                      "trailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            Assert.Contains("Hola", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_ExtractsType0PdfWithCompressedToUnicodeMap()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            const string body = "BT /F1 12 Tf 72 720 Td <0048006F006C0061> Tj ET";
+            var cmap = BuildCmap(
+                "2 beginbfchar\n<0048> <0048>\n<006C> <006C>\nendbfchar\n" +
+                "1 beginbfrange\n<006F> <0070> [<006F> <0070>]\nendbfrange\n" +
+                "1 beginbfchar\n<0061> <0061>\nendbfchar\n");
+
+            byte[] compressed;
+            using (var output = new MemoryStream())
+            {
+                using (var zlib = new ZLibStream(output, CompressionLevel.SmallestSize,
+                           leaveOpen: true))
+                {
+                    var bytes = Encoding.Latin1.GetBytes(cmap);
+                    zlib.Write(bytes, 0, bytes.Length);
+                }
+                compressed = output.ToArray();
+            }
+
+            using var pdf = new MemoryStream();
+            void Write(string value) => pdf.Write(Encoding.Latin1.GetBytes(value));
+            Write("%PDF-1.4\n" +
+                  "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                  "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+                  "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> " +
+                  "/Contents 4 0 R >> endobj\n" +
+                  $"4 0 obj << /Length {Encoding.Latin1.GetByteCount(body)} >> stream\n{body}\n" +
+                  "endstream endobj\n" +
+                  "5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Foo " +
+                  "/Encoding /Identity-H /ToUnicode 6 0 R >> endobj\n" +
+                  $"6 0 obj << /Length {compressed.Length} /Filter /FlateDecode >> stream\n");
+            pdf.Write(compressed);
+            Write("\nendstream endobj\n" +
+                  "trailer << /Root 1 0 R >>\n%%EOF\n");
+            File.WriteAllBytes(path, pdf.ToArray());
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            Assert.Contains("Hola", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_ExtractsType0PdfWithOneByteCMapCodes()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            const string body = "BT /F1 12 Tf 72 720 Td <486F6C61> Tj ET";
+            var cmap = BuildCmap(
+                "1 beginbfchar\n<48> <0048>\nendbfchar\n" +
+                "1 beginbfrange\n<61> <7A> <0061>\nendbfrange\n",
+                codespace: "<00> <FF>");
+            var pdf = "%PDF-1.4\n" +
+                      "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+                      "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> " +
+                      "/Contents 4 0 R >> endobj\n" +
+                      $"4 0 obj << /Length {Encoding.Latin1.GetByteCount(body)} >> stream\n{body}\n" +
+                      "endstream endobj\n" +
+                      "5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Foo " +
+                      "/Encoding /Identity-H /ToUnicode 6 0 R >> endobj\n" +
+                      $"6 0 obj << /Length {Encoding.Latin1.GetByteCount(cmap)} >> stream\n{cmap}\n" +
+                      "endstream endobj\n" +
+                      "trailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            Assert.Contains("Hola", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_UsesSelectedType0FontMap()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            const string body = "BT /F2 12 Tf 72 720 Td <0041> Tj ET";
+            var cmapUno = BuildCmap("1 beginbfchar\n<0041> <0055>\nendbfchar\n");
+            var cmapDos = BuildCmap("1 beginbfchar\n<0041> <0044>\nendbfchar\n");
+            var pdf = "%PDF-1.4\n" +
+                      "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+                      "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << " +
+                      "/F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >> endobj\n" +
+                      $"4 0 obj << /Length {Encoding.Latin1.GetByteCount(body)} >> stream\n{body}\n" +
+                      "endstream endobj\n" +
+                      "5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Foo " +
+                      "/Encoding /Identity-H /ToUnicode 7 0 R >> endobj\n" +
+                      "6 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Bar " +
+                      "/Encoding /Identity-H /ToUnicode 8 0 R >> endobj\n" +
+                      $"7 0 obj << /Length {Encoding.Latin1.GetByteCount(cmapUno)} >> stream\n{cmapUno}\n" +
+                      "endstream endobj\n" +
+                      $"8 0 obj << /Length {Encoding.Latin1.GetByteCount(cmapDos)} >> stream\n{cmapDos}\n" +
+                      "endstream endobj\n" +
+                      "trailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            Assert.Contains("D", document.Content);
+            Assert.DoesNotContain("U", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_ExtractsType0FontInsideObjectStream()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            const string body = "BT /F1 12 Tf 72 720 Td <0048006F006C0061> Tj ET";
+            var cmap = BuildCmap(
+                "1 beginbfchar\n<0048> <0048>\nendbfchar\n" +
+                "1 beginbfrange\n<0061> <007A> <0061>\nendbfrange\n");
+            const string font = "<< /Type /Font /Subtype /Type0 /BaseFont /Foo " +
+                                "/Encoding /Identity-H /ToUnicode 7 0 R >>";
+            const string header = "5 0\n";
+            var objectStream = header + font;
+            var pdf = "%PDF-1.4\n" +
+                      "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+                      "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> " +
+                      "/Contents 4 0 R >> endobj\n" +
+                      $"4 0 obj << /Length {Encoding.Latin1.GetByteCount(body)} >> stream\n{body}\n" +
+                      "endstream endobj\n" +
+                      $"7 0 obj << /Length {Encoding.Latin1.GetByteCount(cmap)} >> stream\n{cmap}\n" +
+                      "endstream endobj\n" +
+                      "8 0 obj << /Type /ObjStm /N 1 " +
+                      $"/First {header.Length} /Length {objectStream.Length} >> stream\n" +
+                      $"{objectStream}\nendstream endobj\n" +
+                      "trailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            Assert.Contains("Hola", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_RejectsType0WithWideCMapCodes()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            const string body = "BT /F1 12 Tf 72 720 Td <000041> Tj ET";
+            var cmap = BuildCmap(
+                "1 beginbfchar\n<000041> <0041>\nendbfchar\n",
+                codespace: "<000000> <FFFFFF>");
+            var pdf = "%PDF-1.4\n" +
+                      "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+                      "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> " +
+                      "/Contents 4 0 R >> endobj\n" +
+                      $"4 0 obj << /Length {Encoding.Latin1.GetByteCount(body)} >> stream\n{body}\n" +
+                      "endstream endobj\n" +
+                      "5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Foo " +
+                      "/Encoding /Identity-H /ToUnicode 6 0 R >> endobj\n" +
+                      $"6 0 obj << /Length {Encoding.Latin1.GetByteCount(cmap)} >> stream\n{cmap}\n" +
+                      "endstream endobj\n" +
+                      "trailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(
+                () => DocumentImporter.ImportAsync(path));
+
+            Assert.Contains("mapa Unicode", error.Message);
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static string BuildCmap(string sections,
+        string codespace = "<0000> <FFFF>") =>
+        "/CIDInit /ProcSet findresource begin\n" +
+        "12 dict begin\n" +
+        "begincmap\n" +
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n" +
+        "/CMapName /Adobe-Identity-UCS def\n" +
+        "/CMapType 2 def\n" +
+        "1 begincodespacerange\n" +
+        $"{codespace}\n" +
+        "endcodespacerange\n" +
+        sections +
+        "endcmap\n" +
+        "CMapName currentdict /CMap defineresource pop\n" +
+        "end\n" +
+        "end\n";
 
     [Fact]
     public async Task DocumentImporter_DoesNotModifyOriginalFile()
