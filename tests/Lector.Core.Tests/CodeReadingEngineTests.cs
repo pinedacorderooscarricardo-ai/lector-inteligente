@@ -200,7 +200,10 @@ public class CodeReadingEngineTests
         Assert.DoesNotContain("Comentario: include", include.Narration);
 
         var decrement = _engine.Read("i--;", new CodeReadingOptions { Language = "csharp" });
-        Assert.Contains("decrementado en uno", decrement.Narration);
+        // 'i--;' aislado se narra como instrucción de incremento/decremento
+        // ("Decrementa i en uno"), no como reserva técnica.
+        Assert.Contains("Decrementa i en uno", decrement.Narration);
+        Assert.Contains(decrement.Statements, s => s.Kind == "increment");
     }
 
     [Fact]
@@ -311,7 +314,9 @@ public class CodeReadingEngineTests
     public void HandlesIncompleteCodeWithoutFailing()
     {
         var result = _engine.Read("def incompleto( ");
-        Assert.Contains("def incompleto", result.Narration);
+        // Reserva técnica: 'def' se traduce en la lectura («define») y el
+        // resto del contenido se conserva sin perder nada.
+        Assert.Contains("define incompleto", result.Narration);
     }
 
     [Fact]

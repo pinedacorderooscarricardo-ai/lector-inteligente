@@ -26,6 +26,16 @@ public interface ISpeechEngine : IAsyncDisposable
     Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default);
     Task SelectVoiceAsync(string voiceId, CancellationToken ct = default);
 
+    /// <summary>
+    /// Longitud máxima (en caracteres) que el proveedor acepta en una sola
+    /// síntesis. Los motores de reproducción segmentan el texto en
+    /// <c>min(MaxFragmentLength, MaxUtteranceLength)</c>, siempre en límites de
+    /// palabra. El valor por defecto no impone límite adicional: las
+    /// implementaciones que conozcan el límite real de su proveedor deben
+    /// declararlo aquí en lugar de fallar o truncar al sintetizar.
+    /// </summary>
+    int MaxUtteranceLength => int.MaxValue;
+
     /// <summary>Genera audio para un fragmento. Se usa para la reproducción continua.</summary>
     Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default);
 

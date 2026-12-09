@@ -72,11 +72,18 @@ public static class WavFormatInspector
         {
             return false;
         }
+        catch (IOException)
+        {
+            // Diagnóstico opcional: un error de E/S al inspeccionar la cabecera
+            // nunca debe abortar la reproducción del fragmento.
+            return false;
+        }
         finally
         {
             try { stream.Position = original; }
             catch (NotSupportedException) { }
             catch (ObjectDisposedException) { }
+            catch (IOException) { }
         }
     }
 

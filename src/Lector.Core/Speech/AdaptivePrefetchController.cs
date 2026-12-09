@@ -19,7 +19,7 @@ public sealed class AdaptivePrefetchController
     private readonly object _sync = new();
     private readonly int _minTarget;
     private readonly int _maxTarget;
-    private readonly int _initialTarget;
+    private int _initialTarget;
     private int _target;
     private double _smoothedRatio = -1;
     private TimeSpan _lastSynthesis = TimeSpan.Zero;
@@ -101,11 +101,20 @@ public sealed class AdaptivePrefetchController
     }
 
     /// <summary>Vuelve al objetivo inicial al comenzar una lectura nueva.</summary>
-    public void Reset()
+    public void Reset() => Reset(_initialTarget);
+
+    /// <summary>
+    /// Reinicia la lectura con el objetivo inicial pedido por el llamador
+    /// (<c>PlaybackRequest.PrefetchFragments</c>): sin esto la petición solo
+    /// cambiaba la capacidad del canal y el objetivo adaptativo siempre
+    /// arrancaba en el valor de construcción.
+    /// </summary>
+    public void Reset(int initialTarget)
     {
         TaskCompletionSource? waiter;
         lock (_sync)
         {
+            _initialTarget = Math.Clamp(initialTarget, _minTarget, _maxTarget);
             _smoothedRatio = -1;
             _lastSynthesis = TimeSpan.Zero;
             _lastPlayback = TimeSpan.Zero;

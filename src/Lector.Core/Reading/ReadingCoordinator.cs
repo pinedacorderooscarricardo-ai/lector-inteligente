@@ -73,7 +73,21 @@ public sealed class ReadingCoordinator
                 };
             }
             var result = _codeEngine.Read(request.Content, codeOptions);
-            var processed = _textProcessor.Process(result.Narration, request.TextOptions);
+            // El texto narrado debe usar la misma cultura y símbolos que la narración,
+            // aunque el llamador no haya construido opciones de texto.
+            var textOptions = request.TextOptions ?? new TextProcessingOptions
+            {
+                Culture = codeOptions.Culture,
+                SymbolMode = codeOptions.SymbolMode,
+                SymbolExceptions = codeOptions.SymbolExceptions
+            };
+            // La narración ya aplicó el modo de símbolos en la primera pasada:
+            // la segunda solo normaliza números/emojis y conserva los símbolos
+            // tal cual. Reinterpretarlos aquí corrompería el contenido ya
+            // resuelto (p. ej. el '+' de una cadena "http://x/a+b" se leería
+            // como «más» en vez de conservarse).
+            var narrationOptions = textOptions with { SymbolMode = SymbolMode.Verbatim };
+            var processed = _textProcessor.Process(result.Narration, narrationOptions);
             var notes = result.Notes.Concat(processed.Notes).ToArray();
             return new PreparedReading(processed.SpokenText, result.DetectedLanguage, notes, true, request.Playback);
         }

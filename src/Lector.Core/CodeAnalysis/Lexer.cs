@@ -39,8 +39,12 @@ internal sealed class LexerProfile
     public bool DollarVariables { get; init; }
     /// <summary>JS/TS: '/' es inicio de regex según el token anterior.</summary>
     public bool RegexLiterals { get; init; }
+    /// <summary>SQL: '' dentro de una cadena es una comilla escapada (O''Brien).</summary>
+    public bool DoubledQuoteEscape { get; init; }
+    /// <summary>C#: cadenas raw con 3+ comillas; el cierre exige el mismo run.</summary>
+    public bool RawQuoteRuns { get; init; }
 
-    public static LexerProfile For(string? languageId) => languageId?.ToLowerInvariant() switch
+    public static LexerProfile For(string? languageId) => LanguageDetector.NormalizeLanguageId(languageId) switch
     {
         // Python no tiene comentarios de bloque: las comillas triples son cadenas
         // (docstrings incluidos). Registrarlas como BlockComments hacía que el
@@ -56,7 +60,8 @@ internal sealed class LexerProfile
         {
             LineComments = ["--"],
             BlockComments = [("/*", "*/")],
-            Quotes = ['\'', '"', '`']
+            Quotes = ['\'', '"', '`'],
+            DoubledQuoteEscape = true
         },
         "html" or "xml" => new LexerProfile
         {
@@ -101,7 +106,10 @@ internal sealed class LexerProfile
             LineComments = ["//"],
             BlockComments = [("/*", "*/")],
             Quotes = ['"', '\''],
-            TripleQuotes = true
+            TripleQuotes = true,
+            // Solo C# tiene cadenas raw de 3+ comillas (Java usa text blocks
+            // de exactamente tres): el run variable se activa por idioma.
+            RawQuoteRuns = LanguageDetector.NormalizeLanguageId(languageId) == "csharp"
         },
         "javascript" or "typescript" => new LexerProfile
         {
@@ -141,8 +149,9 @@ internal static class SourceLexer
 {
     private static readonly HashSet<string> ReservedWords = new(StringComparer.OrdinalIgnoreCase)
     {
-        "if", "else", "elif", "for", "while", "do", "switch", "case", "default", "break", "continue",
-        "return", "yield", "def", "class", "interface", "struct", "enum", "record", "function",
+        "if", "else", "elif", "for", "foreach", "while", "do", "switch", "case", "default",
+        "break", "continue", "return", "yield", "def", "class", "interface", "struct", "enum",
+        "record", "function",
         "import", "from", "using", "include", "require", "package", "try", "catch", "except",
         "finally", "throw", "raise", "with", "as", "in", "of", "is", "not", "and", "or", "new",
         "delete", "public", "private", "protected", "static", "const", "let", "var", "final",
@@ -156,7 +165,7 @@ internal static class SourceLexer
     // Ordenado por longitud: el operador más largo gana siempre.
     private static readonly string[] Operators =
     [
-        ">>>=", "<<=", ">>=", "??=", "**=", "===", "!==", ">>>",
+        ">>>=", "<<=", ">>=", "??=", "**=", "===", "!==", "&&=", "||=", ">>>",
         "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "++", "--",
         "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "??", "?.",
         "=>", "->", "::", "**", ":=", "...", "..",
@@ -166,7 +175,8 @@ internal static class SourceLexer
     private static readonly HashSet<string> ContinuationOperators = new(StringComparer.Ordinal)
     {
         "+", "-", "*", "/", "=", "&&", "||", "?", "=>", ",", ".", "\\", "??", "**",
-        "+=", "-=", "*=", "/=", "%=", ":=", "|", "&"
+        "+=", "-=", "*=", "/=", "%=", ":=", "|", "&",
+        "==", "!=", ">=", "<=", "===", "!==", "%", "^", ">>", "<<"
     };
 
     private const string StringPrefixCharacters = "rRbBuUfF$@";
@@ -261,9 +271,12 @@ internal static class SourceLexer
                             (source[i + 1] == 'x' || source[i + 1] == 'X');
                 i++;
                 // Un '.' solo pertenece al número si va seguido de dígito:
-                // en 1..10 el segundo '.' es el operador de rango.
+                // en 1..10 el segundo '.' es el operador de rango. '_' (1_000_000)
+                // y '\'' (1'000'000 en C++) entre dígitos forman parte del número.
                 while (i < source.Length && (char.IsLetterOrDigit(source[i]) ||
-                       (source[i] == '.' && i + 1 < source.Length && char.IsDigit(source[i + 1])))) i++;
+                       (source[i] == '.' && i + 1 < source.Length && char.IsDigit(source[i + 1])) ||
+                       ((source[i] == '_' || source[i] == '\'') && i + 1 < source.Length &&
+                        char.IsDigit(source[i + 1]) && i > startToken && char.IsDigit(source[i - 1])))) i++;
                 // 1.2e-3: el signo del exponente pertenece al número. En 0xFE-1 la
                 // 'E' es un dígito hexadecimal, no un exponente.
                 if (!isHex && i < source.Length && (source[i] == '+' || source[i] == '-') && i > startToken &&
@@ -313,9 +326,9 @@ internal static class SourceLexer
     /// </summary>
     private static readonly HashSet<string> BlockHeaderWords = new(StringComparer.OrdinalIgnoreCase)
     {
-        "if", "else", "elif", "for", "while", "do", "switch", "case", "default", "try",
-        "catch", "except", "finally", "with", "class", "interface", "struct", "enum",
-        "record", "def", "function", "fn"
+        "if", "else", "elif", "for", "foreach", "while", "do", "switch", "case", "default",
+        "try", "catch", "except", "finally", "with", "class", "interface", "struct", "enum",
+        "record", "def", "function", "fn", "namespace"
     };
 
     /// <summary>
@@ -324,7 +337,160 @@ internal static class SourceLexer
     /// últimos ya son tokens indivisibles) y distingue el encabezado de un bloque de su
     /// cuerpo, incluso cuando ambos están en la misma línea.
     /// </summary>
-    public static List<CodeStatementSpan> SplitStatements(string source, IReadOnlyList<CodeToken> tokens)
+    public static List<CodeStatementSpan> SplitStatements(string source, IReadOnlyList<CodeToken> tokens,
+        string? language = null)
+    {
+        // SQL y CSS necesitan un criterio propio: en SQL el salto de línea no separa
+        // sentencias y en CSS el selector debe conservar sus declaraciones.
+        if (language == "sql")
+            return SplitSqlStatements(source, tokens);
+        if (language == "css")
+            return SplitCssStatements(source, tokens);
+        return SplitGenericStatements(source, tokens, markup: language is "html" or "xml");
+    }
+
+    /// <summary>
+    /// SQL: los saltos de línea no separan sentencias; solo el punto y coma en
+    /// el nivel superior. Los cuerpos <c>BEGIN … END</c> de procedimientos se
+    /// conservan como una sola sentencia (sus ';' internos no cortan; los
+    /// <c>CASE … END</c> anidados se cuentan aparte) y una línea <c>GO</c>
+    /// separa lotes aunque no haya ';'.
+    /// </summary>
+    private static List<CodeStatementSpan> SplitSqlStatements(string source,
+        IReadOnlyList<CodeToken> tokens)
+    {
+        var statements = new List<CodeStatementSpan>();
+        var current = new List<CodeToken>();
+        var parenDepth = 0;
+        var beginDepth = 0;
+        var caseDepth = 0;
+        var atLineStart = true;
+
+        for (var index = 0; index < tokens.Count; index++)
+        {
+            var token = tokens[index];
+            if (token.Kind == CodeTokenKind.NewLine)
+            {
+                atLineStart = true;
+                continue;
+            }
+
+            // Separador de lote 'GO' en su propia línea (T-SQL).
+            if (token.IsWord("go") && atLineStart)
+            {
+                Flush(source, current, statements);
+                atLineStart = false;
+                continue;
+            }
+            atLineStart = false;
+
+            if (token.Is("(") || token.Is("["))
+                parenDepth++;
+            else if (token.Is(")") || token.Is("]"))
+                parenDepth = Math.Max(0, parenDepth - 1);
+
+            if (token.IsWord("case"))
+                caseDepth++;
+            else if (token.IsWord("begin") && caseDepth == 0 &&
+                     !NextMeaningfulIs(tokens, index + 1, ";"))
+                // 'BEGIN;' (transacción) no abre cuerpo; 'BEGIN ... END' sí.
+                beginDepth++;
+            else if (token.IsWord("end"))
+            {
+                if (caseDepth > 0) caseDepth--;
+                else if (beginDepth > 0) beginDepth--;
+            }
+
+            current.Add(token);
+            if (token.Is(";") && parenDepth == 0 && beginDepth == 0 && caseDepth == 0)
+                Flush(source, current, statements);
+        }
+
+        Flush(source, current, statements);
+        return statements;
+    }
+
+    private static bool NextMeaningfulIs(IReadOnlyList<CodeToken> tokens, int start, string text)
+    {
+        for (var i = start; i < tokens.Count; i++)
+        {
+            if (tokens[i].Kind is CodeTokenKind.Comment or CodeTokenKind.NewLine) continue;
+            return tokens[i].Is(text);
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// CSS: un selector y sus declaraciones forman una sola instrucción. Las reglas
+    /// <c>@media</c> se separan en cabecera y bloques internos para no narrar su
+    /// contenido como un único texto técnico.
+    /// </summary>
+    private static List<CodeStatementSpan> SplitCssStatements(string source,
+        IReadOnlyList<CodeToken> tokens)
+    {
+        var statements = new List<CodeStatementSpan>();
+        var current = new List<CodeToken>();
+        var depth = 0;
+        var frameDepth = 0;
+        var blockOpen = false;
+
+        foreach (var token in tokens)
+        {
+            if (token.Kind == CodeTokenKind.NewLine)
+                continue;
+
+            if (token.Is("{"))
+            {
+                depth++;
+                current.Add(token);
+                blockOpen = true;
+                // La cabecera de una at-rule termina en '{'; su contenido se narra
+                // aparte (selectores o declaraciones). Vale también anidada
+                // (@media dentro de @supports), no solo en el nivel superior.
+                if (FirstMeaningful(current)?.Is("@") == true)
+                {
+                    Flush(source, current, statements);
+                    blockOpen = false;
+                    frameDepth = depth;
+                }
+                continue;
+            }
+
+            if (token.Is("}"))
+            {
+                current.Add(token);
+                depth = Math.Max(0, depth - 1);
+                if (blockOpen)
+                {
+                    Flush(source, current, statements);
+                    blockOpen = false;
+                    frameDepth = depth;
+                }
+                else if (depth < frameDepth)
+                {
+                    frameDepth = depth;
+                    Flush(source, current, statements);
+                }
+                continue;
+            }
+
+            if (token.Is(";"))
+            {
+                current.Add(token);
+                if (!blockOpen && depth == frameDepth)
+                    Flush(source, current, statements);
+                continue;
+            }
+
+            current.Add(token);
+        }
+
+        Flush(source, current, statements);
+        return statements;
+    }
+
+    private static List<CodeStatementSpan> SplitGenericStatements(string source,
+        IReadOnlyList<CodeToken> tokens, bool markup)
     {
         var statements = new List<CodeStatementSpan>();
         var current = new List<CodeToken>();
@@ -332,13 +498,44 @@ internal static class SourceLexer
         // Por cada '{' se guarda si abre un bloque de control/función o un literal.
         var braces = new List<bool>();
         var literalBraces = 0;
+        // En HTML/XML un atributo puede ocupar varias líneas: no se corta la
+        // etiqueta hasta encontrar su '>'.
+        var insideTag = false;
 
-        foreach (var token in tokens)
+        for (var index = 0; index < tokens.Count; index++)
         {
+            var token = tokens[index];
             if (token.Kind == CodeTokenKind.NewLine)
             {
                 var meaningful = LastMeaningful(current);
-                if (parenDepth == 0 && (meaningful is null || !Continues(meaningful)))
+                // Dentro de un literal '{' (objeto, diccionario, inicializador)
+                // el salto de línea no separa: los miembros van en líneas propias.
+                if (parenDepth == 0 && literalBraces == 0 && !insideTag &&
+                    (meaningful is null || !Continues(meaningful)))
+                    Flush(source, current, statements);
+                continue;
+            }
+
+            if (markup && token.Is("<") && StartsMarkupTag(tokens, index) && !insideTag)
+            {
+                insideTag = true;
+                // Texto suelto antes de una etiqueta: instrucción propia. Si el
+                // span ya empieza con '<' es una apertura con contenido inline
+                // ('<p>Hola</p>'): se conserva junto a su cierre.
+                if (HasMeaningful(current) && FirstMeaningful(current) is { } fm && !fm.Is("<"))
+                    Flush(source, current, statements);
+            }
+            else if (markup && token.Is(">") && insideTag)
+            {
+                insideTag = false;
+                current.Add(token);
+                // Etiqueta completa seguida de otra etiqueta: se cierra el span
+                // para no perder las etiquetas interiores anidadas en la línea.
+                var nextIndex = index + 1;
+                while (nextIndex < tokens.Count && tokens[nextIndex].Kind == CodeTokenKind.Comment)
+                    nextIndex++;
+                if (nextIndex < tokens.Count && tokens[nextIndex].Is("<") &&
+                    StartsMarkupTag(tokens, nextIndex))
                     Flush(source, current, statements);
                 continue;
             }
@@ -348,9 +545,23 @@ internal static class SourceLexer
             else if (token.Is(")") || token.Is("]"))
                 parenDepth = Math.Max(0, parenDepth - 1);
 
+            // La etiqueta de un 'case'/'default' termina en ':' y su cuerpo se narra
+            // como instrucciones independientes, aunque esté en la misma línea.
+            if (token.Is(":") && parenDepth == 0 && IsCaseHeader(current))
+            {
+                current.Add(token);
+                Flush(source, current, statements);
+                continue;
+            }
+
             if (token.Is("{"))
             {
-                var isBlock = IsBlockHeader(current);
+                // Dentro de un literal ya abierto, toda llave anidada es literal.
+                // Una llave SIN tokens antes ('{\n' estilo Allman tras el
+                // encabezado ya separado) abre un bloque: tratarla como literal
+                // suprimiría el corte por línea y agruparía todo el cuerpo.
+                var isBlock = literalBraces == 0 &&
+                              (IsBlockHeader(current) || !HasMeaningful(current));
                 braces.Add(isBlock);
                 if (!isBlock) literalBraces++;
                 current.Add(token);
@@ -389,14 +600,43 @@ internal static class SourceLexer
         return statements;
     }
 
+    /// <summary>Solo '<' seguido inmediatamente de nombre, '/', '!' o '?' abre etiqueta.</summary>
+    private static bool StartsMarkupTag(IReadOnlyList<CodeToken> tokens, int index)
+    {
+        if (index + 1 >= tokens.Count) return false;
+        var next = tokens[index + 1];
+        if (next.Start != tokens[index].End) return false;
+        return next.Kind == CodeTokenKind.Identifier || next.Is("/") || next.Is("!") || next.Is("?");
+    }
+
     private static bool IsBlockHeader(List<CodeToken> current)
     {
         var first = FirstMeaningful(current);
         if (first is null) return false;
         if (BlockHeaderWords.Contains(first.Text)) return true;
+        // Con modificadores por delante ('public class Demo {', 'export
+        // default class X {'): la palabra de bloque no es la primera. Sin
+        // esto la llave se trataba como literal y agrupaba todo el cuerpo.
+        if (current.Any(t => t.Kind == CodeTokenKind.Keyword && BlockHeaderWords.Contains(t.Text)))
+            return true;
         var last = LastMeaningful(current);
+        if (last is null) return false;
+        // 'const x: { ... }' (TS) y 'x = { ... }': la llave tras ':' abre un
+        // literal de tipo/objeto, no un bloque. Los bloques con ':' legítimos
+        // (case, etiquetas) ya quedaron cubiertos por BlockHeaderWords.
+        if (last.Is(":") &&
+            (first.IsWord("const") || first.IsWord("let") || first.IsWord("var") ||
+             current.Any(t => t.Is("="))))
+            return false;
         // Funciones, métodos, switch y flechas: '... ) {' / '... => {' / '... : {'.
-        return last is not null && (last.Is(")") || last.Is(":") || last.Is("=>"));
+        return last.Is(")") || last.Is(":") || last.Is("=>");
+    }
+
+    /// <summary>La instrucción actual es la etiqueta 'case ...' o 'default'.</summary>
+    private static bool IsCaseHeader(List<CodeToken> current)
+    {
+        var first = FirstMeaningful(current);
+        return first is not null && (first.IsWord("case") || first.IsWord("default"));
     }
 
     private static bool HasMeaningful(List<CodeToken> tokens)
@@ -447,7 +687,11 @@ internal static class SourceLexer
         return null;
     }
 
-    private static bool Continues(CodeToken token) => ContinuationOperators.Contains(token.Text);
+    private static bool Continues(CodeToken token) =>
+        ContinuationOperators.Contains(token.Text) ||
+        // Operadores con palabra clave (Python): 'x = a and\ny', 'for i in\nxs'.
+        (token.Kind == CodeTokenKind.Keyword &&
+         (token.IsWord("and") || token.IsWord("or") || token.IsWord("in") || token.IsWord("is")));
 
     private static bool IsQuote(char c, char[] quotes) => Array.IndexOf(quotes, c) >= 0;
 
@@ -464,9 +708,20 @@ internal static class SourceLexer
     /// </summary>
     private static bool IsRegexStart(List<CodeToken> tokens)
     {
-        var previous = LastMeaningful(tokens);
+        // Se ignoran saltos de línea además de comentarios: un regex puede
+        // abrir la línea siguiente a un '=' o un 'return' de la anterior.
+        CodeToken? previous = null;
+        for (var k = tokens.Count - 1; k >= 0; k--)
+        {
+            if (tokens[k].Kind is CodeTokenKind.Comment or CodeTokenKind.NewLine) continue;
+            previous = tokens[k];
+            break;
+        }
         if (previous is null)
             return true;
+        // Tras un ++/-- de posfijo lo que sigue es una división, no un regex.
+        if (previous.Is("++") || previous.Is("--"))
+            return false;
         if (previous.Kind == CodeTokenKind.Operator)
             return true;
         if (previous.Kind == CodeTokenKind.Delimiter &&
@@ -521,10 +776,19 @@ internal static class SourceLexer
         var verbatim = prefix.Contains('@');
         var raw = verbatim || prefix.Contains('r') || prefix.Contains('R');
         var quote = source[prefixEnd];
-        var triple = profile.TripleQuotes && Array.IndexOf(profile.TripleQuoteChars, quote) >= 0 &&
-                     prefixEnd + 2 < source.Length &&
-                     source[prefixEnd + 1] == quote && source[prefixEnd + 2] == quote;
-        var quoteLength = triple ? 3 : 1;
+
+        // Cadenas raw de C#: el run inicial (3+) fija la longitud del cierre.
+        var quoteRun = 0;
+        while (prefixEnd + quoteRun < source.Length && source[prefixEnd + quoteRun] == quote) quoteRun++;
+        var rawRun = profile.RawQuoteRuns && quote == '"' && quoteRun >= 3;
+        if (rawRun) raw = true;
+
+        var triple = !rawRun && profile.TripleQuotes && Array.IndexOf(profile.TripleQuoteChars, quote) >= 0 &&
+                     quoteRun >= 3;
+        var quoteLength = rawRun ? quoteRun : triple ? 3 : 1;
+        var multiLine = triple || rawRun || verbatim || quote == '`';
+        // Interpolación: $ (C#/JS), f (Python) o plantilla con backticks.
+        var interpolated = prefix.Contains('$') || prefix.Contains('f') || prefix.Contains('F') || quote == '`';
         i = prefixEnd + quoteLength;
         var newLines = 0;
 
@@ -532,31 +796,95 @@ internal static class SourceLexer
         {
             if (!raw && source[i] == '\\' && i + 1 < source.Length)
             {
+                if (source[i + 1] == '\r' && i + 2 < source.Length && source[i + 2] == '\n')
+                {
+                    newLines++;
+                    i += 3;
+                    continue;
+                }
                 if (source[i + 1] == '\r' || source[i + 1] == '\n') newLines++;
                 i += 2;
                 continue;
             }
-            // En cadenas textuales de C# una comilla doblada es una comilla literal,
-            // no el final de la cadena (@"di ""hola""").
-            if (verbatim && source[i] == quote && i + 1 < source.Length && source[i + 1] == quote)
+
+            // Agujero de interpolación: se consume entero (incluidas cadenas y
+            // plantillas anidadas) para que sus comillas no cierren el literal.
+            // "{{" es una llave literal en C# y en f-strings de Python.
+            if (interpolated && source[i] == '{' && quote != '`' &&
+                i + 1 < source.Length && source[i + 1] == '{')
             {
                 i += 2;
                 continue;
             }
-            if (source[i] == quote && (!triple || i + 2 < source.Length &&
-                source[i + 1] == quote && source[i + 2] == quote))
+            var holeStart = interpolated ? InterpolationHoleLength(source, i, quote) : 0;
+            if (holeStart > 0)
             {
-                i += quoteLength;
-                return (source[start..i], i, newLines);
+                i = ConsumeInterpolationHole(source, i + holeStart, profile, ref newLines);
+                continue;
             }
-            if (!triple && !verbatim && !profile.MultiLineQuotes &&
-                (source[i] == '\r' || source[i] == '\n'))
+
+            // Comilla doblada dentro de verbatim de C# o de SQL: es contenido.
+            if ((verbatim || profile.DoubledQuoteEscape) && source[i] == quote &&
+                i + 1 < source.Length && source[i + 1] == quote && quoteLength == 1)
+            {
+                i += 2;
+                continue;
+            }
+            if (source[i] == quote)
+            {
+                if (!triple && !rawRun)
+                {
+                    i++;
+                    return (source[start..i], i, newLines);
+                }
+                var run = 0;
+                while (i + run < source.Length && source[i + run] == quote) run++;
+                if (run >= quoteLength)
+                {
+                    i += quoteLength;
+                    return (source[start..i], i, newLines);
+                }
+            }
+            if (!multiLine && (source[i] == '\r' || source[i] == '\n'))
                 break; // cadena sin cerrar: se conserva el contenido disponible
             if (source[i] == '\n') newLines++;
             i++;
         }
 
         return (source[start..i], i, newLines);
+    }
+
+    /// <summary>Longitud del marcador que abre un agujero («{» o «${»), o 0 si no hay.</summary>
+    private static int InterpolationHoleLength(string source, int i, char quote) =>
+        quote == '`'
+            ? source[i] == '$' && i + 1 < source.Length && source[i + 1] == '{' ? 2 : 0
+            : source[i] == '{' ? 1 : 0;
+
+    /// <summary>Consume un agujero de interpolación hasta su llave de cierre equilibrada.</summary>
+    private static int ConsumeInterpolationHole(string source, int i, LexerProfile profile, ref int newLines)
+    {
+        var depth = 1;
+        while (i < source.Length && depth > 0)
+        {
+            var c = source[i];
+            if (c == '"' || c == '\'' || c == '`')
+            {
+                var (_, nestedEnd, nestedLines) = ReadString(source, i, profile);
+                newLines += nestedLines;
+                i = nestedEnd;
+                continue;
+            }
+            if (c == '\\' && i + 1 < source.Length)
+            {
+                i += 2;
+                continue;
+            }
+            if (c == '{') depth++;
+            else if (c == '}') depth--;
+            if (c == '\n') newLines++;
+            i++;
+        }
+        return i;
     }
 
     private static string? MatchPrefix(string source, int index, IReadOnlyList<string> prefixes)

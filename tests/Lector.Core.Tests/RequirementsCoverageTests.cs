@@ -109,7 +109,8 @@ public class RequirementsCoverageTests
         var result = _code.Read(code, new CodeReadingOptions { Language = "python" });
 
         Assert.Contains("resultado", result.Narration);
-        Assert.Contains("funcion a b", result.Narration);
+        // La coma separa argumentos y se conserva como pausa («a, b»).
+        Assert.Contains("funcion a, b", result.Narration);
     }
 
     [Theory]
@@ -130,7 +131,7 @@ public class RequirementsCoverageTests
     [Theory]
     [InlineData("i === 0", "estrictamente igual a")]
     [InlineData("a ** b", "elevado a la potencia de")]
-    [InlineData("a ?? b", "valor por defecto")]
+    [InlineData("a ?? b", "o, si no hay valor")]
     [InlineData("x?.valor", "acceso seguro a")]
     public void NarratesCompoundOperators(string expression, string expected)
     {

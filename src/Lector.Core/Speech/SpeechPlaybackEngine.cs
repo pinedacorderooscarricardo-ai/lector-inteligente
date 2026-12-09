@@ -80,7 +80,23 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             // nuevos. Así ningún fragmento antiguo puede sonar en la lectura nueva.
             await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
 
-            var segments = _segmenter.Segment(request.SpokenText, request.MaxFragmentLength);
+            // Límite efectivo: el menor entre lo pedido y lo que el proveedor
+            // declara aceptar. La segmentación nunca parte una palabra salvo
+            // que supere ese límite (ver LinguisticSegmenter).
+            var effectiveMaxLength = request.MaxFragmentLength;
+            if (_engine.MaxUtteranceLength is var engineMax and > 0)
+                effectiveMaxLength = Math.Min(effectiveMaxLength, engineMax);
+
+            var segments = _segmenter.Segment(request.SpokenText, effectiveMaxLength);
+
+            // Validar una vez, antes de abrir la sesión: un Rate/Volume/Pitch
+            // inválido debe fallar aquí, no a mitad del productor tras empezar
+            // a sonar fragmentos anteriores. (Con el texto ya segmentado: el
+            // texto vacío conserva su salida Idle de abajo sin lanzar.)
+            if (segments.Count > 0)
+                new SpeechRequest(segments[0].Text, request.VoiceId, request.Rate,
+                    request.Volume, request.Pitch, request.Culture).Validate();
+
             if (segments.Count == 0)
             {
                 _states.TryTransition(_states.Generation, PlaybackState.Idle);
@@ -111,7 +127,9 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                 _played = 0;
                 _playbackFailed = false;
             }
-            _prefetch.Reset();
+            // La petición siembra el objetivo adaptativo: antes se ignoraba y
+            // siempre se arrancaba en 2 aunque el llamador pidiera otro valor.
+            _prefetch.Reset(Math.Clamp(request.PrefetchFragments, 1, 8));
             _pauseGate.Open();
             _cursor.Reset(segments.Count, segments[0].Text);
             _metrics.StartSession(generation, segments.Count, _prefetch.Target);
@@ -153,10 +171,16 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         TimeSpan position;
         TimeSpan duration;
         long gateVersion;
+        long generation;
         lock (_sync)
         {
             if (!PlaybackStateMachine.CanPause(_states.State))
                 return;
+
+            // La generación se captura bajo el mismo lock que valida el estado:
+            // leerla tras el await permitiría que un Stop+Play intermedio
+            // hiciera que esta pausa actuara sobre la sesión nueva.
+            generation = _generation;
 
             // Cierra cualquier espera anterior y abre una nueva compuerta compartida
             // por productor y consumidor: ni se sintetiza ni se inicia audio en pausa.
@@ -195,17 +219,21 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             return;
         }
 
-        var generation = _generation;
         if (_states.TryTransition(generation, PlaybackState.Paused))
             RaiseStatus(PlaybackState.Paused);
     }
 
     public async Task ResumeAsync(CancellationToken ct = default)
     {
+        long generation;
         lock (_sync)
         {
             if (_states.State != PlaybackState.Paused)
                 return;
+
+            // Misma captura anticipada que en PauseAsync: la reanudación solo
+            // puede abrir la compuerta y cambiar el estado de SU generación.
+            generation = _generation;
         }
 
         // Solo se abre la compuerta si la reanudación llegó a buen fin o si el
@@ -231,11 +259,12 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
         finally
         {
-            if (releaseGate)
+            // Solo la generación que se pausó puede abrir la compuerta: abrirla
+            // tras un Stop+Play liberaría la pausa de la sesión nueva.
+            if (releaseGate && generation == Interlocked.Read(ref _generation))
                 _pauseGate.Open();
         }
 
-        var generation = _generation;
         if (_states.TryTransition(generation, PlaybackState.Playing))
             RaiseStatus(PlaybackState.Playing);
     }
@@ -436,14 +465,18 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                 var clock = Stopwatch.StartNew();
                 var audio = await _synthesisRetry.SynthesizeAsync(spoken, i, ct).ConfigureAwait(false);
                 clock.Stop();
-                _prefetch.RecordSynthesis(clock.Elapsed);
-                _metrics.RecordSynthesis(clock.Elapsed, _prefetch.Target);
 
                 if (audio is null)
                 {
+                    // Sin audio no hay síntesis que medir: registrarla inflaría
+                    // SynthesizedFragments y el tiempo medio con reintentos y
+                    // esperas que no produjeron nada.
                     _metrics.RecordSkippedSynthesis();
                     continue;
                 }
+
+                _prefetch.RecordSynthesis(clock.Elapsed);
+                _metrics.RecordSynthesis(clock.Elapsed, _prefetch.Target);
 
                 try
                 {
@@ -561,6 +594,16 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                     {
                         await fragment.Audio.DisposeAsync().ConfigureAwait(false);
                     }
+                }
+
+                // Cola vacía y el productor aún no ha terminado: hay una espera
+                // real de síntesis. Se publica Buffering aquí (tras drenar la
+                // cola), que es donde la condición puede cumplirse; comprobarla
+                // tras WaitToReadAsync exigiría Count==0 con un elemento listo.
+                if (!_producerCompleted && _states.StateOf(generation) == PlaybackState.Playing &&
+                    _states.TryTransition(generation, PlaybackState.Buffering))
+                {
+                    RaiseStatus(PlaybackState.Buffering);
                 }
             }
         }

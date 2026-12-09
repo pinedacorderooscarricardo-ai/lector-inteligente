@@ -16,10 +16,10 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 | `dotnet build src/Lector.Cli/Lector.Cli.csproj` | ✅ 0 errores, 0 advertencias |
 | `dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -warnaserror` | ✅ 0 errores, 0 advertencias; APK generado |
 | `dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -warnaserror` | ✅ 0 errores, 0 advertencias; ejecutable generado |
-| `dotnet test tests/Lector.Core.Tests` | ✅ **332/332** |
+| `dotnet test tests/Lector.Core.Tests` | ✅ **391/391** |
 | `dotnet test tests/Lector.Infrastructure.Tests` | ✅ **89/89** |
 | `dotnet test tests/Lector.Cli.Tests` | ✅ **20/20** |
-| Total | ✅ **441/441** |
+| Total | ✅ **500/500** |
 | `scripts/verificar.ps1` | Propaga códigos de salida, limpia `bin/` y `obj/` antes de compilar, compila con `-warnaserror`, **compila `Lector.App` para Android y Windows cuando detecta el entorno**, ejecuta las suites con `--blame-hang-timeout 120s` y verifica que la UI y la CLI respeten sus capas. |
 | Pruebas en dispositivo/emulador | ⚠️ Pendientes: no hay dispositivo conectado; la compilación no sustituye la medición de audio real. |
 
@@ -64,7 +64,7 @@ de 2026-11-28, en
 | 6. Configuración en UI | ✅ Implementado | `SymbolMode`, `EmojiMode`, `NumberMode`, `CodeReadingMode`, `SelectedVoiceOption`, `ReadingRate`, `ReadingCulture` enlazados y propagados a los procesadores; botones Pausa/Reanudación. |
 | 7. Analizador de código | ✅ Mejorado (PROMPT 04) | Lexer propio, parser estructural sobre tokens, detección con confianza/ambigüedad para 14 lenguajes, cadenas y comentarios indivisibles, modos natural/explicación/técnico, caché LRU y lectura asíncrona. Ver [`informes/analizador-inteligente-codigo.md`](informes/analizador-inteligente-codigo.md). |
 | 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode, fuentes Type0 con `/ToUnicode` de uno o dos bytes y objetos comprimidos en `/ObjStm`); archivo original intacto. Se rechazan con mensaje explícito los PDF escaneados, cifrados o con Type0 sin un mapa Unicode utilizable. |
-| 9. Pruebas | ✅ Ampliadas | **441 pruebas automatizadas (332 núcleo + 89 infraestructura + 20 CLI)**: audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline, perfiles, composición compartida y sesión de consola. Las cifras de 398, 362, 302, 122/16/138 que aparecen más abajo son instantáneas históricas. |
+| 9. Pruebas | ✅ Ampliadas | **500 pruebas automatizadas (391 núcleo + 89 infraestructura + 20 CLI)**: audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline, perfiles, composición compartida y sesión de consola. Las cifras de 441, 398, 362, 302, 122/16/138 que aparecen más abajo son instantáneas históricas. |
 | 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` excluye `bin/` y `obj/`; `scripts/empaquetar.ps1` los elimina antes de crear el zip (toda compilación posterior los regenera). |
 | 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 441 pruebas ✅ en net10.0. `Lector.App` compila ✅ para Android y Windows con `-warnaserror`; pruebas de audio reales en dispositivo **pendientes**. |
 
@@ -246,5 +246,24 @@ Revisión de todo el árbol (código fuente, pruebas, documentación y scripts) 
 | Persistencia SQLite | ✅ Corregido | La cadena de conexión se construye con `SqliteConnectionStringBuilder`, que escapa `;` y otros caracteres de la ruta. |
 | Documentación | ✅ Corregido | La fase 10 ya no afirma "0 directorios bin/obj": `.gitignore` los excluye y `scripts/empaquetar.ps1` los elimina antes de empaquetar. |
 | MAUI/Android y audio real | ⚠️ Sin verificar | Sin workloads ni dispositivo; los cambios nativos y de UI siguen verificados solo por inspección. |
-| Compilación y pruebas | ✅ Verificadas (cifras históricas de 2026-11-28) | `scripts/verificar.ps1` (ahora con propagación de errores): núcleo, infraestructura y consola compilan con **0 errores, 0 advertencias**; núcleo **238/238**, infraestructura **49/49**, consola **15/15** (**302**). Pruebas de regresión añadidas desde entonces: números extremos y Unicode, fechas en inglés, pronunciaciones literales, `with` de Python, concurrencia del reproductor directo, ReDoS del PDF, escape de prefijos SQLite y valores inválidos de la CLI. El estado vigente es 332/89/20 (**441/441**), en la sección «Evidencia vigente (2026-12-08)». |
+| Compilación y pruebas | ✅ Verificadas (cifras históricas de 2026-11-28) | `scripts/verificar.ps1` (ahora con propagación de errores): núcleo, infraestructura y consola compilan con **0 errores, 0 advertencias**; núcleo **238/238**, infraestructura **49/49**, consola **15/15** (**302**). Pruebas de regresión añadidas desde entonces: números extremos y Unicode, fechas en inglés, pronunciaciones literales, `with` de Python, concurrencia del reproductor directo, ReDoS del PDF, escape de prefijos SQLite y valores inválidos de la CLI. Las cifras de 441 corresponden a la evidencia del 2026-12-08 anterior; el estado vigente tras la auditoría del motor de código es 391/89/20 (**500/500**), en la sección siguiente.
+
+---
+
+## Auditoría del motor de lectura de código (2026-12-08)
+
+Informe completo: [`informes/auditoria-motor-lectura-codigo-2026-12-08.md`](informes/auditoria-motor-lectura-codigo-2026-12-08.md). Resumen verificado:
+
+| Área | Estado | Evidencia |
+|---|---|---|
+| Lexer | ✅ Corregido | Interpolación con comillas anidadas en un token, cadenas raw C# con run variable, multilínea solo en backtick/verbatim/triple, `''` SQL, separadores `1_000_000`/`1'000'000`, `&&=`/`||=`, regex JS tras salto de línea y no tras `++` |
+| Splitter | ✅ Corregido | Literales multilínea sin fragmentar, Allman y clases con modificadores como bloque, markup anidado en una línea, SQL `BEGIN…END`/`GO`, CSS con at-rules anidadas |
+| Parser | ✅ Corregido | `elif` sin perder condición, asignación a profundidad cero, declaradores múltiples a reserva (sin inventar), parámetros con genéricos y `(void)` vacío, imports con espacios, bases de clase, decorador/atributo en la misma línea, cuerpos inline recursivos |
+| Narración | ✅ Mejorado | `Literal`/`Omit` reales en código, comas como pausa, tipos nominales («entero»), atributos HTML naturales, interpolación narrada, regex descrita, técnico coherente en `Statements` |
+| Detección | ✅ Mejorado | `NormalizeLanguageId` único (alias `C#`, `py`…), fragmentarios SQL/CSS/JSON, patrones JS/Bash acotados, `DetectionSource.Forced` |
+| Continuidad | ✅ Mejorado | Prefetch sembrado desde la petición, corte preferente en oración/cláusula sin partir surrogados, `Buffering` real, validación previa y límite por proveedor (`MaxUtteranceLength`), motor directo sin re-hablar fragmentos ni perder el resto, una compuerta Play/Stop |
+| App | ✅ Corregido (parcial) | Los selectores de símbolos/emojis/números/modo de código/cultura persisten y se restauran validados. Pendiente: selector de lenguaje de programación y propagación del archivo importado (el núcleo ya lo soporta) |
+| Roslyn | ⚠️ Evaluado, no adoptado | Ver ADR-0002 (reescrito con la reevaluación): cubre solo C#, añade peso al núcleo y no estaba en la caché local |
+| Compilación y pruebas | ✅ Verificadas | Shared/Core/Infrastructure/CLI 0/0; `Lector.App` Windows y Android con `-warnaserror` 0/0; **391/89/20 = 500/500**. `verificar.ps1` se interrumpió por reinicio del entorno durante el empaquetado Android; ese paso se reejecutó suelto con el mismo resultado. Infrastructure dio un fallo intermitente (`database is locked` bajo carga) que pasó aislado y en la repetición completa — preexistente, sin cambios en esa capa. |
+| Audio en dispositivo | ⚠️ Pendiente | Sin dispositivo/emulador: los silencios reales entre fragmentos siguen sin medirse. |
 

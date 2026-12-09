@@ -68,6 +68,41 @@ public static partial class LanguageDetector
     /// API histórica. Se mantiene por compatibilidad: los llamadores que solo necesitan
     /// un identificador siguen recibiendo <c>text</c> cuando no hay evidencias.
     /// </summary>
+    /// <summary>
+    /// Normaliza un identificador de lenguaje escrito por el usuario o un
+    /// analizador registrado: minúsculas y alias habituales ('C#' → 'csharp',
+    /// 'py' → 'python', 'js' → 'javascript', 'C++' → 'cpp'). Devuelve null
+    /// para entradas vacías. Es el ÚNICO punto de normalización: motor, lexer
+    /// y parser comparan siempre contra ids canónicos.
+    /// </summary>
+    public static string? NormalizeLanguageId(string? languageId)
+    {
+        if (string.IsNullOrWhiteSpace(languageId)) return null;
+        var id = languageId.Trim().ToLowerInvariant();
+        return id switch
+        {
+            "c#" or "cs" or "csharp" => "csharp",
+            "py" or "python" or "python3" => "python",
+            "js" or "javascript" => "javascript",
+            "ts" or "typescript" => "typescript",
+            "c++" or "cpp" or "cxx" or "cc" => "cpp",
+            "c" => "c",
+            "java" => "java",
+            "html" or "htm" => "html",
+            "css" => "css",
+            "sql" => "sql",
+            "php" => "php",
+            "json" => "json",
+            "xml" => "xml",
+            "sh" or "bash" or "zsh" => "bash",
+            "rb" or "ruby" => "ruby",
+            "go" or "golang" => "go",
+            "rs" or "rust" => "rust",
+            "text" or "plain" or "plaintext" => "text",
+            _ => id
+        };
+    }
+
     public static string Detect(string source) => DetectDetailed(source).LanguageId;
 
     /// <summary>Detección con nombre de archivo opcional (extensión como evidencia adicional).</summary>
@@ -148,8 +183,13 @@ public static partial class LanguageDetector
         AddWords(board, sample, JsWords, "javascript", 0.09, 0.36);
         AddWords(board, sample, TsWords, "typescript", 0.11, 0.44);
 
+        // JSON como fragmento: un arreglo completo '[1, 2, 3]' sin pares clave.
+        var trimmedSample = sample.Trim();
+        if (trimmedSample.StartsWith('[') && trimmedSample.EndsWith(']'))
+            board.Add("json", 0.45, DetectionSource.Pattern);
+
         // CSS y marcado.
-        if (CssRulePattern().IsMatch(sample)) board.Add("css", 0.55, DetectionSource.Pattern);
+        if (CssRulePattern().IsMatch(sample) || CssSelectorBracePattern().IsMatch(sample)) board.Add("css", 0.55, DetectionSource.Pattern);
         if (CssAtPattern().IsMatch(sample)) board.Add("css", 0.55, DetectionSource.Syntax);
         AddWords(board, sample, CssWords, "css", 0.07, 0.28);
         if (MarkupTagPattern().IsMatch(sample)) board.Add("html", 0.50, DetectionSource.Pattern);
@@ -163,10 +203,14 @@ public static partial class LanguageDetector
     }
 
     /// <summary>Indica si un identificador corresponde a un lenguaje compatible.</summary>
-    public static bool IsSupportedLanguage(string? languageId) =>
-        !string.IsNullOrWhiteSpace(languageId) &&
-        (languageId.Equals("text", StringComparison.OrdinalIgnoreCase) ||
-         ExtensionMap.Values.Any(v => v.Id.Equals(languageId, StringComparison.OrdinalIgnoreCase)));
+    public static bool IsSupportedLanguage(string? languageId)
+    {
+        var normalized = NormalizeLanguageId(languageId);
+        return normalized is not null &&
+               (normalized.Equals("text", StringComparison.Ordinal) ||
+                ExtensionMap.Values.Any(v => v.Id.Equals(normalized, StringComparison.Ordinal)) ||
+                normalized is "ruby" or "go" or "rust");
+    }
 
     /// <summary>
     /// Heurística conservadora para el modo automático: detecta estructura de código
@@ -339,7 +383,7 @@ public static partial class LanguageDetector
         RegexOptions.IgnoreCase)]
     private static partial Regex JsonPairPattern();
 
-    [GeneratedRegex(@"\bSELECT\s+(?:\*|(?:[A-Za-z_][\w.]*\s*,\s*)*[A-Za-z_][\w.]*)\s+FROM\s+[A-Za-z_][\w.]*|\bINSERT\s+INTO\b|\bUPDATE\s+[A-Za-z_][\w.]*\s+SET\b|\bCREATE\s+TABLE\b|\bDELETE\s+FROM\b",
+    [GeneratedRegex(@"\bSELECT\s+(?:\*|(?:[A-Za-z_][\w.]*\s*,\s*)*[A-Za-z_][\w.]*)\s+FROM\s+[A-Za-z_][\w.]*|\bSELECT\s+(?:\d+|'[^'\n]*'|\*)\b|\bINSERT\s+INTO\b|\bUPDATE\s+[A-Za-z_][\w.]*\s+SET\b|\bCREATE\s+TABLE\b|\bDELETE\s+FROM\b|\bDROP\s+TABLE\b|\bGRANT\s+[\w]+\s+ON\b",
         RegexOptions.IgnoreCase)]
     private static partial Regex SqlStatementPattern();
 
@@ -352,9 +396,11 @@ public static partial class LanguageDetector
     [GeneratedRegex(@"\bself\.|\belif\b|__name__|(?:^|\n)[ \t]*print\s*\(", RegexOptions.IgnoreCase)]
     private static partial Regex PythonContextPattern();
 
-    [GeneratedRegex(@"\bConsole\.(?:WriteLine|Write|ReadLine)\b|\busing\s+System\b|\bnamespace\s+[\w.]+\s*[;{]|\bstring\[\]\s+args\b|\b\[\w+(?:\.\w+)*\]")]
+    [GeneratedRegex(@"\bConsole\.(?:WriteLine|Write|ReadLine)\b|\busing\s+System\b|\bnamespace\s+[\w.]+\s*[;{]|\bstring\[\]\s+args\b|\b\[[A-Za-z_]\w*(?:\.\w+)*\]")]
     private static partial Regex CSharpPattern();
 
+    // Sin '\.add/size/equals(': esas llamadas existen en Python/JS/C# y daban
+    // Java a casi cualquier fragmento con una lista.
     [GeneratedRegex(@"\bSystem\.out\.println\b|\bpublic\s+static\s+void\s+main\b|\bpackage\s+[\w.]+;|\bextends\s+\w+|\bimplements\s+\w+")]
     private static partial Regex JavaPattern();
 
@@ -367,7 +413,9 @@ public static partial class LanguageDetector
     [GeneratedRegex(@"\b(?:printf|scanf|malloc|free|sizeof)\s*\(|\bstruct\s+\w+\s*[;{]|\bstdio\.h\b", RegexOptions.IgnoreCase)]
     private static partial Regex CPattern();
 
-    [GeneratedRegex(@"\b(?:const|let|var)\s+\w+\s*=|=>|\bfunction\s+\w*\s*\(|\bconsole\.(?:log|error|warn)\b|\bexport\s+(?:default|const|function|class)")]
+    // Sin '=>' suelto: un miembro de C# con cuerpo de expresión también lo
+    // usa y quedaba detectado como JavaScript con confianza alta.
+    [GeneratedRegex(@"\b(?:const|let|var)\s+\w+\s*=|\bfunction\s+\w*\s*\(|\bconsole\.(?:log|error|warn)\b|\bexport\s+(?:default|const|function|class)")]
     private static partial Regex JavaScriptPattern();
 
     [GeneratedRegex(@"\binterface\s+\w+\s*[{]|\b(?:public|private|protected|readonly)\s+\w+\s*:\s*\w+|\btype\s+\w+\s*=|\bas\s+const\b|:\s*(?:string|number|boolean|void)\b")]
@@ -379,9 +427,14 @@ public static partial class LanguageDetector
     [GeneratedRegex(@"@(?:media|import|keyframes|charset)\b", RegexOptions.IgnoreCase)]
     private static partial Regex CssAtPattern();
 
+    /// <summary>Selector con llave sin declaraciones ('.a {}', '#id {'): fragmento CSS mínimo.</summary>
+    [GeneratedRegex(@"(?:^|\n)[ \t]*[.#][\w-]+\s*\{")]
+    private static partial Regex CssSelectorBracePattern();
+
     [GeneratedRegex(@"</?[A-Za-z][\w-]*(?:\s[^<>]*)?/?>")]
     private static partial Regex MarkupTagPattern();
 
-    [GeneratedRegex(@"\$\{?\w+\}?|(?:^|\n)[ \t]*(?:echo|set\s+-[eux]|grep|chmod|export)\b|\[\[|\]\]|\bfi\b|\bdone\b")]
+    // Sin '\$var' suelto: las plantillas JS '${x}' y el PHP '$x' lo disparaban.
+    [GeneratedRegex(@"(?:^|\n)[ \t]*(?:echo|set\s+-[eux]|grep|chmod|export)\b|\[\[|\]\]|\bfi\b|\bdone\b")]
     private static partial Regex BashPattern();
 }

@@ -9,7 +9,9 @@ public enum DetectionSource
     Keywords,
     Syntax,
     Pattern,
-    Context
+    Context,
+    /// <summary>El usuario (o el llamador) forzó el lenguaje explícitamente.</summary>
+    Forced
 }
 
 /// <summary>

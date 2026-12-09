@@ -79,6 +79,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _readingRate = _preferences.Get<double?>("ReadingRate") ?? 1.0;
         _offlineOnly = _preferences.Get<bool?>("OfflineVoicesOnly") ?? true;
 
+        // Los selectores también persisten (antes cada reinicio los devolvía a
+        // Interpret/Contextual/Natural/Español). Solo se acepta un valor que
+        // siga estando entre las opciones ofrecidas por la interfaz.
+        if (_preferences.Get<string?>("SymbolMode") is { } symbolMode && SymbolModes.Contains(symbolMode))
+            _symbolMode = symbolMode;
+        if (_preferences.Get<string?>("EmojiMode") is { } emojiMode && EmojiModes.Contains(emojiMode))
+            _emojiMode = emojiMode;
+        if (_preferences.Get<string?>("NumberMode") is { } numberMode && NumberModes.Contains(numberMode))
+            _numberMode = numberMode;
+        if (_preferences.Get<string?>("CodeReadingMode") is { } codeReadingMode && CodeReadingModes.Contains(codeReadingMode))
+            _codeReadingMode = codeReadingMode;
+        if (_preferences.Get<string?>("ReadingCulture") is { } readingCulture && ReadingCultures.Contains(readingCulture))
+            _readingCulture = readingCulture;
+
         _catalog.ErrorOccurred += (_, e) => _dispatch(() => Status = e.Message);
         _playback.StatusChanged += (_, s) => _dispatch(() =>
         {
@@ -187,32 +201,53 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string SymbolMode
     {
         get => _symbolMode;
-        set { if (Set(ref _symbolMode, value)) Status = $"Símbolos: {value}"; }
+        set
+        {
+            if (!Set(ref _symbolMode, value)) return;
+            _ = PersistAsync("SymbolMode", value);
+            Status = $"Símbolos: {value}";
+        }
     }
 
     public string EmojiMode
     {
         get => _emojiMode;
-        set => Set(ref _emojiMode, value);
+        set
+        {
+            if (!Set(ref _emojiMode, value)) return;
+            _ = PersistAsync("EmojiMode", value);
+        }
     }
 
     public string NumberMode
     {
         get => _numberMode;
-        set => Set(ref _numberMode, value);
+        set
+        {
+            if (!Set(ref _numberMode, value)) return;
+            _ = PersistAsync("NumberMode", value);
+        }
     }
 
     public string CodeReadingMode
     {
         get => _codeReadingMode;
-        set => Set(ref _codeReadingMode, value);
+        set
+        {
+            if (!Set(ref _codeReadingMode, value)) return;
+            _ = PersistAsync("CodeReadingMode", value);
+        }
     }
 
     /// <summary>Idioma del texto de entrada (no de la voz seleccionada).</summary>
     public string ReadingCulture
     {
         get => _readingCulture;
-        set => Set(ref _readingCulture, value);
+        set
+        {
+            if (!Set(ref _readingCulture, value)) return;
+            _ = PersistAsync("ReadingCulture", value);
+        }
     }
 
     /// <summary>

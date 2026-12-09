@@ -18,7 +18,9 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
     private readonly ISpeechEngine _engine;
     private readonly ITextSegmenter _segmenter;
     private readonly object _sync = new();
-    private readonly SemaphoreSlim _stopGate = new(1, 1);
+    // UNA compuerta para Play y Stop: con dos, un Stop externo podía colarse
+    // entre el arranque de Play y la asignación del worker, no ver nada que
+    // detener y dejar sonando una lectura que el usuario acababa de parar.
     private readonly SemaphoreSlim _sessionGate = new(1, 1);
     private readonly PauseGate _pauseGate = new();
     // La misma máquina acotada por generación que usa el motor con búfer: evita
@@ -66,9 +68,13 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         await _sessionGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await StopAsync(CancellationToken.None).ConfigureAwait(false);
+            await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
 
-            var segments = _segmenter.Segment(request.SpokenText, request.MaxFragmentLength);
+            var effectiveMaxLength = request.MaxFragmentLength;
+            if (_engine.MaxUtteranceLength is var engineMax and > 0)
+                effectiveMaxLength = Math.Min(effectiveMaxLength, engineMax);
+
+            var segments = _segmenter.Segment(request.SpokenText, effectiveMaxLength);
             if (segments.Count == 0)
                 return;
 
@@ -84,9 +90,28 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             }
             _pauseGate.Open();
 
-            _engine.SetRate(request.Rate);
-            _engine.SetVolume(request.Volume);
-            _engine.SetPitch(request.Pitch);
+            try
+            {
+                _engine.SetRate(request.Rate);
+                _engine.SetVolume(request.Volume);
+                _engine.SetPitch(request.Pitch);
+            }
+            catch (Exception ex)
+            {
+                // Mismo cierre que el motor con búfer: sin esto, un fallo de
+                // configuración dejaba el CTS sin liberar y el estado atascado
+                // en Initializing para siempre.
+                lifetime.Cancel();
+                lifetime.Dispose();
+                lock (_sync)
+                {
+                    if (ReferenceEquals(_lifetime, lifetime)) _lifetime = null;
+                }
+                Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                    "No se pudo configurar la reproducción.", false, ex)));
+                Transition(generation, PlaybackState.Failed, segments[0].Text, 0, segments.Count);
+                throw;
+            }
 
             Transition(generation, PlaybackState.Preparing, segments[0].Text, 0, segments.Count);
             // El motor de SAPI (y cualquier motor síncrono) puede bloquear al llamador
@@ -118,11 +143,17 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 var spoken = new SpeechRequest(segment.Text, request.VoiceId, request.Rate,
                     request.Volume, request.Pitch, request.Culture).Validate();
 
-                var spokenOk = await RetryPolicy.TryAsync(2,
+                // UN solo intento por fragmento, a propósito: SpeakAsync no
+                // informa de cuánto llegó a sonar antes de fallar, así que
+                // reintentar puede repetir en voz alta la parte ya oída. Si el
+                // fragmento falla se salta y la lectura continúa con el
+                // siguiente (como el motor con búfer); el fallo queda registrado
+                // y el estado final es Failed, nunca un Completed falso.
+                var spokenOk = await RetryPolicy.TryAsync(0,
                     token => _engine.SpeakAsync(spoken, token),
                     (attempt, ex) => Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
                         $"Error al reproducir el fragmento {i + 1}: {UserFacingErrors.Describe(ex)}",
-                        attempt < 2, ex))),
+                        false, ex))),
                     ct).ConfigureAwait(false);
 
                 if (!spokenOk)
@@ -132,10 +163,8 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                     if (ct.IsCancellationRequested)
                         ct.ThrowIfCancellationRequested();
 
-                    // Agotar los reintentos no puede presentarse como una lectura
-                    // terminada correctamente: se detiene y se publica el fallo.
                     failed = true;
-                    break;
+                    continue;
                 }
             }
 
@@ -167,6 +196,24 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex)));
             var (text, current, total) = Snapshot();
             Transition(generation, PlaybackState.Failed, text, current, total);
+        }
+        finally
+        {
+            // Al terminar (bien o mal) la sesión deja de ser dueña del worker y
+            // del CTS: sin esto quedaban retenidos hasta el próximo Stop/Play.
+            // Si StopCore ganó la carrera ya los retiró y esto no toca nada.
+            CancellationTokenSource? lifetime = null;
+            lock (_sync)
+            {
+                _worker = null;
+                if (generation == _states.Generation)
+                {
+                    lifetime = _lifetime;
+                    _lifetime = null;
+                }
+            }
+            try { lifetime?.Dispose(); }
+            catch (ObjectDisposedException) { /* StopCore ya lo liberó */ }
         }
     }
 
@@ -212,9 +259,20 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
 
     public async Task StopAsync(CancellationToken ct = default)
     {
-        await _stopGate.WaitAsync(ct).ConfigureAwait(false);
+        await _sessionGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            await StopCoreAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    /// <summary>Detiene la sesión actual. Debe llamarse con <see cref="_sessionGate"/> tomado.</summary>
+    private async Task StopCoreAsync(CancellationToken ct)
+    {
             var generation = _states.Generation;
             var wasActive = PlaybackStateMachine.IsActive(_states.StateOf(generation));
             if (wasActive)
@@ -252,11 +310,6 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 var (_, current, total) = Snapshot();
                 Transition(generation, PlaybackState.Stopped, string.Empty, current, total);
             }
-        }
-        finally
-        {
-            _stopGate.Release();
-        }
     }
 
     private (string Text, int Current, int Total) Snapshot()
@@ -296,7 +349,6 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
     {
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
         await _engine.DisposeAsync().ConfigureAwait(false);
-        _stopGate.Dispose();
         _sessionGate.Dispose();
     }
 }

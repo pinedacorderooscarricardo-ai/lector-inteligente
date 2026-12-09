@@ -60,10 +60,10 @@ dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verif
 dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Debug -warnaserror # ✅ verificado
-dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 332/332
+dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 391/391
 dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 89/89
 dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 20/20
-# Total: 441/441 verificadas el 2026-12-08
+# Total: 500/500 verificadas el 2026-12-08
 ```
 
 Para Android, `scripts/verificar.ps1` configura automáticamente `JAVA_HOME`,

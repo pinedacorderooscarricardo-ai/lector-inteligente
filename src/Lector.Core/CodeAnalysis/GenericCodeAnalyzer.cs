@@ -17,9 +17,10 @@ public sealed class GenericCodeAnalyzer : ICodeAnalyzer
     public IReadOnlyList<CodeStatement> Analyze(string source, CodeReadingOptions options)
     {
         ArgumentNullException.ThrowIfNull(source);
-        var language = options.Language ?? LanguageDetector.Detect(source, options.FileName);
+        var language = LanguageDetector.NormalizeLanguageId(options.Language)
+            ?? LanguageDetector.Detect(source, options.FileName);
         var tokens = SourceLexer.Tokenize(source, language);
-        var spans = SourceLexer.SplitStatements(source, tokens);
+        var spans = SourceLexer.SplitStatements(source, tokens, language);
         var parsed = CodeStructureParser.Parse(source, spans, language, options);
         return parsed.Select(p => StatementNarrator.Narrate(p, options)).ToArray();
     }
