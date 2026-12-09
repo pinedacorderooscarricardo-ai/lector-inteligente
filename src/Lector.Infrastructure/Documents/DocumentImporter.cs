@@ -113,8 +113,34 @@ public static class DocumentImporter
     {
         if (extension.Equals(".rtf", StringComparison.OrdinalIgnoreCase))
         {
-            var raw = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
-            var text = RtfTextExtractor.Extract(raw, budget);
+            // Un RTF conforme es ASCII (los no-ASCII van como \'hh o \uN), pero
+            // hay generadores que escriben UTF-8 literal y otros que dejan bytes
+            // en la página de códigos declarada. Se lee en bytes: UTF-8 estricto
+            // si es válido; si no, Latin-1 sin pérdida (byte = carácter), que el
+            // extractor interpreta según \ansicpg. Leer con el UTF-8 por defecto
+            // convertiría esos bytes en U+FFFD de forma silenciosa e irreversible.
+            var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+            var offset = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+            string raw;
+            bool rawBytes;
+            try
+            {
+                raw = new UTF8Encoding(false, throwOnInvalidBytes: true)
+                    .GetString(bytes, offset, bytes.Length - offset);
+                // UTF-8 válido: los caracteres altos ya son Unicode; el extractor
+                // los emite tal cual en vez de reinterpretarlos como bytes de la
+                // página declarada (lo que los destruiría, p. ej. en cp932).
+                rawBytes = false;
+            }
+            catch (DecoderFallbackException)
+            {
+                raw = Encoding.Latin1.GetString(bytes, offset, bytes.Length - offset);
+                // Latin-1: los bytes >= 0x80 llegan como U+0080..U+00FF y el
+                // extractor los trata como bytes de la página declarada.
+                rawBytes = true;
+            }
+
+            var text = RtfTextExtractor.Extract(raw, budget, rawBytes);
             if (text.Length == 0)
                 throw new InvalidDataException("El RTF no contiene texto extraíble.");
             return text;

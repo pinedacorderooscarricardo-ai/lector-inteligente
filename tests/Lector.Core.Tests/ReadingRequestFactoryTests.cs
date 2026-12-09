@@ -87,4 +87,40 @@ public class ReadingRequestFactoryTests
         Assert.Equal(expected,
             ReadingRequestFactory.Create("x", Preferences(culture: culture), null).TextOptions!.Culture);
     }
+
+    [Fact]
+    public void SourceFileNameAndLanguageReachCodeOptions()
+    {
+        var preferences = Preferences(code: true) with
+        {
+            SourceFileName = "programa.py",
+            ProgrammingLanguage = "python"
+        };
+
+        var request = ReadingRequestFactory.Create("print(hola)", preferences, null);
+
+        Assert.Equal("programa.py", request.CodeOptions!.FileName);
+        Assert.Equal("python", request.CodeOptions.Language);
+    }
+
+    [Fact]
+    public void WithoutSourceMetadataCodeOptionsStayUnforced()
+    {
+        var request = ReadingRequestFactory.Create("x = 1", Preferences(code: true), null);
+
+        Assert.Null(request.CodeOptions!.FileName);
+        Assert.Null(request.CodeOptions.Language);
+    }
+
+    [Fact]
+    public void SymbolModeReachesCodeOptionsIncludingDisabledSymbols()
+    {
+        var enabled = ReadingRequestFactory.Create("x = 1",
+            Preferences(code: true, symbolMode: "Literal"), null);
+        Assert.Equal(Lector.Shared.Enums.SymbolMode.Literal, enabled.CodeOptions!.SymbolMode);
+
+        var disabled = ReadingRequestFactory.Create("x = 1",
+            Preferences(code: true, symbols: false), null);
+        Assert.Equal(Lector.Shared.Enums.SymbolMode.Verbatim, disabled.CodeOptions!.SymbolMode);
+    }
 }

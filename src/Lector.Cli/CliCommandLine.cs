@@ -17,7 +17,7 @@ public static class CliCommandLine
     {
         "-n", "--sin-hablar", "--hablar", "--codigo", "--texto", "--modo-codigo",
         "--cultura", "--simbolos", "--numeros", "--emojis", "--voz", "--velocidad",
-        "--volumen", "--guardar"
+        "--volumen", "--guardar", "--lenguaje", "--language"
     };
 
     /// <summary>
@@ -79,8 +79,8 @@ public static class CliCommandLine
             {
                 case "-n": case "--sin-hablar": state.Speak = false; break;
                 case "--hablar": state.Speak = true; break;
-                case "--codigo": state.ForceCode = true; break;
-                case "--texto": state.ForceCode = false; break;
+                case "--codigo": state.ForceCode = true; state.ForceText = false; break;
+                case "--texto": state.ForceText = true; state.ForceCode = false; break;
                 case "--modo-codigo":
                     if (Next(args, ref i, out var codeMode, reportError))
                         state.CodeMode = codeMode.ToLowerInvariant() switch
@@ -161,6 +161,11 @@ public static class CliCommandLine
                 case "--guardar":
                     if (Next(args, ref i, out var savePath, reportError))
                         state.SavePath = savePath;
+                    break;
+                case "--lenguaje":
+                case "--language":
+                    if (Next(args, ref i, out var language, reportError))
+                        state.Language = language;
                     break;
                 default:
                     rest.Add(args[i]);

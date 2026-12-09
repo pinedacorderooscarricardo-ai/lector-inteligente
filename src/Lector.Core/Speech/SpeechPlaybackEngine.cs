@@ -193,6 +193,14 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         duration = SafeOutputDuration();
         _cursor.SetPausedPosition(position, duration);
 
+        // Revalidación de la generación justo antes de tocar la salida: un
+        // Stop+Play intermedio no debe recibir la pausa de la sesión vieja.
+        if (generation != Interlocked.Read(ref _generation))
+        {
+            _pauseGate.OpenIfCurrent(gateVersion);
+            return;
+        }
+
         var paused = false;
         try
         {
@@ -240,6 +248,12 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         // token del llamador la canceló: en ese caso nadie va a reintentar y el
         // pipeline debe poder avanzar hacia un estado terminal. Un fallo real de
         // la salida conserva la pausa (y la compuerta) para permitir reintentar.
+        // Misma revalidación que en Pause: no reanudar la salida de una sesión
+        // nueva en nombre de la que se pausó (la compuerta ya se abre en el
+        // finally solo para la generación vigente).
+        if (generation != Interlocked.Read(ref _generation))
+            return;
+
         var releaseGate = false;
         try
         {
@@ -335,6 +349,13 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                 Safe(() => ErrorOccurred?.Invoke(this,
                     new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex)));
             }
+        }
+
+        // El motor vive toda la sesión de app: no retener los textos de la
+        // última lectura hasta el próximo Play.
+        lock (_sync)
+        {
+            _segments = Array.Empty<TextSegment>();
         }
 
         lifetime?.Dispose();
@@ -695,8 +716,12 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
     private sealed record PreparedFragment(TextSegment Segment, Stream Audio);
 
+    private int _disposed;
+
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
         await _engine.DisposeAsync().ConfigureAwait(false);
         await _output.DisposeAsync().ConfigureAwait(false);

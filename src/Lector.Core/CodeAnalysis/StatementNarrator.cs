@@ -297,9 +297,16 @@ internal static class StatementNarrator
 
             case "increment":
                 var increments = statement.Operator == "++";
-                natural = es
-                    ? $"{(increments ? "Incrementa" : "Decrementa")} {name} en uno."
-                    : $"{(increments ? "Increments" : "Decrements")} {name} by one.";
+                // Con SymbolMode Literal (o excepción del usuario) manda el
+                // nombre del símbolo, igual que en el resto de operadores: no
+                // vale decir la frase semántica en un modo que pide literalidad.
+                var literalIncrement = options.SymbolMode == SymbolMode.Literal ||
+                                       options.SymbolExceptions.Contains(statement.Operator ?? string.Empty);
+                natural = literalIncrement
+                    ? $"{name} {SymbolWord(statement, options)}."
+                    : es
+                        ? $"{(increments ? "Incrementa" : "Decrementa")} {name} en uno."
+                        : $"{(increments ? "Increments" : "Decrements")} {name} by one.";
                 explanation = es
                     ? $"Se {(increments ? "suma" : "resta")} uno a {name}."
                     : $"One is {(increments ? "added to" : "subtracted from")} {name}.";
@@ -493,10 +500,27 @@ internal static class StatementNarrator
         // El estilo de identificador del usuario también rige aquí (antes se
         // pronunciaban siempre separados, incluso con el estilo Verbatim).
         var spoken = parameters.Select(p =>
-            options?.IdentifierStyle == IdentifierPronunciation.Verbatim
+        {
+            // Entrada «nombre=valor» (valor por defecto del parser): se anuncia
+            // el nombre pronunciado y después el valor, en el idioma de lectura.
+            var equals = p.IndexOf('=');
+            if (equals > 0)
+            {
+                var name = p[..equals];
+                var defaultValue = p[(equals + 1)..];
+                var spokenName = options?.IdentifierStyle == IdentifierPronunciation.Verbatim
+                    ? name
+                    : ExpressionNarrator.PronounceIdentifier(name,
+                        spanish ? ProcessingCulture.Spanish : ProcessingCulture.English);
+                return spanish
+                    ? $"{spokenName} con valor por defecto {defaultValue}"
+                    : $"{spokenName} defaulting to {defaultValue}";
+            }
+            return options?.IdentifierStyle == IdentifierPronunciation.Verbatim
                 ? p
                 : ExpressionNarrator.PronounceIdentifier(p,
-                    spanish ? ProcessingCulture.Spanish : ProcessingCulture.English)).ToArray();
+                    spanish ? ProcessingCulture.Spanish : ProcessingCulture.English);
+        }).ToArray();
         if (spanish)
             return spoken.Length == 1
                 ? $" con parámetro {spoken[0]}"
@@ -541,6 +565,11 @@ internal static class StatementNarrator
     {
         if (string.IsNullOrWhiteSpace(type)) return string.Empty;
         var trimmed = type.Trim();
+        // El puntero («int*») se anuncia («entero puntero»): no se recorta en
+        // silencio como si fuera el tipo base.
+        var pointerSuffix = trimmed.EndsWith('*') ? (spanish ? " puntero" : " pointer") : string.Empty;
+        if (pointerSuffix.Length > 0)
+            trimmed = trimmed.TrimEnd('*').Trim();
         var culture = spanish ? ProcessingCulture.Spanish : ProcessingCulture.English;
         string Spoken(string raw) => naturalStyle
             ? ExpressionNarrator.PronounceIdentifier(raw, culture)
@@ -552,19 +581,19 @@ internal static class StatementNarrator
             var outer = trimmed[..generic];
             var inner = trimmed[(generic + 1)..^1];
             var innerName = TypeName(inner, spanish, naturalStyle);
-            return spanish ? $"{Spoken(outer)} de {innerName}" : $"{Spoken(outer)} of {innerName}";
+            return (spanish ? $"{Spoken(outer)} de {innerName}" : $"{Spoken(outer)} of {innerName}") + pointerSuffix;
         }
         if (trimmed.EndsWith("[]", StringComparison.Ordinal))
-            return spanish ? $"arreglo de {TypeName(trimmed[..^2], true, naturalStyle)}"
-                : $"array of {TypeName(trimmed[..^2], false, naturalStyle)}";
+            return (spanish ? $"arreglo de {TypeName(trimmed[..^2], true, naturalStyle)}"
+                : $"array of {TypeName(trimmed[..^2], false, naturalStyle)}") + pointerSuffix;
 
         var lower = trimmed.ToLowerInvariant().TrimEnd('*');
         // Formas nominales (no adjetivos): se usan tras «de tipo» y tras
         // «devuelve», donde «entera» sonaba a adjetivo suelto («devuelve
         // entera») y «entero» nombra el tipo («devuelve un entero» se lee
         // bien en los dos contextos con la fórmula actual).
-        if (!spanish) return Spoken(trimmed.Replace("::", " "));
-        return lower switch
+        if (!spanish) return Spoken(trimmed.Replace("::", " ")) + pointerSuffix;
+        var result = lower switch
         {
             "int" or "integer" or "long" or "short" => "entero",
             // «texto», no «de texto»: la plantilla antepone «de tipo» y el
@@ -576,6 +605,7 @@ internal static class StatementNarrator
             "void" => "vacío",
             _ => Spoken(trimmed.Replace("::", " "))
         };
+        return result + pointerSuffix;
     }
 
     private static string NarrateHtml(ParsedStatement statement, CodeReadingOptions options, bool spanish)

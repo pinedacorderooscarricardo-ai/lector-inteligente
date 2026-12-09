@@ -19,7 +19,8 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     private readonly object _fallbackStopSync = new();
     private CancellationTokenSource _fallbackStopCts = new();
     private readonly Dictionary<string, Locale> _locales = new(StringComparer.OrdinalIgnoreCase);
-    private bool _localesLoaded;
+    private readonly SemaphoreSlim _localesGate = new(1, 1);
+    private volatile bool _localesLoaded;
     private string? _voiceId;
     private double _rate = 1.0;
     private double _volume = 1.0;
@@ -247,11 +248,24 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         if (_localesLoaded)
             return;
 
-        var locales = await _textToSpeech.GetLocalesAsync().ConfigureAwait(false);
-        var index = 0;
-        foreach (var locale in locales)
-            _locales[$"{locale.Language}-{index++}"] = locale;
-        _localesLoaded = true;
+        // Una sola carga: dos primeras llamadas concurrentes poblarían el
+        // Dictionary en paralelo y otra podría leerlo a medias.
+        await _localesGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_localesLoaded)
+                return;
+
+            var locales = await _textToSpeech.GetLocalesAsync().ConfigureAwait(false);
+            var index = 0;
+            foreach (var locale in locales)
+                _locales[$"{locale.Language}-{index++}"] = locale;
+            _localesLoaded = true;
+        }
+        finally
+        {
+            _localesGate.Release();
+        }
     }
 
     private async Task<Locale?> ResolveLocaleAsync(SpeechRequest request, CancellationToken ct)

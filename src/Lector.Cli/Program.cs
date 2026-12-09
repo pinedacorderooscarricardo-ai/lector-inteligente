@@ -275,7 +275,8 @@ internal static class Program
         return false;
     }
 
-    private static async Task ReadAsync(string text, bool interactive)
+    private static async Task ReadAsync(string text, bool interactive, string? fileName = null,
+        bool forceCodeFromFile = false)
     {
         var textOptions = new TextProcessingOptions
         {
@@ -288,12 +289,25 @@ internal static class Program
         {
             Mode = State.CodeMode,
             Culture = State.Culture,
-            SymbolMode = State.SymbolMode
+            SymbolMode = State.SymbolMode,
+            // La extensión del archivo importado es evidencia de detección; el
+            // lenguaje forzado (--lenguaje), si lo hay, manda sobre ella.
+            FileName = fileName,
+            Language = State.Language
         };
+
+        // --texto manda siempre; --codigo, --lenguaje o un archivo que el
+        // importador clasifica como código fuerzan el modo código. El resto
+        // queda en Auto (detección por contenido y extensión).
+        var kind = State.ForceText
+            ? ReadingInputKind.PlainText
+            : State.ForceCode || State.Language is not null || forceCodeFromFile
+                ? ReadingInputKind.Code
+                : ReadingInputKind.Auto;
 
         var request = new ReadingRequest(
             text,
-            State.ForceCode ? ReadingInputKind.Code : ReadingInputKind.Auto,
+            kind,
             State.CodeMode,
             textOptions,
             codeOptions);
@@ -343,7 +357,8 @@ internal static class Program
         var document = await _documentImportService.ImportAsync(path).ConfigureAwait(false);
         Console.WriteLine($"Documento: {document.Title} | formato: {document.Format} | " +
                           $"{(document.IsCode ? "código" : "texto")} | {document.Content.Length} caracteres");
-        await ReadAsync(document.Content, interactive).ConfigureAwait(false);
+        await ReadAsync(document.Content, interactive, document.Title, document.IsCode)
+            .ConfigureAwait(false);
     }
 
     private static async Task RunInteractivePlaybackAsync(PlaybackRequest request)
@@ -449,6 +464,7 @@ internal static class Program
             Opciones:
               -n, --sin-hablar        No reproducir audio (solo mostrar el texto hablado)
                   --codigo            Forzar interpretación como código fuente
+                  --texto             Forzar lectura como texto plano
                   --modo-codigo <natural|explicacion|tecnico>
                   --cultura <es|en>
                   --simbolos <omitir|interpretar|literal|verbatim>
@@ -458,6 +474,7 @@ internal static class Program
                   --velocidad <n>     Velocidad (persiste entre comandos)
                   --volumen <n>       Volumen (persiste entre comandos)
                   --guardar <ruta>    Guarda el texto hablado en un archivo
+                  --lenguaje <id>     Fuerza el lenguaje de programación (p. ej. python, csharp)
 
             Ejemplos:
               Lector leer "Hola, 123 worlds 😀"

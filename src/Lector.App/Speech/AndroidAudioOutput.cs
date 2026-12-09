@@ -49,9 +49,48 @@ public sealed class AndroidAudioOutput : IAudioOutput
         });
     }
 
-    public bool IsPlaying => _player?.IsPlaying == true;
-    public TimeSpan Position => TimeSpan.FromMilliseconds(_player?.CurrentPosition ?? 0);
-    public TimeSpan Duration => TimeSpan.FromMilliseconds(_player?.Duration ?? 0);
+    public bool IsPlaying
+    {
+        get
+        {
+            // Captura en local: ReleasePlayer puede anular _player en otro hilo
+            // entre la comprobación y el uso.
+            var player = _player;
+            return player is not null && IsPlayingSafe(player);
+        }
+    }
+
+    /// <summary>
+    /// <c>MediaPlayer.IsPlaying</c> lanza <c>IllegalStateException</c> en el
+    /// estado de error: consultarlo no debe tumbar la pausa/reanudación.
+    /// </summary>
+    private static bool IsPlayingSafe(MediaPlayer player)
+    {
+        try { return player.IsPlaying; }
+        catch (Java.Lang.IllegalStateException) { return false; }
+        catch (ObjectDisposedException) { return false; }
+    }
+    // CurrentPosition/Duration lanzan IllegalStateException en Idle/Error:
+    // el motor los consulta en cada StatusChanged y no pueden tumbarlo.
+    public TimeSpan Position
+    {
+        get
+        {
+            try { return TimeSpan.FromMilliseconds(_player?.CurrentPosition ?? 0); }
+            catch (Java.Lang.IllegalStateException) { return TimeSpan.Zero; }
+            catch (ObjectDisposedException) { return TimeSpan.Zero; }
+        }
+    }
+
+    public TimeSpan Duration
+    {
+        get
+        {
+            try { return TimeSpan.FromMilliseconds(_player?.Duration ?? 0); }
+            catch (Java.Lang.IllegalStateException) { return TimeSpan.Zero; }
+            catch (ObjectDisposedException) { return TimeSpan.Zero; }
+        }
+    }
 
     /// <summary>Duración de la última preparación (medición de latencia en dispositivo).</summary>
     public TimeSpan LastPrepareDuration => TimeSpan.FromTicks(Interlocked.Read(ref _prepareTicks));
@@ -81,7 +120,39 @@ public sealed class AndroidAudioOutput : IAudioOutput
             }
             else if (OperatingSystem.IsAndroidVersionAtLeast(23))
             {
-                player.SetDataSource(new StreamMediaDataSource(audio));
+                // MediaDataSource lee por posición (ReadAt): un stream no
+                // buscable no puede atender retrocesos ni relecturas de la
+                // cabecera. Se materializa una copia propia (el fragmento es
+                // acotado) y el llamador conserva la propiedad del original.
+                Stream streamToWrap = audio;
+                var ownsStream = false;
+                if (!audio.CanSeek)
+                {
+                    var copy = new MemoryStream();
+                    try
+                    {
+                        await audio.CopyToAsync(copy, ct).ConfigureAwait(false);
+                        copy.Position = 0;
+                        streamToWrap = copy;
+                        ownsStream = true;
+                    }
+                    catch
+                    {
+                        copy.Dispose();
+                        throw;
+                    }
+                }
+
+                var dataSource = new StreamMediaDataSource(streamToWrap, ownsStream);
+                try
+                {
+                    player.SetDataSource(dataSource);
+                }
+                catch
+                {
+                    dataSource.Close();
+                    throw;
+                }
             }
             else
             {
@@ -151,11 +222,11 @@ public sealed class AndroidAudioOutput : IAudioOutput
     {
         ct.ThrowIfCancellationRequested();
         var player = _player;
-        if (player is not null && player.IsPlaying)
+        if (player is not null && IsPlayingSafe(player))
         {
             player.Pause();
             // Confirmación real: si sigue sonando, el motor no debe publicar Paused.
-            if (player.IsPlaying)
+            if (IsPlayingSafe(player))
                 throw new InvalidOperationException("El reproductor de Android no pudo pausar la reproducción en curso.");
             _pausedByUs = true;
         }
@@ -172,13 +243,18 @@ public sealed class AndroidAudioOutput : IAudioOutput
             return Task.CompletedTask;
 
         var player = _player;
-        _pausedByUs = false;
         if (player is null)
+        {
+            _pausedByUs = false;
             return Task.CompletedTask;
+        }
 
+        // La marca solo se retira cuando Start confirma el sonido: si Start
+        // lanza, la pausa sigue siendo nuestra y se puede reintentar/depurar.
         player.Start();
-        if (!player.IsPlaying)
+        if (!IsPlayingSafe(player))
             throw new InvalidOperationException("El reproductor de Android no pudo reanudar la reproducción.");
+        _pausedByUs = false;
         return Task.CompletedTask;
     }
 
@@ -262,29 +338,42 @@ public sealed class AndroidAudioOutput : IAudioOutput
         _gate.Dispose();
     }
 
+    /// <summary>
+    /// Puente a <c>MediaDataSource.ReadAt</c>: la lógica (posiciones, lecturas
+    /// parciales, EOF = -1, streams no buscables, concurrencia) vive en
+    /// <see cref="PositionedStreamReader"/>, probada en el núcleo. Aquí solo se
+    /// traduce el contrato: ninguna excepción puede cruzar el callback nativo.
+    /// </summary>
     private sealed class StreamMediaDataSource : MediaDataSource
     {
-        private readonly Stream _stream;
-        private readonly long _size;
+        private readonly PositionedStreamReader _reader;
 
-        public StreamMediaDataSource(Stream stream)
+        public StreamMediaDataSource(Stream stream, bool ownsStream = false)
         {
-            _stream = stream;
-            _size = stream.CanSeek ? stream.Length : -1;
+            _reader = new PositionedStreamReader(stream, ownsStream);
         }
 
-        public override long Size => _size;
+        public override long Size => _reader.Size;
 
         public override int ReadAt(long position, byte[]? buffer, int offset, int size)
         {
-            if (buffer is null || size <= 0)
-                return 0;
-            if (_stream.CanSeek)
-                _stream.Position = position;
-            return _stream.Read(buffer, offset, size);
+            if (buffer is null)
+                return -1;
+            try
+            {
+                return _reader.ReadAt(position, buffer, offset, size);
+            }
+            catch (Exception)
+            {
+                // Argumentos imposibles, stream liberado o error de lectura:
+                // -1 señala EOF al reproductor sin tumbar el proceso vía JNI.
+                return -1;
+            }
         }
 
-        public override void Close() { }
+        // Libera el lector; solo dispone del stream si la copia es propia
+        // (stream no buscable materializado en PlayAsync).
+        public override void Close() => _reader.Dispose();
     }
 
     private sealed class PreparedListener : Java.Lang.Object, MediaPlayer.IOnPreparedListener

@@ -60,10 +60,10 @@ dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verif
 dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Debug -warnaserror # ✅ verificado
-dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 391/391
-dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 89/89
-dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 20/20
-# Total: 500/500 verificadas el 2026-12-08
+dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 423/423
+dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 128/128
+dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 23/23
+# Total: 574/574 verificadas el 2026-12-09 (ver docs/informes/auditoria-rtf-y-audio-2026-12-08.md)
 ```
 
 Para Android, `scripts/verificar.ps1` configura automáticamente `JAVA_HOME`,

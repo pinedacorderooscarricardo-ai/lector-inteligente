@@ -395,23 +395,26 @@ public sealed class VoiceManager
         try
         {
             await engine.SelectVoiceAsync(availability.Voice.Id, ct).ConfigureAwait(false);
+
+            // Persistir dentro de la compuerta: fuera, dos selecciones
+            // concurrentes podrían guardar en orden inverso al aplicado y lo
+            // persistido no coincidiría con la voz activa hasta el reinicio.
+            if (persist)
+            {
+                lock (_stateGate)
+                {
+                    // Voz y motor se guardan juntos: una escritura parcial dejaría una
+                    // selección imposible de resolver al siguiente arranque.
+                    _store.SetSettings(
+                        ("DefaultVoiceId", availability.Voice.Id),
+                        ("DefaultEngineId", availability.EngineId));
+                    _defaultVoiceId = availability.Voice.Id;
+                }
+            }
         }
         finally
         {
             gate.Release();
-        }
-
-        if (persist)
-        {
-            lock (_stateGate)
-            {
-                // Voz y motor se guardan juntos: una escritura parcial dejaría una
-                // selección imposible de resolver al siguiente arranque.
-                _store.SetSettings(
-                    ("DefaultVoiceId", availability.Voice.Id),
-                    ("DefaultEngineId", availability.EngineId));
-                _defaultVoiceId = availability.Voice.Id;
-            }
         }
     }
 

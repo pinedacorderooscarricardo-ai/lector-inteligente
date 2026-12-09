@@ -176,19 +176,27 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
             {
                 // No liberar el semáforo mientras el TTS nativo siga escribiendo:
                 // la siguiente operación podría mezclar voz/velocidad/audio.
+                var nativeFinished = true;
                 if (ct.IsCancellationRequested)
                 {
                     try { await nativeDone.Task.WaitAsync(NativeStopGrace).ConfigureAwait(false); }
-                    catch (TimeoutException) { /* se reporta y se libera para no bloquear la app */ }
+                    catch (TimeoutException)
+                    {
+                        // El nativo puede seguir escribiendo tras la gracia: el
+                        // huérfano queda registrado para que el callback tardío
+                        // (Complete) borre el archivo cuando termine de verdad.
+                        nativeFinished = false;
+                    }
                 }
                 _pending.TryRemove(utteranceId, out _);
                 _nativeDone.TryRemove(utteranceId, out _);
-                _orphanPaths.TryRemove(utteranceId, out _);
+                if (nativeFinished)
+                    _orphanPaths.TryRemove(utteranceId, out _);
             }
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateSafe();
         }
     }
 
@@ -230,7 +238,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateSafe();
         }
     }
 
@@ -270,7 +278,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateSafe();
         }
     }
 
@@ -293,7 +301,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateSafe();
         }
     }
 
@@ -323,7 +331,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateSafe();
         }
     }
 
@@ -422,6 +430,16 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
             if (success) tcs.TrySetResult(true);
             else tcs.TrySetException(new InvalidOperationException("Falló la síntesis de voz en Android."));
         }
+    }
+
+    /// <summary>
+    /// Libera el semáforo sin que un DisposeAsync concurrente (que lo dispone)
+    /// enmascare el resultado de la operación con ObjectDisposedException.
+    /// </summary>
+    private void ReleaseGateSafe()
+    {
+        try { _gate.Release(); }
+        catch (ObjectDisposedException) { /* DisposeAsync ya cerró la sesión */ }
     }
 
     private static void TryDelete(string path)

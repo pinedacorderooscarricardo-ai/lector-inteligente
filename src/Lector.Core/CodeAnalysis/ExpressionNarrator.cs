@@ -44,6 +44,7 @@ public static class ExpressionNarrator
         ("||=", " o acumulado en ", " or assigned "),
         ("&&", " y ", " and "), ("||", " o ", " or "),
         ("==", " igual a ", " equals "), ("!=", " distinto de ", " not equal to "),
+        ("<>", " distinto de ", " not equal to "), // SQL: desigualdad clásica
         (">=", " mayor o igual que ", " greater than or equal to "),
         ("<=", " menor o igual que ", " less than or equal to "),
         ("<<", " desplazado a la izquierda ", " shifted left "),
@@ -128,8 +129,76 @@ public static class ExpressionNarrator
     {
         var sb = new StringBuilder(tokens.Count * 8);
 
-        foreach (var token in tokens)
+        // Operador ternario ?: cada '?' con un ':' al mismo nivel de anidación
+        // se narra como condición («si es cierto,» / «si no,») en vez de leer
+        // «o alternativamente» y tragar el ':' (que perdía la alternativa).
+        var ternaryQuestions = new HashSet<int>();
+        var ternaryColons = new HashSet<int>();
+        for (var t = 0; t < tokens.Count; t++)
         {
+            if (tokens[t].Text != "?")
+                continue;
+            var depth = 0;
+            for (var j = t + 1; j < tokens.Count; j++)
+            {
+                var candidate = tokens[j];
+                if (candidate.Text is "(" or "[" or "{")
+                    depth++;
+                else if (candidate.Text is ")" or "]" or "}")
+                {
+                    if (depth == 0)
+                        break;
+                    depth--;
+                }
+                else if (depth == 0 && candidate.Text == ";")
+                {
+                    break;
+                }
+                else if (depth == 0 && candidate.Text == ":")
+                {
+                    ternaryQuestions.Add(t);
+                    ternaryColons.Add(j);
+                    break;
+                }
+            }
+        }
+
+        // Genéricos en expresiones («new List<int> {…}», «Obtener<int>(5)»): el
+        // segmento <…> se omite en modo interpretado para no oír «menor que».
+        // La marca exige un '>' emparejado seguido de '(' o '{' (llamada o
+        // constructor), que es donde el ángulo no puede ser una comparación.
+        var genericAngles = new HashSet<int>();
+        for (var t = 0; t < tokens.Count; t++)
+        {
+            if (tokens[t].Text != "<" || t == 0 ||
+                tokens[t - 1].Kind is not (CodeTokenKind.Identifier or CodeTokenKind.Keyword))
+                continue;
+            var angleDepth = 0;
+            for (var j = t; j < tokens.Count; j++)
+            {
+                if (tokens[j].Text == "<") angleDepth++;
+                else if (tokens[j].Text == ">")
+                {
+                    angleDepth--;
+                    if (angleDepth == 0)
+                    {
+                        if (j + 1 < tokens.Count && tokens[j + 1].Text is "(" or "{")
+                        {
+                            for (var k = t; k <= j; k++)
+                                genericAngles.Add(k);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (var index = 0; index < tokens.Count; index++)
+        {
+            var token = tokens[index];
+            if (genericAngles.Contains(index) &&
+                policy.SymbolMode is SymbolMode.Interpret or SymbolMode.Omit)
+                continue;
             switch (token.Kind)
             {
                 case CodeTokenKind.NewLine:
@@ -172,10 +241,32 @@ public static class ExpressionNarrator
                     break;
 
                 case CodeTokenKind.Operator:
-                    Append(sb, NarrateOperator(token.Text, culture, policy));
+                    if (ternaryColons.Contains(index) && policy.SymbolMode != SymbolMode.Verbatim)
+                    {
+                        Append(sb, policy.SymbolMode == SymbolMode.Literal
+                            ? (culture == ProcessingCulture.Spanish ? "dos puntos" : "colon")
+                            : (culture == ProcessingCulture.Spanish ? "si no," : "otherwise,"));
+                    }
+                    else if (ternaryQuestions.Contains(index) && policy.SymbolMode != SymbolMode.Verbatim)
+                    {
+                        Append(sb, policy.SymbolMode == SymbolMode.Literal
+                            ? LiteralOperatorWord("?", culture)
+                            : (culture == ProcessingCulture.Spanish ? "si es cierto," : "if so,"));
+                    }
+                    else
+                    {
+                        Append(sb, NarrateOperator(token.Text, culture, policy));
+                    }
                     break;
 
                 case CodeTokenKind.Delimiter:
+                    if (ternaryColons.Contains(index) && policy.SymbolMode != SymbolMode.Verbatim)
+                    {
+                        Append(sb, policy.SymbolMode == SymbolMode.Literal
+                            ? (culture == ProcessingCulture.Spanish ? "dos puntos" : "colon")
+                            : (culture == ProcessingCulture.Spanish ? "si no," : "otherwise,"));
+                        break;
+                    }
                     var delimiterText = NarrateDelimiter(token.Text, culture, policy);
                     // La coma se pega a la palabra anterior («a, b», no «a , b»);
                     // el siguiente token ya añade su espacio.
@@ -315,6 +406,12 @@ public static class ExpressionNarrator
         {
             // Verbatim de C#: la comilla doblada es una comilla literal.
             result = result.Replace(new string(quote, 2), quote.ToString());
+        }
+        else if (quote == '\'')
+        {
+            // SQL (y verbatim de otros lenguajes): '' dentro de un literal con
+            // comilla simple es una comilla literal ('O''Brien' -> O'Brien).
+            result = result.Replace("''", "'");
         }
 
         var interpolated = prefix.Contains('$') || prefix.Contains('f') || prefix.Contains('F') || quote == '`';
@@ -511,7 +608,33 @@ public static class ExpressionNarrator
             "<=" => culture == ProcessingCulture.Spanish ? "menor o igual que" : "less than or equal to",
             "==" => culture == ProcessingCulture.Spanish ? "signo de igualdad doble" : "double equals sign",
             "!=" => culture == ProcessingCulture.Spanish ? "signo de desigualdad" : "not-equal sign",
+            "<>" => culture == ProcessingCulture.Spanish ? "signo de desigualdad" : "not-equal sign",
             "=>" => culture == ProcessingCulture.Spanish ? "flecha" : "arrow",
+            "->" => culture == ProcessingCulture.Spanish ? "flecha" : "arrow",
+            "::" => culture == ProcessingCulture.Spanish ? "doble dos puntos" : "double colon",
+            ":=" => culture == ProcessingCulture.Spanish ? "dos puntos e igual" : "colon equals",
+            "+=" => culture == ProcessingCulture.Spanish ? "signo de más igual" : "plus-equals sign",
+            "-=" => culture == ProcessingCulture.Spanish ? "signo de menos igual" : "minus-equals sign",
+            "*=" => culture == ProcessingCulture.Spanish ? "signo de multiplicación igual" : "times-equals sign",
+            "/=" => culture == ProcessingCulture.Spanish ? "signo de división igual" : "divided-by-equals sign",
+            "%=" => culture == ProcessingCulture.Spanish ? "signo de módulo igual" : "modulo-equals sign",
+            "&=" => culture == ProcessingCulture.Spanish ? "signo y bit a bit igual" : "bitwise-and-equals sign",
+            "|=" => culture == ProcessingCulture.Spanish ? "barra vertical igual" : "vertical-bar-equals sign",
+            "^=" => culture == ProcessingCulture.Spanish ? "xor igual" : "xor-equals sign",
+            "**" => culture == ProcessingCulture.Spanish ? "doble asterisco" : "double asterisk",
+            "**=" => culture == ProcessingCulture.Spanish ? "doble asterisco e igual" : "double asterisk equals",
+            "<<" => culture == ProcessingCulture.Spanish ? "doble signo menor que" : "double less-than sign",
+            ">>" => culture == ProcessingCulture.Spanish ? "doble signo mayor que" : "double greater-than sign",
+            "<<=" => culture == ProcessingCulture.Spanish ? "doble signo menor que e igual" : "double less-than equals",
+            ">>=" => culture == ProcessingCulture.Spanish ? "doble signo mayor que e igual" : "double greater-than equals",
+            ">>>" => culture == ProcessingCulture.Spanish ? "triple signo mayor que" : "triple greater-than sign",
+            "??" => culture == ProcessingCulture.Spanish ? "doble signo de interrogación" : "double question mark",
+            "??=" => culture == ProcessingCulture.Spanish ? "doble signo de interrogación e igual" : "double question mark equals",
+            "?." => culture == ProcessingCulture.Spanish ? "signo de interrogación y punto" : "question mark dot",
+            "&&=" => culture == ProcessingCulture.Spanish ? "y comercial doble e igual" : "double ampersand equals",
+            "||=" => culture == ProcessingCulture.Spanish ? "doble barra vertical e igual" : "double vertical bar equals",
+            "..." => culture == ProcessingCulture.Spanish ? "puntos suspensivos" : "ellipsis",
+            ".." => culture == ProcessingCulture.Spanish ? "doble punto" : "double dot",
             "!==" => culture == ProcessingCulture.Spanish ? "signo de desigualdad estricta" : "strict not-equal sign",
             "===" => culture == ProcessingCulture.Spanish ? "signo de igualdad estricta" : "strict equals sign",
             _ => null

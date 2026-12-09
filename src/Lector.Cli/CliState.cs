@@ -16,6 +16,9 @@ public sealed class CliState
 
     public bool Speak { get; set; } = true;
     public bool ForceCode { get; set; }
+
+    /// <summary>--texto explícito: manda sobre detección y sobre el archivo importado.</summary>
+    public bool ForceText { get; set; }
     public CodeReadingMode CodeMode { get; set; } = CodeReadingMode.Natural;
     public ProcessingCulture Culture { get; set; } = ProcessingCulture.Spanish;
     public SymbolMode SymbolMode { get; set; } = SymbolMode.Interpret;
@@ -26,4 +29,7 @@ public sealed class CliState
     public double Rate { get; set; } = 1.0;
     public double Volume { get; set; } = 1.0;
     public string? SavePath { get; set; }
+
+    /// <summary>Lenguaje de programación forzado (--lenguaje); null = detección automática.</summary>
+    public string? Language { get; set; }
 }

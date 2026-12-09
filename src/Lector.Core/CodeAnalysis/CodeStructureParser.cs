@@ -671,6 +671,21 @@ internal static class CodeStructureParser
             if (TryCall(created, out var createdName, out var createdArgs))
                 return new ParsedStatement(span.Line, span.Text, "new", tokens,
                     Name: createdName, ValueTokens: createdArgs);
+            // Instanciación genérica sin paréntesis: 'new List<int> { 1, 2 }'.
+            // Los argumentos de tipo se retiran para no oírlos como «menor que».
+            var genericOpen = FindIndex(created, t => t.Is("<"));
+            if (genericOpen > 0)
+            {
+                var genericClose = Matching(created, genericOpen, "<", ">");
+                if (genericClose > genericOpen &&
+                    created.Take(genericOpen).All(t =>
+                        t.Kind is CodeTokenKind.Identifier or CodeTokenKind.Keyword || t.Is(".") || t.Is("::")))
+                {
+                    return new ParsedStatement(span.Line, span.Text, "new", tokens,
+                        Name: Join(Slice(created, 0, genericOpen)),
+                        ValueTokens: Slice(created, genericClose + 1, created.Count));
+                }
+            }
             return new ParsedStatement(span.Line, span.Text, "new", tokens,
                 ValueTokens: created);
         }
@@ -690,8 +705,36 @@ internal static class CodeStructureParser
             return new ParsedStatement(span.Line, span.Text, "call", tokens,
                 Name: first.Text, ValueTokens: Slice(tokens, 1, tokens.Count));
 
+        // Docstring de Python y demás literales sueltos: su contenido es texto
+        // para leer, no una instrucción «Código: …» sin interpretar.
+        if (tokens.Count == 1 && tokens[0].Kind == CodeTokenKind.String)
+        {
+            var content = StandaloneStringContent(tokens[0].Text);
+            if (content.Length > 0)
+                return new ParsedStatement(span.Line, span.Text, "text", tokens, Value: content);
+        }
+
         // Reserva: se conserva el contenido original sin inventar una estructura.
         return new ParsedStatement(span.Line, span.Text, "fallback", tokens, WasFallback: true);
+    }
+
+    /// <summary>Contenido de un literal suelto, sin prefijos ni comillas.</summary>
+    private static string StandaloneStringContent(string tokenText)
+    {
+        var i = 0;
+        while (i < tokenText.Length && "rRbBuUfF$@".IndexOf(tokenText[i]) >= 0)
+            i++;
+        if (i >= tokenText.Length)
+            return string.Empty;
+        var quote = tokenText[i];
+        var run = 1;
+        while (i + run < tokenText.Length && tokenText[i + run] == quote && run < 3)
+            run++;
+        var content = tokenText[(i + run)..];
+        var closing = new string(quote, run);
+        if (content.EndsWith(closing, StringComparison.Ordinal))
+            content = content[..^run];
+        return content.Trim();
     }
 
     /// <summary>
@@ -774,11 +817,36 @@ internal static class CodeStructureParser
             var hasClosingTag = false;
             if (!closing && closeAngle > 0)
             {
-                var nextOpen = FindIndex(tokens, closeAngle + 1, t => t.Is("<"));
-                if (nextOpen > closeAngle + 1)
-                    content = TextBetween(span, tokens[closeAngle], tokens[nextOpen]).Trim();
-                if (nextOpen > 0 && nextOpen + 1 < tokens.Count && tokens[nextOpen + 1].Is("/"))
-                    hasClosingTag = true;
+                // Todo el texto hasta el cierre de ESTA etiqueta, incluidos los
+                // tramos tras etiquetas anidadas («<p>Hola <b>mundo</b></p>» se
+                // oye completo, no solo hasta el primer '<'). Sin cierre se
+                // conserva el resto del span en vez de perderlo.
+                var parts = new List<string>();
+                var cursor = closeAngle;
+                while (cursor >= 0)
+                {
+                    var nextOpen = FindIndex(tokens, cursor + 1, t => t.Is("<"));
+                    var runEnd = nextOpen < 0 ? tokens.Count : nextOpen;
+                    if (runEnd > cursor + 1)
+                    {
+                        var run = (nextOpen < 0
+                                ? span.Text[Math.Clamp(tokens[cursor].End - tokens[0].Start, 0, span.Text.Length)..]
+                                : TextBetween(span, tokens[cursor], tokens[nextOpen])).Trim();
+                        if (run.Length > 0)
+                            parts.Add(run);
+                    }
+                    if (nextOpen < 0)
+                        break;
+                    if (nextOpen + 2 < tokens.Count && tokens[nextOpen + 1].Is("/") &&
+                        tokens[nextOpen + 2].Text.Equals(tag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasClosingTag = true;
+                        break;
+                    }
+                    cursor = FindIndex(tokens, nextOpen + 1, t => t.Is(">"));
+                }
+                if (parts.Count > 0)
+                    content = string.Join(" ", parts);
             }
 
             return new ParsedStatement(span.Line, span.Text, "html", tokens, Tag: tag,
@@ -1511,11 +1579,41 @@ internal static class CodeStructureParser
             // llamado void (ahora que los nombres aceptan palabras clave).
             if (part.Count == 1 && part[0].IsWord("void")) continue;
 
+            // Desestructuración ('{nombre, edad}' o '[a, b]'): cada identificador
+            // interior es un parámetro a efectos de lectura.
+            if (part.Count > 2 && (part[0].Is("{") || part[0].Is("[")))
+            {
+                foreach (var inner in part.Where(t => t.Kind == CodeTokenKind.Identifier))
+                {
+                    if (names.Count >= 8)
+                        break;
+                    names.Add(inner.Text);
+                }
+                continue;
+            }
+
             var separator = FindIndex(part, t => t.Is(":") || t.Is("="));
             var identifier = separator > 0
                 ? part.Take(separator).LastOrDefault(t => t.Kind is CodeTokenKind.Identifier or CodeTokenKind.Keyword)?.Text
                 : LastIdentifier(part);
-            if (identifier is not null) names.Add(identifier);
+            if (identifier is null) continue;
+
+            // Valor por defecto ('host = "localhost"'): no se pierde en silencio;
+            // viaja codificado como «nombre=valor» y FormatParameters lo dice.
+            var equals = FindIndex(part, t => t.Is("="));
+            if (equals > 0 && equals + 1 < part.Count)
+            {
+                var valueTokens = Slice(part, equals + 1, part.Count);
+                var defaultText = valueTokens.Count == 1 && valueTokens[0].Kind == CodeTokenKind.String
+                    ? valueTokens[0].Text.Trim('"', '\'')
+                    : string.Join(" ", valueTokens.Select(t => t.Text));
+                if (defaultText.Length > 0)
+                {
+                    names.Add($"{identifier}={defaultText}");
+                    continue;
+                }
+            }
+            names.Add(identifier);
         }
         return names;
     }
@@ -1679,8 +1777,43 @@ internal static class CodeStructureParser
         var close = Matching(tokens, open, "(", ")");
         if (close < open) return false;
         if (tokens.Count > close + 1 && !tokens[close + 1].Is(";") && !tokens[close + 1].Is(")")) return false;
-        if (tokens.Take(open).Any(t => t.Kind != CodeTokenKind.Identifier && !t.Is("."))) return false;
-        name = Join(Slice(tokens, 0, open));
+        // Callee: identificadores con '.', '::' y argumentos genéricos entre
+        // '<' '>' («Obtener<int>(5)», «std::ToString()»). Sin balance de
+        // ángulos no es una llamada sino una comparación («a < b(5)» no,
+        // pero «a < b» ni siquiera llega aquí: no hay '(' de llamada).
+        var angle = 0;
+        var genericStart = -1;
+        for (var i = 0; i < open; i++)
+        {
+            var callee = tokens[i];
+            if (callee.Is("<"))
+            {
+                if (genericStart < 0) genericStart = i;
+                angle++;
+            }
+            else if (callee.Is(">"))
+            {
+                angle--;
+                if (angle < 0) return false;
+            }
+            else if (callee.Is(","))
+            {
+                if (angle == 0) return false;
+            }
+            else if (callee.Kind != CodeTokenKind.Identifier && !callee.Is(".") && !callee.Is("::") &&
+                     callee.Kind != CodeTokenKind.Keyword)
+            {
+                return false;
+            }
+            else if (angle == 0 && callee.Kind == CodeTokenKind.Keyword)
+            {
+                return false;
+            }
+        }
+        if (angle != 0) return false;
+        // El nombre hablado omite los argumentos de tipo («Obtener»), igual que
+        // una llamada normal; los ángulos no se oyen como comparaciones.
+        name = Join(Slice(tokens, 0, genericStart >= 0 ? genericStart : open));
         args = Slice(tokens, open + 1, close);
         return true;
     }
@@ -1822,7 +1955,10 @@ internal static class CodeStructureParser
     private static string CommentText(string text)
     {
         var value = text.Trim();
-        foreach (var marker in new[] { "//", "/*", "<!--", "--", "#", "\"\"\"", "'''" })
+        // '///' antes que '//': si no, quedaba una '/' y las etiquetas XML de
+        // documentación («<summary>») se oían sin limpiar.
+        var isDocComment = value.StartsWith("///", StringComparison.Ordinal);
+        foreach (var marker in new[] { "///", "//", "/*", "<!--", "--", "#", "\"\"\"", "'''" })
         {
             if (!value.StartsWith(marker, StringComparison.Ordinal)) continue;
             value = value[marker.Length..];
@@ -1839,8 +1975,21 @@ internal static class CodeStructureParser
             break;
         }
         var lines = value.Replace("\r\n", "\n").Split('\n')
-            .Select(l => l.Trim().TrimStart('*').Trim())
+            .Select(l => (l.Trim().TrimStart('*').Trim().TrimStart('/').Trim()))
             .Where(l => l.Length > 0);
-        return string.Join(" ", lines).Trim();
+        var joined = string.Join(" ", lines).Trim();
+        if (!isDocComment)
+            return joined;
+        // Etiquetas XML de documentación («<summary>», «</summary>»): fuera,
+        // queda solo el texto que el autor escribió para quien escucha.
+        var sb = new System.Text.StringBuilder(joined.Length);
+        var inTag = false;
+        foreach (var c in joined)
+        {
+            if (c == '<') inTag = true;
+            else if (c == '>') inTag = false;
+            else if (!inTag) sb.Append(c);
+        }
+        return sb.ToString().Trim();
     }
 }

@@ -50,9 +50,13 @@ public sealed class ReadingCoordinator
         var detection = LanguageDetector.DetectDetailed(request.Content, request.CodeOptions?.FileName);
         // En modo automático solo se interpreta como código si la evidencia supera el
         // umbral: la prosa que menciona palabras clave no debe cambiar de modalidad.
+        // Un lenguaje de programación forzado explícitamente sí es decisión del
+        // usuario: entra en código sin necesidad de --codigo adicional.
+        var forcedLanguage = !string.IsNullOrWhiteSpace(request.CodeOptions?.Language);
         var isCode = request.Kind == ReadingInputKind.Code ||
                      (request.Kind == ReadingInputKind.Auto &&
-                      (detection.IsCodeLike || LanguageDetector.LooksLikeCode(request.Content)));
+                      (forcedLanguage || detection.IsCodeLike ||
+                       LanguageDetector.LooksLikeCode(request.Content)));
 
         if (isCode)
         {
@@ -86,7 +90,14 @@ public sealed class ReadingCoordinator
             // tal cual. Reinterpretarlos aquí corrompería el contenido ya
             // resuelto (p. ej. el '+' de una cadena "http://x/a+b" se leería
             // como «más» en vez de conservarse).
-            var narrationOptions = textOptions with { SymbolMode = SymbolMode.Verbatim };
+            // Las excepciones de símbolos tampoco se reaplican aquí: en segunda
+            // pasada el contenido de una cadena ya llega sin comillas, y una
+            // excepción «+» reinterpretaría el «+» de un literal ("a+b").
+            var narrationOptions = textOptions with
+            {
+                SymbolMode = SymbolMode.Verbatim,
+                SymbolExceptions = new HashSet<string>(StringComparer.Ordinal)
+            };
             var processed = _textProcessor.Process(result.Narration, narrationOptions);
             var notes = result.Notes.Concat(processed.Notes).ToArray();
             return new PreparedReading(processed.SpokenText, result.DetectedLanguage, notes, true, request.Playback);

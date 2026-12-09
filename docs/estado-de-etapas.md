@@ -16,10 +16,10 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 | `dotnet build src/Lector.Cli/Lector.Cli.csproj` | ✅ 0 errores, 0 advertencias |
 | `dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -warnaserror` | ✅ 0 errores, 0 advertencias; APK generado |
 | `dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -warnaserror` | ✅ 0 errores, 0 advertencias; ejecutable generado |
-| `dotnet test tests/Lector.Core.Tests` | ✅ **391/391** |
-| `dotnet test tests/Lector.Infrastructure.Tests` | ✅ **89/89** |
-| `dotnet test tests/Lector.Cli.Tests` | ✅ **20/20** |
-| Total | ✅ **500/500** |
+| `dotnet test tests/Lector.Core.Tests` | ✅ **423/423** |
+| `dotnet test tests/Lector.Infrastructure.Tests` | ✅ **128/128** |
+| `dotnet test tests/Lector.Cli.Tests` | ✅ **23/23** |
+| Total | ✅ **574/574** (2026-12-09; suites ejecutadas por separado tras los fixes RTF/audio/código — `scripts/verificar.ps1` quedó interrumpido dos veces por reinicios del servidor, ver informe de la sesión) |
 | `scripts/verificar.ps1` | Propaga códigos de salida, limpia `bin/` y `obj/` antes de compilar, compila con `-warnaserror`, **compila `Lector.App` para Android y Windows cuando detecta el entorno**, ejecuta las suites con `--blame-hang-timeout 120s` y verifica que la UI y la CLI respeten sus capas. |
 | Pruebas en dispositivo/emulador | ⚠️ Pendientes: no hay dispositivo conectado; la compilación no sustituye la medición de audio real. |
 
@@ -64,7 +64,7 @@ de 2026-11-28, en
 | 6. Configuración en UI | ✅ Implementado | `SymbolMode`, `EmojiMode`, `NumberMode`, `CodeReadingMode`, `SelectedVoiceOption`, `ReadingRate`, `ReadingCulture` enlazados y propagados a los procesadores; botones Pausa/Reanudación. |
 | 7. Analizador de código | ✅ Mejorado (PROMPT 04) | Lexer propio, parser estructural sobre tokens, detección con confianza/ambigüedad para 14 lenguajes, cadenas y comentarios indivisibles, modos natural/explicación/técnico, caché LRU y lectura asíncrona. Ver [`informes/analizador-inteligente-codigo.md`](informes/analizador-inteligente-codigo.md). |
 | 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode, fuentes Type0 con `/ToUnicode` de uno o dos bytes y objetos comprimidos en `/ObjStm`); archivo original intacto. Se rechazan con mensaje explícito los PDF escaneados, cifrados o con Type0 sin un mapa Unicode utilizable. |
-| 9. Pruebas | ✅ Ampliadas | **500 pruebas automatizadas (391 núcleo + 89 infraestructura + 20 CLI)**: audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline, perfiles, composición compartida y sesión de consola. Las cifras de 441, 398, 362, 302, 122/16/138 que aparecen más abajo son instantáneas históricas. |
+| 9. Pruebas | ✅ Ampliadas | **574 pruebas automatizadas (423 núcleo + 128 infraestructura + 23 CLI)**: audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline, perfiles, composición compartida y sesión de consola. Las cifras de 441, 398, 362, 302, 122/16/138 que aparecen más abajo son instantáneas históricas. |
 | 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` excluye `bin/` y `obj/`; `scripts/empaquetar.ps1` los elimina antes de crear el zip (toda compilación posterior los regenera). |
 | 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 441 pruebas ✅ en net10.0. `Lector.App` compila ✅ para Android y Windows con `-warnaserror`; pruebas de audio reales en dispositivo **pendientes**. |
 

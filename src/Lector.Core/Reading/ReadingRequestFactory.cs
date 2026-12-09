@@ -17,7 +17,9 @@ public sealed record ReadingPreferences(
     string SymbolMode,
     string EmojiMode,
     string NumberMode,
-    double ReadingRate);
+    double ReadingRate,
+    string? SourceFileName = null,
+    string? ProgrammingLanguage = null);
 
 /// <summary>
 /// Traduce preferencias de la interfaz a una <see cref="ReadingRequest"/>. Antes
@@ -55,9 +57,22 @@ public static class ReadingRequestFactory
             Culture = culture
         };
 
+        // El nombre del archivo importado es evidencia de detección (la
+        // extensión) y el lenguaje forzado, si el usuario lo eligió, manda
+        // sobre la detección automática.
         return new ReadingRequest(text, kind, mode,
             TextOptions: textOptions,
-            CodeOptions: new CodeReadingOptions { Mode = mode, Culture = culture },
+            CodeOptions: new CodeReadingOptions
+            {
+                Mode = mode,
+                Culture = culture,
+                // El mismo SymbolMode resuelto (incluido Verbatim con el
+                // interruptor desactivado): si no, el motor de código perdería
+                // el interruptor fuera de la ruta del coordinador.
+                SymbolMode = symbolMode,
+                FileName = preferences.SourceFileName,
+                Language = preferences.ProgrammingLanguage
+            },
             Playback: new PlaybackRequest(string.Empty,
                 VoiceId: voiceId,
                 Rate: preferences.ReadingRate,

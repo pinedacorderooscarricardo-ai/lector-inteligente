@@ -37,9 +37,34 @@ public sealed class WindowsAudioOutput : IAudioOutput
         // no tiene valor 'Ended' en la API de WinRT.
     }
 
-    public bool IsPlaying => _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
-    public TimeSpan Position => _player.PlaybackSession.Position;
-    public TimeSpan Duration => _player.PlaybackSession.NaturalDuration;
+    // Getters protegidos: tras Dispose() el acceso WinRT puede lanzar, y el
+    // motor consulta estas propiedades en cada actualización de estado.
+    public bool IsPlaying
+    {
+        get
+        {
+            try { return _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing; }
+            catch (Exception) { return false; }
+        }
+    }
+
+    public TimeSpan Position
+    {
+        get
+        {
+            try { return _player.PlaybackSession.Position; }
+            catch (Exception) { return TimeSpan.Zero; }
+        }
+    }
+
+    public TimeSpan Duration
+    {
+        get
+        {
+            try { return _player.PlaybackSession.NaturalDuration; }
+            catch (Exception) { return TimeSpan.Zero; }
+        }
+    }
 
     /// <summary>Duración de la última preparación de fuente (medición en dispositivo).</summary>
     public TimeSpan LastPrepareDuration => TimeSpan.FromTicks(Interlocked.Read(ref _prepareTicks));
@@ -77,7 +102,8 @@ public sealed class WindowsAudioOutput : IAudioOutput
             prepareClock.Stop();
             Interlocked.Exchange(ref _prepareTicks, prepareClock.ElapsedTicks);
 
-            _ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Interlocked.Exchange(ref _ended,
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
             using var registration = ct.Register(Complete);
             var startClock = Stopwatch.StartNew();
             _player.Play();
@@ -113,8 +139,11 @@ public sealed class WindowsAudioOutput : IAudioOutput
         // abrir la compuerta es suficiente y llamar a Play() replayaría el fragmento.
         if (!_pausedByUs)
             return Task.CompletedTask;
-        _pausedByUs = false;
+        // La marca solo se retira tras Play() con éxito: si Play() lanzara, el
+        // motor conservaría Paused y un reintento debe volver a intentarlo aquí
+        // (igual que en Android), no dar por reanudado un reproductor callado.
         _player.Play();
+        _pausedByUs = false;
         return Task.CompletedTask;
     }
 
@@ -169,8 +198,18 @@ public sealed class WindowsAudioOutput : IAudioOutput
     private static async Task<MemoryStream> CopyAsync(Stream source, CancellationToken ct)
     {
         var memory = new MemoryStream();
-        await source.CopyToAsync(memory, ct).ConfigureAwait(false);
-        return memory;
+        try
+        {
+            await source.CopyToAsync(memory, ct).ConfigureAwait(false);
+            return memory;
+        }
+        catch
+        {
+            // Una copia cancelada o fallida no se queda asignada en _ownedBuffer:
+            // sin esto, cada fragmento cancelado fugaba su MemoryStream.
+            memory.Dispose();
+            throw;
+        }
     }
 
     public async ValueTask DisposeAsync()

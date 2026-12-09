@@ -52,6 +52,44 @@ public class CliCommandLineTests
     }
 
     [Fact]
+    public void ParseOptions_AppliesLenguajeAndLeavesCommandTokens()
+    {
+        var state = new CliState();
+        var rest = CliCommandLine.ParseOptions(new[]
+        {
+            "--lenguaje", "python", "--codigo", "leer", "hola"
+        }, state);
+
+        Assert.Equal(new[] { "leer", "hola" }, rest);
+        Assert.Equal("python", state.Language);
+    }
+
+    [Fact]
+    public void ParseOptions_TextoForcesPlainTextAndCodigoClearsIt()
+    {
+        var state = new CliState();
+        CliCommandLine.ParseOptions(new[] { "--texto" }, state);
+        Assert.True(state.ForceText);
+        Assert.False(state.ForceCode);
+
+        CliCommandLine.ParseOptions(new[] { "--codigo" }, state);
+        Assert.True(state.ForceCode);
+        Assert.False(state.ForceText);
+    }
+
+    [Fact]
+    public void ParseOptions_LenguajeWithoutValueDoesNotConsumeNextOption()
+    {
+        var state = new CliState();
+        var errors = new List<string>();
+        CliCommandLine.ParseOptions(new[] { "--lenguaje", "--codigo" }, state, errors.Add);
+
+        Assert.Null(state.Language);
+        Assert.True(state.ForceCode);
+        Assert.NotEmpty(errors);
+    }
+
+    [Fact]
     public void ParseOptions_IgnoresOutOfRangeRateAndVolume()
     {
         var state = new CliState();

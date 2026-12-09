@@ -52,6 +52,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _isAdvancedExpanded;
     private bool _isBusy;
     private string _importError = string.Empty;
+    private string? _importedText;
+    private string? _importedFileName;
 
     public MainViewModel(ReadingCoordinator coordinator, ISpeechPlaybackEngine playback,
         IVoiceCatalog catalog, IPreferencesStore preferences, IDocumentImportService documents,
@@ -542,9 +544,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task PlayAsync()
     {
+        // La extensión del archivo importado solo es evidencia mientras el
+        // texto no se haya editado: si el usuario lo modifica, deja de aplicar.
+        var sourceFileName = string.Equals(Text, _importedText, StringComparison.Ordinal)
+            ? _importedFileName
+            : null;
         var preferences = new ReadingPreferences(
             CodeModeEnabled, CodeReadingMode, ReadingCulture, SymbolsEnabled,
-            SymbolMode, EmojiMode, NumberMode, ReadingRate);
+            SymbolMode, EmojiMode, NumberMode, ReadingRate,
+            SourceFileName: sourceFileName);
         var voiceId = SelectedVoiceOption?.VoiceId ?? _catalog.DefaultVoiceId;
 
         Status = "Preparando…";
@@ -569,7 +577,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
             var document = await _documents.ImportAsync(path);
             Text = document.Content;
-            CodeModeEnabled = document.IsCode;
+            _importedText = document.Content;
+            _importedFileName = document.Title;
+            // El modo código se muestra según el documento, pero sin persistir:
+            // importar un .txt no debe apagar para siempre el modo que el
+            // usuario tenía activado (el setter de CodeModeEnabled guarda).
+            _codeModeEnabled = document.IsCode;
+            OnPropertyChanged(nameof(CodeModeEnabled));
             ImportError = string.Empty;
             Status = $"Importado: {document.Title}";
         }

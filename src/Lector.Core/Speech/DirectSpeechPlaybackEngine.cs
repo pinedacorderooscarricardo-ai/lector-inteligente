@@ -30,6 +30,8 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
 
     private CancellationTokenSource? _lifetime;
     private Task? _worker;
+    private long _pauseGateVersion;
+    private int _disposed;
     private string _currentText = string.Empty;
     private int _currentFragment;
     private int _totalFragments;
@@ -76,7 +78,19 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
 
             var segments = _segmenter.Segment(request.SpokenText, effectiveMaxLength);
             if (segments.Count == 0)
+            {
+                // Igual que el motor con búfer: un Play vacío no deja el estado
+                // y los conteos obsoletos de la lectura anterior.
+                var currentGeneration = _states.Generation;
+                lock (_sync)
+                {
+                    _currentText = string.Empty;
+                    _currentFragment = 0;
+                    _totalFragments = 0;
+                }
+                Transition(currentGeneration, PlaybackState.Idle, string.Empty, 0, 0);
                 return;
+            }
 
             if (!_states.TryBegin(out var generation))
                 throw new InvalidOperationException("Ya hay una reproducción activa.");
@@ -228,6 +242,10 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             return Task.CompletedTask;
 
         var gateVersion = _pauseGate.Close();
+        lock (_sync)
+        {
+            _pauseGateVersion = gateVersion;
+        }
 
         // Un Stop concurrente puede ganar la carrera entre la comprobación y la
         // transición: en ese caso se deshace la compuerta y no se publica Paused.
@@ -244,11 +262,21 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
 
     public Task ResumeAsync(CancellationToken ct = default)
     {
-        var generation = _states.Generation;
-        if (_states.StateOf(generation) != PlaybackState.Paused)
-            return Task.CompletedTask;
+        long generation;
+        long gateVersion;
+        lock (_sync)
+        {
+            generation = _states.Generation;
+            gateVersion = _pauseGateVersion;
+            if (_states.StateOf(generation) != PlaybackState.Paused)
+                return Task.CompletedTask;
+        }
 
-        _pauseGate.Open();
+        // Solo se abre la compuerta que esta pausa cerró: si un Stop+Play+Pausa
+        // intermedio abrió otra, OpenIfCurrent no toca la suya. La publicación
+        // posterior queda además acotada por la generación en Transition.
+        if (generation == _states.Generation)
+            _pauseGate.OpenIfCurrent(gateVersion);
 
         var (text, current, total) = Snapshot();
         // Si StopAsync ya pasó a Stopping, TryTransition rechaza Paused -> Playing
@@ -278,9 +306,11 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             if (wasActive)
                 _states.TryBeginStop(generation);
 
-            var lifetime = _lifetime;
-            _lifetime = null;
-            lifetime?.Cancel();
+            // Intercambio atómico como en el motor con búfer: el finally del
+            // worker puede retirar y liberar el CTS en paralelo.
+            var lifetime = Interlocked.Exchange(ref _lifetime, null);
+            try { lifetime?.Cancel(); }
+            catch (ObjectDisposedException) { /* el worker ya lo liberó */ }
 
             _pauseGate.Open();
 
@@ -347,6 +377,8 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
         await _engine.DisposeAsync().ConfigureAwait(false);
         _sessionGate.Dispose();

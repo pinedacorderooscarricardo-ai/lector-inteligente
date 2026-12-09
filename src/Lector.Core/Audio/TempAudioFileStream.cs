@@ -87,20 +87,28 @@ public sealed class TempAudioFileStream : FileStream
 
         var removed = 0;
         var cutoff = DateTime.UtcNow - maxAge;
-        foreach (var file in Directory.EnumerateFiles(directory, prefix + "*"))
+        try
         {
-            try
+            // La enumeración también puede fallar (directorio retirado o sin
+            // permisos entre el Exists y el recorrido): es un barrido de
+            // mantenimiento, nunca debe tumbar al llamador.
+            foreach (var file in Directory.EnumerateFiles(directory, prefix + "*"))
             {
-                var info = new FileInfo(file);
-                if (info.LastWriteTimeUtc < cutoff)
+                try
                 {
-                    info.Delete();
-                    removed++;
+                    var info = new FileInfo(file);
+                    if (info.LastWriteTimeUtc < cutoff)
+                    {
+                        info.Delete();
+                        removed++;
+                    }
                 }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
         }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         return removed;
     }
 }

@@ -21,18 +21,14 @@ public static class WavFormatInspector
         if (stream is null || !stream.CanRead || !stream.CanSeek)
             return false;
 
-        long original;
+        long original = 0;
+        var captured = false;
         try
         {
+            // La captura de la posición inicial también va dentro del try
+            // principal: un stream cerrado al entrar no debe lanzar fuera.
             original = stream.Position;
-        }
-        catch (NotSupportedException)
-        {
-            return false;
-        }
-
-        try
-        {
+            captured = true;
             var header = new byte[44];
             stream.Position = 0;
             var read = 0;
@@ -80,10 +76,13 @@ public static class WavFormatInspector
         }
         finally
         {
-            try { stream.Position = original; }
-            catch (NotSupportedException) { }
-            catch (ObjectDisposedException) { }
-            catch (IOException) { }
+            if (captured)
+            {
+                try { stream.Position = original; }
+                catch (NotSupportedException) { }
+                catch (ObjectDisposedException) { }
+                catch (IOException) { }
+            }
         }
     }
 
