@@ -30,6 +30,8 @@ internal sealed record NarrationPolicy(
 /// </summary>
 public static class ExpressionNarrator
 {
+    // Tope de anidación de interpolaciones para que la recursión no desborde la pila.
+    private const int MaxInterpolationDepth = 32;
     private static readonly (string Op, string Es, string En)[] Operators =
     {
         // Compuestos primero: el reconocimiento por prefijo no debe descomponerlos.
@@ -124,8 +126,13 @@ public static class ExpressionNarrator
     }
 
     /// <summary>Narra una secuencia de tokens ya lexada.</summary>
+    /// <param name="nestingDepth">
+    /// Profundidad de anidación de interpolaciones. Acota la recursión
+    /// ExpandHoles → NarrateTokens → ReadString → ExpandHoles que, sin límite,
+    /// desborda la pila con una entrada adversarial.
+    /// </param>
     internal static string NarrateTokens(IReadOnlyList<CodeToken> tokens, ProcessingCulture culture,
-        NarrationPolicy policy)
+        NarrationPolicy policy, int nestingDepth = 0)
     {
         var sb = new StringBuilder(tokens.Count * 8);
 
@@ -215,7 +222,7 @@ public static class ExpressionNarrator
                             ? token.Text
                             : IsRegexLiteral(token.Text)
                                 ? RegexNarration(token.Text, culture)
-                                : ReadString(token.Text, policy, culture))
+                                : ReadString(token.Text, policy, culture, nestingDepth))
                         : (culture == ProcessingCulture.Spanish ? "cadena de texto" : "text string"));
                     break;
 
@@ -371,13 +378,14 @@ public static class ExpressionNarrator
         return flags.Length == 0 ? label + pattern : $"{label}{pattern} con banderas {flags}";
     }
 
-    private static string ReadString(string text, NarrationPolicy policy, ProcessingCulture culture)
+    private static string ReadString(string text, NarrationPolicy policy, ProcessingCulture culture,
+        int nestingDepth = 0)
     {
         if (!policy.ReadStrings)
             return culture == ProcessingCulture.Spanish ? "cadena de texto" : "text string";
 
         var i = 0;
-        while (i < text.Length && StringPrefixCharacters.IndexOf(text[i]) >= 0) i++;
+        while (i < text.Length && CodeVocabulary.StringPrefixCharacters.IndexOf(text[i]) >= 0) i++;
         if (i >= text.Length) return text;
 
         var prefix = text[..i];
@@ -415,7 +423,7 @@ public static class ExpressionNarrator
         }
 
         var interpolated = prefix.Contains('$') || prefix.Contains('f') || prefix.Contains('F') || quote == '`';
-        return interpolated ? ExpandHoles(result, quote, policy, culture) : result;
+        return interpolated ? ExpandHoles(result, quote, policy, culture, nestingDepth) : result;
     }
 
     /// <summary>
@@ -424,8 +432,13 @@ public static class ExpressionNarrator
     /// llaves para que el TTS las lea o las trague. '{{' es llave literal.
     /// </summary>
     private static string ExpandHoles(string content, char quote, NarrationPolicy policy,
-        ProcessingCulture culture)
+        ProcessingCulture culture, int nestingDepth)
     {
+        // Tope de anidación: una plantilla dentro de otra dentro de otra… no
+        // puede desbordar la pila. Al alcanzarlo se conserva el contenido tal cual.
+        if (nestingDepth >= MaxInterpolationDepth)
+            return content;
+
         var sb = new StringBuilder(content.Length);
         var i = 0;
         while (i < content.Length)
@@ -483,7 +496,8 @@ public static class ExpressionNarrator
             }
 
             var holeText = content[holeBegin..j];
-            var narrated = NarrateTokens(SourceLexer.Tokenize(holeText, "generic"), culture, policy);
+            var narrated = NarrateTokens(SourceLexer.Tokenize(holeText, "generic"), culture, policy,
+                nestingDepth + 1);
             if (sb.Length > 0 && !char.IsWhiteSpace(sb[^1]) && narrated.Length > 0 &&
                 !char.IsWhiteSpace(narrated[0]))
                 sb.Append(' ');
@@ -520,7 +534,7 @@ public static class ExpressionNarrator
                     int.TryParse(value.AsSpan(i + 2, close - (i + 2)),
                         System.Globalization.NumberStyles.HexNumber,
                         System.Globalization.CultureInfo.InvariantCulture, out var point) &&
-                    point is >= 0 and <= 0x10FFFF)
+                    point is >= 0 and <= 0x10FFFF && (point < 0xD800 || point > 0xDFFF))
                 {
                     sb.Append(char.ConvertFromUtf32(point));
                     i = close;
@@ -556,7 +570,7 @@ public static class ExpressionNarrator
                 case 'U' when i + 8 < value.Length &&
                               int.TryParse(value.AsSpan(i + 1, 8), System.Globalization.NumberStyles.HexNumber,
                                   System.Globalization.CultureInfo.InvariantCulture, out var bigPoint) &&
-                              bigPoint is >= 0 and <= 0x10FFFF:
+                              bigPoint is >= 0 and <= 0x10FFFF && (bigPoint < 0xD800 || bigPoint > 0xDFFF):
                     sb.Append(char.ConvertFromUtf32(bigPoint));
                     i += 8;
                     break;
@@ -573,8 +587,6 @@ public static class ExpressionNarrator
         }
         return sb.ToString();
     }
-
-    private const string StringPrefixCharacters = "rRbBuUfF$@";
 
     private static string NarrateOperator(string op, ProcessingCulture culture, NarrationPolicy policy)
     {

@@ -32,6 +32,24 @@ public class SegmenterAndPlaybackTests
         Assert.Equal(text.Replace(" ", ""), string.Concat(segments.Select(s => s.Text.Replace(" ", ""))));
     }
 
+    [Theory]
+    [InlineData("Esta es una frase larguísima que menciona al Dr. García y sigue.")]
+    [InlineData("Se usan muchas abreviaturas en el texto, p. ej. esta frase que continúa aquí.")]
+    public void Segmenter_DoesNotPreferCutAfterAbbreviation(string text)
+    {
+        var segmenter = new LinguisticSegmenter();
+        var segments = segmenter.Segment(text, 60);
+
+        Assert.True(segments.Count > 1, "El texto debía superar el límite y partirse.");
+        // Un punto de abreviatura no es fin de oración: no debe ser el corte elegido.
+        Assert.DoesNotContain(segments, s =>
+            s.Text.EndsWith("Dr.", StringComparison.Ordinal) ||
+            s.Text.EndsWith("p.", StringComparison.Ordinal) ||
+            s.Text.EndsWith("ej.", StringComparison.Ordinal));
+        // Cubre todo el texto: ningún carácter se pierde al no cortar ahí.
+        Assert.Equal(text.Replace(" ", ""), string.Concat(segments.Select(s => s.Text.Replace(" ", ""))));
+    }
+
     [Fact]
     public void Segmenter_SplitsOverlongWordAndRejoinsItWithoutSpaces()
     {
@@ -44,6 +62,22 @@ public class SegmenterAndPlaybackTests
         Assert.All(segments, s => Assert.True(s.Text.Length <= 60,
             $"Fragmento de {s.Text.Length} caracteres supera el límite de 60."));
         Assert.Equal(word, string.Concat(segments.Select(s => s.Text)));
+    }
+
+    [Fact]
+    public void Segmenter_RespectsLimitWithWideWhitespaceRuns()
+    {
+        var segmenter = new LinguisticSegmenter();
+        // Cada separación real son 30 espacios: contar 1 por separación dejaba
+        // fragmentos muy por encima del límite del motor.
+        var text = string.Join(new string(' ', 30), Enumerable.Repeat("palabra", 20));
+
+        var segments = segmenter.Segment(text, 60);
+
+        Assert.All(segments, s => Assert.True(s.Text.Length <= 60,
+            $"Fragmento de {s.Text.Length} caracteres supera el límite de 60."));
+        Assert.Equal(text.Replace(" ", "", StringComparison.Ordinal),
+            string.Concat(segments.Select(s => s.Text.Replace(" ", "", StringComparison.Ordinal))));
     }
 
     [Fact]
@@ -153,6 +187,32 @@ public class SegmenterAndPlaybackTests
     }
 
     [Fact]
+    public async Task Playback_DisposeDoesNotDisposeInjectedDependencies()
+    {
+        // El composition root (contenedor MAUI o CLI) es el único dueño del motor y
+        // de la salida: el reproductor no debe liberarlos también (doble Dispose).
+        var engine = new FakeSpeechEngine();
+        var output = new FakeAudioOutput();
+        var playback = new SpeechPlaybackEngine(engine, output);
+
+        await playback.DisposeAsync();
+
+        Assert.False(engine.IsDisposed);
+        Assert.False(output.IsDisposed);
+    }
+
+    [Fact]
+    public async Task DirectPlayback_DisposeDoesNotDisposeInjectedEngine()
+    {
+        var engine = new FakeSpeechEngine();
+        var playback = new DirectSpeechPlaybackEngine(engine);
+
+        await playback.DisposeAsync();
+
+        Assert.False(engine.IsDisposed);
+    }
+
+    [Fact]
     public async Task DirectPlayback_PauseDoesNotRestartCurrentFragment()
     {
         var engine = new FakeSpeechEngine { SpeakDelay = TimeSpan.FromMilliseconds(30) };
@@ -213,7 +273,7 @@ public class SegmenterAndPlaybackTests
     }
 
     [Fact]
-    public async Task DirectPlayback_UnrelatedCancellationIsTerminalWithoutRetryOrReport()
+    public async Task DirectPlayback_UnrelatedCancellationIsTerminalWithoutRetryButReported()
     {
         using var unrelated = new CancellationTokenSource();
         unrelated.Cancel();
@@ -228,9 +288,10 @@ public class SegmenterAndPlaybackTests
         await playback.PlayAsync(new PlaybackRequest("uno dos tres"));
         await WaitForStateAsync(playback, PlaybackState.Failed);
 
-        // Solo un intento: una cancelación ajena no se reintenta ni se reporta.
+        // Solo un intento: una cancelación ajena no se reintenta, pero ahora
+        // se reporta en lugar de perder el fragmento en silencio.
         Assert.Single(engine.SpokenTexts);
-        Assert.Empty(errors);
+        Assert.Single(errors);
         await playback.DisposeAsync();
     }
 
@@ -383,6 +444,7 @@ public class SegmenterAndPlaybackTests
         private int _synthesisCount;
         private int _synthesisAttempts;
         private int _disposedStreams;
+        private int _disposed;
         public string Id => "fake";
         public string DisplayName => "Motor falso";
         public string Platform => "Prueba";
@@ -391,6 +453,7 @@ public class SegmenterAndPlaybackTests
         public int SynthesisCount => _synthesisCount;
         public int SynthesisAttempts => _synthesisAttempts;
         public int DisposedStreams => _disposedStreams;
+        public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
         public int MaxConcurrentSynthesis { get; private set; }
         public int MaxConcurrentSpeak { get; private set; }
         public int FailuresRemaining { get; set; }
@@ -463,15 +526,21 @@ public class SegmenterAndPlaybackTests
         public void Stop() => OnStop?.Invoke();
         public event EventHandler<SpeechProgress>? ProgressChanged;
         public event EventHandler<SpeechError>? ErrorOccurred;
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync()
+        {
+            Interlocked.Exchange(ref _disposed, 1);
+            return ValueTask.CompletedTask;
+        }
     }
 #pragma warning restore CS0067
 
     private sealed class FakeAudioOutput : IAudioOutput
     {
+        private int _disposed;
         public List<string> Played { get; } = new();
         public TimeSpan PlayDelay { get; set; } = TimeSpan.FromMilliseconds(1);
         public bool IsPlaying { get; private set; }
+        public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
         public TimeSpan Position { get; set; }
         public TimeSpan Duration { get; set; } = TimeSpan.FromSeconds(1);
         public int PauseCount { get; private set; }
@@ -508,7 +577,11 @@ public class SegmenterAndPlaybackTests
             return Task.CompletedTask;
         }
 
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync()
+        {
+            Interlocked.Exchange(ref _disposed, 1);
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class TrackingStream : MemoryStream

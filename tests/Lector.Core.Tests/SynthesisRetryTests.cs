@@ -71,9 +71,10 @@ public class SynthesisRetryTests
     }
 
     // Regresión: una cancelación ajena al token del llamador entraba por el
-    // catch(Exception) genérico y se reintentaba con backoff.
+    // catch(Exception) genérico y se reintentaba con backoff. Ahora es terminal
+    // sin reintentos, pero sí se reporta (antes se perdía el fragmento en silencio).
     [Fact]
-    public async Task UnrelatedCancellationIsTerminalWithoutRetryOrReport()
+    public async Task UnrelatedCancellationIsTerminalWithoutRetryButReported()
     {
         using var unrelated = new System.Threading.CancellationTokenSource();
         unrelated.Cancel();
@@ -89,7 +90,7 @@ public class SynthesisRetryTests
 
         Assert.Null(audio);
         Assert.Equal(1, engine.Attempts);
-        Assert.Empty(errors);
+        Assert.Single(errors);
         Assert.False(caller.IsCancellationRequested);
     }
 

@@ -14,5 +14,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lector.Cli\Lector.Cli.csproj" />
+    <!-- Las pruebas usan contratos de Core y modelos de Shared directamente. -->
+    <ProjectReference Include="..\..\src\Lector.Core\Lector.Core.csproj" />
+    <ProjectReference Include="..\..\src\Lector.Shared\Lector.Shared.csproj" />
   </ItemGroup>
 </Project>

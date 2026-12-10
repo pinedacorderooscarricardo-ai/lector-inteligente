@@ -37,8 +37,10 @@ internal static class RtfTextExtractor
     /// ya son caracteres Unicode y se emiten tal cual (reinterpretarlos como bytes
     /// de, por ejemplo, cp932 los destruiría).
     /// </param>
-    public static string Extract(string rtf, ImportBudget budget, bool reinterpretHighCharsAsBytes = true)
+    public static string Extract(string rtf, ImportBudget budget, bool reinterpretHighCharsAsBytes = true,
+        CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var sb = new BudgetStringBuilder(budget, rtf.Length / 2);
         var stack = new Stack<(bool Emit, int Uc, Encoding Encoding)>();
         var overflowDepth = 0;
@@ -279,8 +281,17 @@ internal static class RtfTextExtractor
         }
 
         var index2 = 0;
+        var sinceCancelCheck = 0;
         while (index2 < rtf.Length)
         {
+            // Cancelación cooperativa por lotes: comprobar en cada carácter
+            // costaría más que el propio escaneo en un RTF grande.
+            if (++sinceCancelCheck >= 65536)
+            {
+                sinceCancelCheck = 0;
+                ct.ThrowIfCancellationRequested();
+            }
+
             var current = rtf[index2];
             switch (current)
             {

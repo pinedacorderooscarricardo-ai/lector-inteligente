@@ -63,6 +63,11 @@ public static class DocumentImporter
             format = extension.TrimStart('.').ToLowerInvariant();
         }
 
+        // Un documento sin texto no es una importación válida en ningún formato:
+        // antes solo RTF y PDF lo rechazaban y el editor se sobrescribía con "".
+        if (string.IsNullOrWhiteSpace(content))
+            throw new InvalidDataException("El documento no contiene texto extraíble.");
+
         var isCode = TextExtensions.Contains(extension) &&
                      !new[] { ".txt", ".md", ".markdown", ".log" }
                          .Contains(extension, StringComparer.OrdinalIgnoreCase);
@@ -140,22 +145,22 @@ public static class DocumentImporter
                 rawBytes = true;
             }
 
-            var text = RtfTextExtractor.Extract(raw, budget, rawBytes);
+            var text = RtfTextExtractor.Extract(raw, budget, rawBytes, ct);
             if (text.Length == 0)
                 throw new InvalidDataException("El RTF no contiene texto extraíble.");
             return text;
         }
 
         if (extension.Equals(".docx", StringComparison.OrdinalIgnoreCase))
-            return await Task.Run(() => ZipTextExtractor.ExtractDocx(path, budget), ct).ConfigureAwait(false);
+            return await Task.Run(() => ZipTextExtractor.ExtractDocx(path, budget, ct), ct).ConfigureAwait(false);
 
         if (extension.Equals(".epub", StringComparison.OrdinalIgnoreCase))
-            return await Task.Run(() => ZipTextExtractor.ExtractEpub(path, budget), ct).ConfigureAwait(false);
+            return await Task.Run(() => ZipTextExtractor.ExtractEpub(path, budget, ct), ct).ConfigureAwait(false);
 
         if (extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
         {
             var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
-            var text = await Task.Run(() => PdfTextExtractor.Extract(bytes, budget), ct).ConfigureAwait(false);
+            var text = await Task.Run(() => PdfTextExtractor.Extract(bytes, budget, ct), ct).ConfigureAwait(false);
             if (text.Length == 0)
                 throw new InvalidDataException(
                     "No se pudo extraer texto del PDF (puede ser un escaneo de imágenes o estar cifrado).");

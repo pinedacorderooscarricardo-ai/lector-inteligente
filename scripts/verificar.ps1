@@ -35,7 +35,7 @@ function Invoke-VerificationStep {
     }
 }
 
-# DOC-2: los siete proyectos con packages.lock.json se restauran en modo bloqueado.
+# DOC-2: los ocho proyectos con packages.lock.json se restauran en modo bloqueado.
 # Lector.App no tiene lock file (RestorePackagesWithLockFile se anula en Directory.Build.props).
 $projectsWithLock = @(
     'src\Lector.Shared\Lector.Shared.csproj',
@@ -44,14 +44,15 @@ $projectsWithLock = @(
     'src\Lector.Cli\Lector.Cli.csproj',
     'tests\Lector.Core.Tests\Lector.Core.Tests.csproj',
     'tests\Lector.Infrastructure.Tests\Lector.Infrastructure.Tests.csproj',
-    'tests\Lector.Cli.Tests\Lector.Cli.Tests.csproj'
+    'tests\Lector.Cli.Tests\Lector.Cli.Tests.csproj',
+    'tests\Lector.App.Tests\Lector.App.Tests.csproj'
 )
 
 # DOC-2: -warnaserror queda activo: INF-2 (CS8604 en PreferencesStoreAdapter)
 # se corrigio haciendo que LocalStore.SetSetting acepte object? sin suprimir con '!'.
 $warningArgs = @('-warnaserror')
 # --locked-mode solo es valido en `dotnet restore`; la restauracion bloqueada ya
-# se ejecuta arriba para los siete proyectos con lock file.
+# se ejecuta arriba para los ocho proyectos con lock file.
 $buildArgs = @('-v', 'minimal', '--no-restore') + $warningArgs
 
 Invoke-VerificationStep 'Version de .NET' @('--version')
@@ -122,139 +123,15 @@ Invoke-VerificationStep 'Pruebas de la consola (CLI)' (@(
     '-v', 'minimal', '--results-directory', $resultsDir,
     '--logger', 'trx;LogFileName=Lector.Cli.Tests.trx') + $testArgs)
 
+Invoke-VerificationStep 'Pruebas de la capa de aplicacion (App)' (@(
+    'test', (Join-Path $root 'tests\Lector.App.Tests\Lector.App.Tests.csproj'),
+    '-v', 'minimal', '--results-directory', $resultsDir,
+    '--logger', 'trx;LogFileName=Lector.App.Tests.trx') + $testArgs)
+
 Invoke-VerificationStep 'Cargas de trabajo instaladas (para compilacion MAUI)' @('workload', 'list')
 
-# ADR-0001:31 prohibe que la UI acceda directamente a Infrastructure. La app se
-# compila arriba cuando el entorno tiene workloads/JDK; este guard comprueba además
-# por código fuente que ningún archivo fuera del composition root dependa de Infrastructure.
-# DOC-2: ya no se mira solo ViewModels: se recorre todo src/Lector.App (Views/,
-# Speech/, Platforms/, etc.) salvo MauiProgram.cs, composition root legitimo.
-function Assert-LayerBoundaries {
-    $appRoot = Join-Path $root 'src\Lector.App'
-    if (-not (Test-Path $appRoot)) { return }
-
-    $compositionRoots = @('MauiProgram.cs')
-
-    $violations = @()
-    foreach ($file in Get-ChildItem -Path $appRoot -Recurse -Filter '*.cs' -File) {
-        if ($compositionRoots -contains $file.Name) { continue }
-
-        $relative = $file.FullName.Substring($appRoot.Length + 1)
-        $lineNumber = 0
-        foreach ($line in Get-Content -LiteralPath $file.FullName) {
-            $lineNumber++
-            $trimmed = $line.TrimStart()
-            if ($trimmed.StartsWith('//')) { continue }
-            if ($trimmed -match '^using\s+Lector\.Infrastructure' -or
-                $trimmed -match '\b(LocalStore|VoiceManager|DocumentImporter|DocumentImportAdapter|VoiceCatalogAdapter|PreferencesStoreAdapter)\b') {
-                $violations += "$($relative):$lineNumber - $trimmed"
-            }
-        }
-    }
-
-    if ($violations.Count -gt 0) {
-        Write-Host 'ERROR: la UI depende directamente de Infrastructure:' -ForegroundColor Red
-        foreach ($violation in $violations) { Write-Host "  $violation" -ForegroundColor Red }
-        exit 1
-    }
-    Write-Host 'Limites de capas de la UI (ViewModels, Views, Speech y resto de Lector.App): correctos'
-}
-
-# CLI-1: los concretos de Infrastructure solo se construyen en Initialize.
-# DocumentImportAdapter es el nombre real del adaptador que sustituye a DocumentImporter.
-function Assert-CliCompositionRoot {
-    $cliRoot = Join-Path $root 'src\Lector.Cli'
-    if (-not (Test-Path $cliRoot)) { return }
-
-    $violations = @()
-    foreach ($file in Get-ChildItem -Path $cliRoot -Filter '*.cs' -File) {
-        $lineNumber = 0
-        $inInitialize = $false
-        $depth = 0
-
-        foreach ($line in Get-Content -LiteralPath $file.FullName) {
-            $lineNumber++
-            $trimmed = $line.TrimStart()
-            if ($trimmed.StartsWith('//')) { continue }
-
-            # Declaracion del metodo (no la llamada "Initialize();" desde Main).
-            if (-not $inInitialize -and $trimmed -match '\bInitialize\s*\([^)]*\)\s*\{?\s*$') {
-                $inInitialize = $true
-                $depth = 0
-                $braceIndex = $line.IndexOf('{')
-                if ($braceIndex -ge 0) {
-                    foreach ($ch in $line.Substring($braceIndex).ToCharArray()) {
-                        if ($ch -eq '{') { $depth++ } elseif ($ch -eq '}') { $depth-- }
-                    }
-                }
-                continue
-            }
-
-            if ($inInitialize) {
-                # Se ignoran llaves dentro de cadenas y comentarios para cerrar el bloque.
-                $codeOnly = [regex]::Replace($line, '"(?:\\.|[^"\\])*"', '""')
-                $codeOnly = [regex]::Replace($codeOnly, '//.*$', '')
-                foreach ($ch in $codeOnly.ToCharArray()) {
-                    if ($ch -eq '{') { $depth++ } elseif ($ch -eq '}') { $depth-- }
-                }
-                if ($depth -le 0) { $inInitialize = $false }
-                continue
-            }
-
-            if ($trimmed -match '\bnew\s+(LocalStore|VoiceManager)\b' -or
-                $trimmed -match '\b(DocumentImporter|DocumentImportAdapter|VoiceCatalogAdapter|PreferencesStoreAdapter)\b') {
-                $violations += "$($file.Name):$lineNumber - $trimmed"
-            }
-        }
-    }
-
-    if ($violations.Count -gt 0) {
-        Write-Host 'ERROR: la CLI usa concretos de Infrastructure fuera de Initialize:' -ForegroundColor Red
-        foreach ($violation in $violations) { Write-Host "  $violation" -ForegroundColor Red }
-        exit 1
-    }
-    Write-Host 'Limites de capas de la CLI (composition root Initialize): correctos'
-}
-
-# LAYER-2: el grafo de proyectos se comprueba ademas por codigo fuente para no
-# depender de que MAUI pueda compilarse en este entorno.
-function Assert-ProjectReferenceGraph {
-    $projectFiles = @(
-        'src\Lector.Core\Lector.Core.csproj',
-        'src\Lector.Shared\Lector.Shared.csproj'
-    )
-    $violations = @()
-
-    foreach ($project in $projectFiles) {
-        $path = Join-Path $root $project
-        if (-not (Test-Path $path)) { continue }
-
-        $lineNumber = 0
-        foreach ($line in Get-Content -LiteralPath $path) {
-            $lineNumber++
-            $trimmed = $line.Trim()
-            if ($trimmed.StartsWith('<!--')) { continue }
-            if ($trimmed -match '<ProjectReference\s+Include="[^"]*(Lector\.Infrastructure|Lector\.Cli|Lector\.App)') {
-                $violations += "$project`:$lineNumber - $trimmed"
-            }
-        }
-    }
-
-    if ($violations.Count -gt 0) {
-        Write-Host 'ERROR: Core/Shared referencian una capa superior:' -ForegroundColor Red
-        foreach ($violation in $violations) { Write-Host "  $violation" -ForegroundColor Red }
-        exit 1
-    }
-    Write-Host 'Grafo de ProjectReference de Core y Shared: correcto'
-}
-
-Write-Host '== Limites de capas de la UI =='
-Assert-LayerBoundaries
-
-Write-Host '== Limites de capas de la CLI =='
-Assert-CliCompositionRoot
-
-Write-Host '== Grafo de ProjectReference (Core y Shared) =='
-Assert-ProjectReferenceGraph
+# Los guards de capas viven en comprobar-capas.ps1, compartido con CI para
+# que no puedan divergir (antes solo corrían en local).
+& (Join-Path $PSScriptRoot 'comprobar-capas.ps1') -Root $root
 
 Write-Host '== Verificacion completada =='

@@ -14,5 +14,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lector.Core\Lector.Core.csproj" />
+    <!-- Las pruebas usan modelos y enums de Shared directamente. -->
+    <ProjectReference Include="..\..\src\Lector.Shared\Lector.Shared.csproj" />
   </ItemGroup>
 </Project>

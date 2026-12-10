@@ -155,6 +155,22 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public async Task DocumentImporter_RejectsEmptyDocuments()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(path, "   ");
+        try
+        {
+            // Antes solo RTF y PDF rechazaban el vacío: el editor se sobrescribía con "".
+            await Assert.ThrowsAsync<InvalidDataException>(() => DocumentImporter.ImportAsync(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void Profiles_AreSavedAndListed()
     {
         using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
@@ -1008,15 +1024,320 @@ public class InfrastructureTests
     }
 
     [Fact]
-    public void VoiceManager_ActiveProfileRoundTrip()
+    public async Task VoiceManager_ActiveProfileRoundTrip()
     {
         using var store = new LocalStore(TempFile(".db"));
         var manager = new VoiceManager(store);
-        manager.SaveProfile(new VoiceProfile("p1", "Principal", "es-ES", "local", 1.2, 0.7, 1.1));
-        manager.ApplyProfile(manager.GetProfiles().Single());
+        manager.RegisterEngine(new FakeEngine("local", false, true));
+        // La voz por defecto del fake es «v-local»: el perfil solo se aplica si
+        // su voz existe hoy en el catálogo del motor.
+        manager.SaveProfile(new VoiceProfile("p1", "Principal", "v-local", "local", 1.2, 0.7, 1.1));
+        await manager.ApplyProfileAsync(manager.GetProfiles().Single());
 
         Assert.Equal("p1", manager.GetActiveProfile()?.Id);
-        Assert.Equal("es-ES", manager.DefaultVoiceId);
+        Assert.Equal("v-local", manager.DefaultVoiceId);
+        Assert.Equal("local", manager.DefaultEngineId);
+    }
+
+    [Fact]
+    public async Task VoiceManager_ApplyProfileAppliesVoiceAndParametersToEngine()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var engine = new FakeEngine("local", false, true,
+            voices: new[]
+            {
+                new SpeechVoice("voz-elegida", "Elegida", "es-ES", "Elegida", true,
+                    EngineId: "local", IsInstalled: true, IsDownloaded: true, RequiresInternet: false)
+            });
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(engine);
+        var profile = new VoiceProfile("p1", "Principal", "voz-elegida", "local", 1.4, 0.6, 1.2);
+        manager.SaveProfile(profile);
+
+        await manager.ApplyProfileAsync(profile);
+
+        // El defecto anterior: solo se guardaba el id y el motor no cambiaba.
+        Assert.Equal("voz-elegida", engine.CurrentVoiceId);
+        Assert.Equal(1.4, engine.Rate);
+        Assert.Equal(0.6, engine.Volume);
+        Assert.Equal(1.2, engine.Pitch);
+        Assert.Equal("voz-elegida", manager.DefaultVoiceId);
+        Assert.Contains("voz-elegida", engine.SelectedVoices);
+    }
+
+    [Fact]
+    public async Task VoiceManager_ApplyProfileUnknownEngineThrowsWithoutPersisting()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        manager.SaveProfile(new VoiceProfile("p1", "Principal", "voz", "motor-ausente", 1.0, 1.0, 1.0));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            manager.ApplyProfileAsync(manager.GetProfiles().Single()));
+
+        Assert.Null(manager.GetActiveProfile());
+        Assert.Null(manager.DefaultVoiceId);
+    }
+
+    [Fact]
+    public async Task VoiceManager_ApplyProfileInvalidDataIsRejected()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var engine = new FakeEngine("local", false, true);
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(engine);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            manager.ApplyProfileAsync(new VoiceProfile("p1", "Principal", "voz", "local", 9.0, 1.0, 1.0)));
+
+        Assert.Null(engine.CurrentVoiceId);
+        Assert.Null(manager.GetActiveProfile());
+    }
+
+    [Fact]
+    public async Task VoiceManager_ApplyProfileWithMissingVoiceThrowsWithoutPersisting()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var engine = new FakeEngine("local", false, true);
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(engine);
+        var profile = new VoiceProfile("p1", "Principal", "voz-que-no-existe", "local", 1.0, 1.0, 1.0);
+        manager.SaveProfile(profile);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            manager.ApplyProfileAsync(profile));
+
+        // Ni el motor ni el almacén deben quedar tocados por una voz ausente.
+        Assert.Null(engine.CurrentVoiceId);
+        Assert.Null(manager.GetActiveProfile());
+        Assert.Null(manager.DefaultVoiceId);
+    }
+
+    [Fact]
+    public async Task VoiceManager_ApplyProfileWithUnverifiedVoiceThrowsWithoutPersisting()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var engine = new FakeEngine("local", false, false,
+            voices: new[]
+            {
+                new SpeechVoice("voz-red", "Red", "es-ES", "Red", false,
+                    EngineId: "local", IsInstalled: true, IsDownloaded: false, RequiresInternet: true)
+            });
+        var manager = new VoiceManager(store);
+        manager.RegisterEngine(engine);
+        var profile = new VoiceProfile("p1", "Principal", "voz-red", "local", 1.0, 1.0, 1.0);
+        manager.SaveProfile(profile);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            manager.ApplyProfileAsync(profile));
+
+        Assert.Null(engine.CurrentVoiceId);
+        Assert.Null(manager.GetActiveProfile());
+        Assert.Null(manager.DefaultVoiceId);
+    }
+
+    [Fact]
+    public async Task VoiceManager_ProbeTimeoutIsUnknownNotVerificationFailed()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var engine = new FakeEngine("local", false, true,
+            synthesisDelay: TimeSpan.FromSeconds(5));
+        var manager = new VoiceManager(store) { ProbeTimeout = TimeSpan.FromMilliseconds(100) };
+        manager.RegisterEngine(engine);
+
+        var voices = await manager.GetVoicesAsync();
+
+        var voice = Assert.Single(voices);
+        Assert.Equal(VoiceAvailabilityState.Unknown, voice.State);
+        Assert.False(voice.IsAvailableOffline);
+    }
+
+    [Theory]
+    [InlineData(double.NaN, 1.0, 1.0)]
+    [InlineData(1.0, double.NaN, 1.0)]
+    [InlineData(1.0, 1.0, double.NaN)]
+    public void VoiceManager_SaveProfileRejectsNonFiniteParameters(double rate, double volume, double pitch)
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+
+        Assert.Throws<ArgumentException>(() =>
+            manager.SaveProfile(new VoiceProfile("p1", "Principal", "voz", "local", rate, volume, pitch)));
+        Assert.Empty(manager.GetProfiles());
+    }
+
+    [Fact]
+    public void LocalStore_CorruptDatabaseIsQuarantinedAndRecreated()
+    {
+        var path = TempFile(".db");
+        var directory = Path.GetDirectoryName(path)!;
+        var name = Path.GetFileName(path);
+        try
+        {
+            File.WriteAllText(path, "esto no es una base de datos SQLite en absoluto");
+
+            using var store = new LocalStore(path);
+            store.SetSetting("clave", 42);
+
+            Assert.Equal(42, store.GetSetting<int>("clave"));
+            Assert.NotEmpty(Directory.GetFiles(directory, name + ".corrupt-*"));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+            foreach (var quarantined in Directory.GetFiles(directory, name + ".corrupt-*"))
+                File.Delete(quarantined);
+        }
+    }
+
+    [Fact]
+    public void LocalStore_SchemaVersionIsStampedAndReopenPreservesData()
+    {
+        var path = TempFile(".db");
+        try
+        {
+            using (var store = new LocalStore(path))
+            {
+                store.SetSetting("clave", "valor");
+                store.SaveProfile(new VoiceProfile("p1", "Principal", "v-local", "local", 1.0, 1.0, 1.0));
+            }
+
+            using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}"))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "PRAGMA user_version;";
+                Assert.Equal(1, Convert.ToInt32(command.ExecuteScalar()));
+            }
+
+            // Reabrir ejecuta el versionado otra vez: debe ser idempotente.
+            using var reopened = new LocalStore(path);
+            Assert.Equal("valor", reopened.GetSetting<string>("clave"));
+            Assert.Single(reopened.GetProfiles());
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void LocalStore_GetProfilesSkipsCorruptRows()
+    {
+        var path = TempFile(".db");
+        try
+        {
+            using (var store = new LocalStore(path))
+            {
+                store.SaveProfile(new VoiceProfile("p1", "Principal", "v-local", "local", 1.0, 1.0, 1.0));
+
+                using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}");
+                connection.Open();
+                using var command = connection.CreateCommand();
+                // Rate no numérico en una columna REAL: SQLite lo guarda como
+                // texto (y GetDouble devolvería 0 en silencio): esa fila debe
+                // descartarse sin afectar a las demás.
+                command.CommandText =
+                    "INSERT INTO VoiceProfiles(Id, Name, VoiceId, EngineId, Rate, Volume, Pitch) " +
+                    "VALUES('bad', 'Malo', 'v', 'local', 'no-es-un-numero', 1.0, 1.0);";
+                command.ExecuteNonQuery();
+            }
+
+            using var reopened = new LocalStore(path);
+            var profiles = reopened.GetProfiles();
+            Assert.Single(profiles);
+            Assert.Equal("p1", profiles[0].Id);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_CancellationDuringExtractionStopsWork()
+    {
+        // Cancelación a mitad de la extracción RTF (no antes de empezar): el
+        // token debe llegar al bucle del extractor y detener el trabajo, no
+        // solo cancelar la espera del llamador.
+        var path = TempFile(".rtf");
+        try
+        {
+            await File.WriteAllTextAsync(path,
+                "{\\rtf1\\ansi " + new string('a', 20_000_000) + "}");
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                DocumentImporter.ImportAsync(path, cts.Token));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void VoiceManager_SaveProfileRejectsIncompleteData()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+
+        Assert.Throws<ArgumentException>(() =>
+            manager.SaveProfile(new VoiceProfile("p1", "Principal", "", "local", 1.0, 1.0, 1.0)));
+        Assert.Empty(manager.GetProfiles());
+    }
+
+    [Fact]
+    public void VoiceManager_DeleteProfileRemovesItAndClearsActive()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        manager.SaveProfile(new VoiceProfile("p1", "Principal", "voz", "local", 1.0, 1.0, 1.0));
+        manager.SaveProfile(new VoiceProfile("p2", "Secundario", "voz2", "local", 1.0, 1.0, 1.0));
+        store.SetSetting("ActiveProfileId", "p1");
+
+        Assert.True(manager.DeleteProfile("p1"));
+        Assert.False(manager.DeleteProfile("p1"));
+
+        Assert.Single(manager.GetProfiles());
+        Assert.Null(manager.GetActiveProfile());
+    }
+
+    [Fact]
+    public void VoiceManager_DuplicateProfileCreatesIndependentCopy()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        manager.SaveProfile(new VoiceProfile("p1", "Principal", "voz", "local", 1.2, 0.8, 1.1));
+
+        var copy = manager.DuplicateProfile("p1");
+
+        Assert.NotNull(copy);
+        Assert.NotEqual("p1", copy!.Id);
+        Assert.Equal("Principal (copia)", copy.Name);
+        Assert.Equal("voz", copy.VoiceId);
+        Assert.Equal(2, manager.GetProfiles().Count);
+        Assert.Null(manager.DuplicateProfile("inexistente"));
+    }
+
+    [Fact]
+    public void VoiceManager_ProfilesSurviveStoreReopen()
+    {
+        var path = TempFile(".db");
+        using (var store = new LocalStore(path))
+        {
+            new VoiceManager(store).SaveProfile(
+                new VoiceProfile("p1", "Principal", "voz", "local", 1.1, 0.9, 1.0));
+        }
+
+        using var reopened = new LocalStore(path);
+        var profile = Assert.Single(new VoiceManager(reopened).GetProfiles());
+        Assert.Equal("Principal", profile.Name);
+        Assert.Equal(1.1, profile.Rate);
     }
 
     // ---- PROMPT 02: registro, descubrimiento, verificación y selección ----

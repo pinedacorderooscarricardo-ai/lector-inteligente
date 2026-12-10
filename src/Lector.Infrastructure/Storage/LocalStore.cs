@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Text.Json;
+using Lector.Shared.Models;
 
 namespace Lector.Infrastructure.Storage;
 
@@ -6,11 +8,16 @@ namespace Lector.Infrastructure.Storage;
 public sealed class LocalStore : IDisposable
 {
     private const int BusyTimeoutMilliseconds = 5_000;
+    // Esquema actual (v1: Settings/Documents/VoiceProfiles tal como se crean).
+    // Subir la versión exige una migración explícita e idempotente en Initialize.
+    private const int CurrentSchemaVersion = 1;
     private readonly string _connectionString;
+    private readonly string _databasePath;
 
     public LocalStore(string databasePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+        _databasePath = databasePath;
         var directory = Path.GetDirectoryName(databasePath);
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
@@ -24,7 +31,47 @@ public sealed class LocalStore : IDisposable
             // en lugar de fallar de inmediato con "database is locked".
             DefaultTimeout = BusyTimeoutMilliseconds / 1000
         }.ToString();
-        Initialize();
+
+        try
+        {
+            Initialize();
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            // Una base corrupta (archivo truncado, escritura interrumpida) no
+            // debe impedir arrancar: se pone en cuarentena —no se borra— y se
+            // crea una vacía. Si no se puede apartar (p. ej. bloqueada por otro
+            // proceso), el error original se propaga tal cual.
+            Trace.WriteLine($"LocalStore: {ex.Message} Se intentará recuperar la base de datos.");
+            if (!TryQuarantineCorruptDatabase())
+                throw;
+            Initialize();
+        }
+    }
+
+    private bool TryQuarantineCorruptDatabase()
+    {
+        try
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss");
+            var moved = false;
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            {
+                var source = _databasePath + suffix;
+                if (!File.Exists(source))
+                    continue;
+                File.Move(source, $"{_databasePath}.corrupt-{stamp}{suffix}", overwrite: false);
+                moved = suffix.Length == 0;
+            }
+
+            return moved;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Trace.WriteLine($"LocalStore: no se pudo apartar la base corrupta: {ex.Message}");
+            return false;
+        }
     }
 
     /// <summary>
@@ -77,6 +124,18 @@ public sealed class LocalStore : IDisposable
             );
             """;
         command.ExecuteNonQuery();
+
+        // Versionado mínimo e idempotente: una base anterior a 1 se marca como
+        // v1 sin tocar sus datos; reabrirla no cambia nada más.
+        using var versionProbe = connection.CreateCommand();
+        versionProbe.CommandText = "PRAGMA user_version;";
+        var version = Convert.ToInt32(versionProbe.ExecuteScalar());
+        if (version < CurrentSchemaVersion)
+        {
+            using var versionSet = connection.CreateCommand();
+            versionSet.CommandText = $"PRAGMA user_version={CurrentSchemaVersion};";
+            versionSet.ExecuteNonQuery();
+        }
     }
 
     // value admite null porque IPreferencesStore.SetAsync<T> no restringe T:
@@ -211,9 +270,52 @@ public sealed class LocalStore : IDisposable
         using var reader = command.ExecuteReader();
         var result = new List<VoiceProfile>();
         while (reader.Read())
-            result.Add(new VoiceProfile(reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                reader.GetString(3), reader.GetDouble(4), reader.GetDouble(5), reader.GetDouble(6)));
+        {
+            // Validación por tipo almacenado, no solo por excepción: en SQLite
+            // una afinidad REAL puede guardar texto, y GetDouble sobre ese
+            // texto devuelve 0 en silencio en vez de lanzar. Una fila corrupta
+            // (NULL, texto donde va un número, NaN) se descarta sola sin
+            // impedir cargar el resto de perfiles ni arrancar la aplicación.
+            if (reader.GetValue(0) is not string id ||
+                reader.GetValue(1) is not string name ||
+                reader.GetValue(2) is not string voiceId ||
+                reader.GetValue(3) is not string engineId ||
+                !TryReadFiniteDouble(reader, 4, out var rate) ||
+                !TryReadFiniteDouble(reader, 5, out var volume) ||
+                !TryReadFiniteDouble(reader, 6, out var pitch))
+            {
+                Debug.WriteLine("LocalStore.GetProfiles: fila con tipos inesperados descartada.");
+                continue;
+            }
+
+            result.Add(new VoiceProfile(id, name, voiceId, engineId, rate, volume, pitch));
+        }
         return result;
+    }
+
+    private static bool TryReadFiniteDouble(Microsoft.Data.Sqlite.SqliteDataReader reader, int ordinal, out double value)
+    {
+        switch (reader.GetValue(ordinal))
+        {
+            case double d when double.IsFinite(d):
+                value = d;
+                return true;
+            case long l:
+                value = l;
+                return true;
+            case int i:
+                value = i;
+                return true;
+            default:
+                value = 0;
+                return false;
+        }
+    }
+
+    public void DeleteProfile(string profileId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
+        Execute("DELETE FROM VoiceProfiles WHERE Id=$id", ("$id", profileId));
     }
 
     private void Execute(string sql, params (string Name, object? Value)[] parameters)
@@ -235,6 +337,3 @@ public sealed class LocalStore : IDisposable
 }
 
 public sealed record DocumentRecord(long Id, string Path, string Title, int LastPosition, string AddedAt);
-
-public sealed record VoiceProfile(string Id, string Name, string VoiceId, string EngineId,
-    double Rate, double Volume, double Pitch);

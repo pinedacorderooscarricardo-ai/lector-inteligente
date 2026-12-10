@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Xml.Linq;
 using Lector.Core.Abstractions;
 using Lector.Core.Reading;
 using Lector.Shared.Models;
@@ -13,7 +14,9 @@ public class LayerBoundariesTests
         "Lector.Infrastructure", "Lector.App", "Lector.Cli",
         "Lector.Infrastructure.Tests", "Lector.Cli.Tests",
         "Microsoft.Maui", "WinRT", "Microsoft.Windows",
-        "System.Speech", "Windows", "Android"
+        "System.Speech", "Windows", "Android",
+        // Hosting/plataforma: Core es lógica pura y no debe arrastrarlos.
+        "Microsoft.Extensions", "Microsoft.AspNetCore", "Microsoft.Data.Sqlite", "SQLitePCL"
     };
 
     [Fact]
@@ -56,5 +59,101 @@ public class LayerBoundariesTests
         Assert.NotEmpty(methods);
         Assert.All(methods, method => Assert.True(method.IsAbstract,
             $"{method.Name} tiene implementacion por defecto en ICodeReadingEngine."));
+    }
+
+    [Fact]
+    public void CoreAndShared_ProjectsDeclareNoPackageReferences()
+    {
+        var root = FindRepositoryRoot();
+
+        Assert.Empty(ReadPackageReferences(Path.Combine(root, "src", "Lector.Core", "Lector.Core.csproj")));
+        Assert.Empty(ReadPackageReferences(Path.Combine(root, "src", "Lector.Shared", "Lector.Shared.csproj")));
+    }
+
+    [Fact]
+    public void SourceProjects_FollowTheLayerDirection()
+    {
+        var root = FindRepositoryRoot();
+
+        Assert.Empty(ReadProjectReferences(Path.Combine(root, "src", "Lector.Shared", "Lector.Shared.csproj")));
+        Assert.Equal(new[] { "Lector.Shared" },
+            ReadProjectReferences(Path.Combine(root, "src", "Lector.Core", "Lector.Core.csproj")));
+        Assert.Equal(new[] { "Lector.Core", "Lector.Shared" },
+            ReadProjectReferences(Path.Combine(root, "src", "Lector.Infrastructure", "Lector.Infrastructure.csproj")));
+
+        var app = ReadProjectReferences(Path.Combine(root, "src", "Lector.App", "Lector.App.csproj"));
+        Assert.Contains("Lector.Core", app);
+        Assert.Contains("Lector.Infrastructure", app);
+        Assert.Contains("Lector.Shared", app);
+        Assert.DoesNotContain("Lector.Cli", app);
+
+        var cli = ReadProjectReferences(Path.Combine(root, "src", "Lector.Cli", "Lector.Cli.csproj"));
+        Assert.Contains("Lector.Core", cli);
+        Assert.Contains("Lector.Infrastructure", cli);
+        Assert.Contains("Lector.Shared", cli);
+        Assert.DoesNotContain("Lector.App", cli);
+    }
+
+    [Fact]
+    public void TestProjects_DeclareDirectReferencesToTheProjectsTheyUse()
+    {
+        var root = FindRepositoryRoot();
+
+        Assert.Contains("Lector.Shared",
+            ReadProjectReferences(Path.Combine(root, "tests", "Lector.Core.Tests", "Lector.Core.Tests.csproj")));
+
+        var infrastructure = ReadProjectReferences(
+            Path.Combine(root, "tests", "Lector.Infrastructure.Tests", "Lector.Infrastructure.Tests.csproj"));
+        Assert.Contains("Lector.Infrastructure", infrastructure);
+        Assert.Contains("Lector.Core", infrastructure);
+        Assert.Contains("Lector.Shared", infrastructure);
+
+        var cli = ReadProjectReferences(
+            Path.Combine(root, "tests", "Lector.Cli.Tests", "Lector.Cli.Tests.csproj"));
+        Assert.Contains("Lector.Cli", cli);
+        Assert.Contains("Lector.Core", cli);
+        Assert.Contains("Lector.Shared", cli);
+
+        var app = ReadProjectReferences(
+            Path.Combine(root, "tests", "Lector.App.Tests", "Lector.App.Tests.csproj"));
+        Assert.Contains("Lector.Core", app);
+        Assert.Contains("Lector.Infrastructure", app);
+        Assert.Contains("Lector.Shared", app);
+    }
+
+    /// <summary>Sube desde el directorio de la suite hasta la solución.</summary>
+    private static string FindRepositoryRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "LectorInteligente.sln")))
+                return dir.FullName;
+        }
+
+        throw new InvalidOperationException(
+            $"No se encontró LectorInteligente.sln partiendo de {AppContext.BaseDirectory}.");
+    }
+
+    private static string[] ReadProjectReferences(string csprojPath) =>
+        ReadItems(csprojPath, "ProjectReference")
+            .Select(path => Path.GetFileNameWithoutExtension(path.Replace('\\', '/')))
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+
+    private static string[] ReadPackageReferences(string csprojPath) =>
+        ReadItems(csprojPath, "PackageReference")
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+
+    private static string[] ReadItems(string csprojPath, string itemName)
+    {
+        Assert.True(File.Exists(csprojPath), $"No existe el proyecto: {csprojPath}");
+
+        return XDocument.Load(csprojPath).Descendants()
+            .Where(element => element.Name.LocalName == itemName)
+            .Select(element => (string?)element.Attribute("Include"))
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(value => value!)
+            .ToArray();
     }
 }

@@ -18,7 +18,7 @@ public sealed class WindowsAudioOutput : IAudioOutput
     private TaskCompletionSource? _ended;
     private MemoryStream? _ownedBuffer;
     private MediaSource? _currentSource;
-    private bool _disposed;
+    private int _disposed;
     private bool _pausedByUs;
     private long _prepareTicks;
     private long _startTicks;
@@ -77,7 +77,7 @@ public sealed class WindowsAudioOutput : IAudioOutput
 
     public async Task PlayAsync(Stream audio, CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -95,15 +95,18 @@ public sealed class WindowsAudioOutput : IAudioOutput
             }
             memory.Position = 0;
 
-            var prepareClock = Stopwatch.StartNew();
-            var source = MediaSource.CreateFromStream(memory.AsRandomAccessStream(), "audio/wav");
-            _player.Source = source;
-            _currentSource = source;
-            prepareClock.Stop();
-            Interlocked.Exchange(ref _prepareTicks, prepareClock.ElapsedTicks);
-
+            // El TCS de fin se crea ANTES de asignar la fuente: un MediaFailed
+            // al abrirla encontraba antes _ended a null (el anterior completado
+            // por StopInternal) y su error se perdía, colgando PlayAsync.
             Interlocked.Exchange(ref _ended,
                 new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
+            var prepareClock = Stopwatch.StartNew();
+            var source = MediaSource.CreateFromStream(memory.AsRandomAccessStream(), "audio/wav");
+            _currentSource = source;
+            _player.Source = source;
+            prepareClock.Stop();
+            Interlocked.Exchange(ref _prepareTicks, prepareClock.ElapsedTicks);
             using var registration = ct.Register(Complete);
             var startClock = Stopwatch.StartNew();
             _player.Play();
@@ -113,7 +116,7 @@ public sealed class WindowsAudioOutput : IAudioOutput
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateSafe();
         }
     }
 
@@ -128,7 +131,14 @@ public sealed class WindowsAudioOutput : IAudioOutput
         if (!session.CanPause)
             throw new InvalidOperationException("El reproductor de Windows no pudo pausar la reproducción en curso.");
         _player.Pause();
-        _pausedByUs = true;
+        // Verificación real (como en Android): si el fragmento terminó en la
+        // ventana de la pausa, no hay nada pausado que reanudar después — la
+        // marca _pausedByUs a ciegas podía replayar una fuente acabada.
+        var after = _player.PlaybackSession.PlaybackState;
+        if (after == MediaPlaybackState.Paused)
+            _pausedByUs = true;
+        else if (after != MediaPlaybackState.None)
+            throw new InvalidOperationException("El reproductor de Windows no pudo pausar la reproducción en curso.");
         return Task.CompletedTask;
     }
 
@@ -143,6 +153,10 @@ public sealed class WindowsAudioOutput : IAudioOutput
         // motor conservaría Paused y un reintento debe volver a intentarlo aquí
         // (igual que en Android), no dar por reanudado un reproductor callado.
         _player.Play();
+        // Sin fuente/playback no hay nada que reanude: se conserva la marca
+        // para que el motor mantenga Paused y pueda reintentar.
+        if (_player.PlaybackSession.PlaybackState == MediaPlaybackState.None)
+            throw new InvalidOperationException("El reproductor de Windows no pudo reanudar la reproducción en curso.");
         _pausedByUs = false;
         return Task.CompletedTask;
     }
@@ -159,8 +173,14 @@ public sealed class WindowsAudioOutput : IAudioOutput
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateSafe();
         }
+    }
+
+    private void ReleaseGateSafe()
+    {
+        try { _gate.Release(); }
+        catch (ObjectDisposedException) { /* Dispose ya liberó la compuerta */ }
     }
 
     private void StopInternal()
@@ -214,8 +234,9 @@ public sealed class WindowsAudioOutput : IAudioOutput
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
+        // Idempotente y atómico: dos llamadas concurrentes no deben detener ni
+        // liberar el reproductor dos veces.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
         _player.Dispose();
         _gate.Dispose();

@@ -8,7 +8,6 @@ using Lector.Core.Reading;
 using Lector.Core.Speech;
 using Lector.Core.TextProcessing;
 using Lector.Infrastructure.Composition;
-using Lector.Infrastructure.Storage;
 using Lector.Shared.Enums;
 using Lector.Shared.Errors;
 using Lector.Shared.Models;
@@ -27,7 +26,8 @@ internal static class Program
     private static DirectSpeechPlaybackEngine _playback = null!;
     private static PlaybackSession _session = null!;
     private static ReadingCoordinator _coordinator = null!;
-    private static LocalStore? _store;
+    // Dueño del almacén SQLite y de los servicios comunes del composition root.
+    private static LectorServices? _services;
     private static IVoiceCatalog _voiceCatalog = null!;
     private static IDocumentImportService _documentImportService = null!;
     private static readonly CliPlaybackCoordinator PlaybackCoordinator = new();
@@ -38,6 +38,16 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        // La síntesis usa SAPI 5 (System.Speech), disponible solo en Windows. El TFM
+        // sigue siendo net10.0 para que el proyecto compile y sus pruebas corran en
+        // cualquier SO; el guard evita un fallo opaco al ejecutar en otra plataforma.
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.Error.WriteLine(
+                "Lector Inteligente (CLI) usa la voz SAPI de Windows y solo puede ejecutarse en Windows.");
+            return 1;
+        }
+
         try
         {
             ConfigureConsole();
@@ -65,7 +75,12 @@ internal static class Program
                     await PlaybackCoordinator.StopAsync(() => _playback.StopAsync()).ConfigureAwait(false);
                 await _playback.DisposeAsync().ConfigureAwait(false);
             }
-            _store?.Dispose();
+            // El reproductor ya no libera sus dependencias inyectadas: el composition
+            // root de la CLI es el único dueño del motor SAPI y lo libera al final.
+            if (_engine is not null)
+                await _engine.DisposeAsync().ConfigureAwait(false);
+            // LectorServices posee el almacén SQLite y su cola de escritura.
+            _services?.Dispose();
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         }
     }
@@ -89,11 +104,10 @@ internal static class Program
 
         var dbPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Lector", "lector.db");
-        var services = LectorComposition.Create(dbPath, _engine, _playback);
-        _store = services.Store;
-        _voiceCatalog = services.VoiceCatalog;
-        _documentImportService = services.Documents;
-        _coordinator = services.Reading;
+        _services = LectorComposition.Create(dbPath, _engine, _playback);
+        _voiceCatalog = _services.VoiceCatalog;
+        _documentImportService = _services.Documents;
+        _coordinator = _services.Reading;
         _session = new PlaybackSession(_playback, Console.Out, TimeSpan.FromMinutes(30));
     }
 

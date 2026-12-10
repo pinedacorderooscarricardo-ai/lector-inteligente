@@ -56,6 +56,44 @@ public class PlaybackSessionTests
     }
 
     [Fact]
+    public async Task PlayAsync_Error_IsTreatedAsFinalState()
+    {
+        // Error es el equivalente semántico de Failed: la sesión debe cerrarse igual.
+        var playback = new FakePlayback();
+        playback.OnPlay = (_, _) =>
+        {
+            playback.Raise(new PlaybackStatus(PlaybackState.Preparing, 0, 2, 0, null));
+            playback.Raise(new PlaybackStatus(PlaybackState.Error, 0, 2, 0, null, "fallo del motor"));
+            return Task.CompletedTask;
+        };
+        var output = new StringWriter();
+        var session = new PlaybackSession(playback, output, TimeSpan.FromSeconds(5));
+
+        var result = await session.PlayAsync(new PlaybackRequest("hola"));
+
+        Assert.Equal(PlaybackState.Error, result);
+        Assert.Contains("finalizada: Error", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, playback.StatusSubscribers);
+    }
+
+    [Fact]
+    public async Task PlayAsync_WithEmptyText_ReturnsIdleWithoutWaitingForTimeout()
+    {
+        // Sin fragmentos el motor solo publica Idle y no arranca nada: la
+        // sesión debe devolver el control enseguida, no al vencer el timeout.
+        var playback = new FakePlayback();
+        var output = new StringWriter();
+        var session = new PlaybackSession(playback, output, TimeSpan.FromSeconds(30));
+
+        var result = await session.PlayAsync(new PlaybackRequest(""));
+
+        Assert.Equal(PlaybackState.Idle, result);
+        Assert.Contains("Idle", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, playback.StopCalls);
+        Assert.Equal(0, playback.StatusSubscribers);
+    }
+
+    [Fact]
     public async Task PlayAsync_OnTimeout_StopsPlaybackAndReports()
     {
         var playback = new FakePlayback();

@@ -151,8 +151,17 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 await _pauseGate.WaitAsync(ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
 
+                // Igual que en el motor con búfer: una pausa que cierre la
+                // compuerta tras la espera no debe invertirse a Playing.
+                while (_pauseGate.IsClosed)
+                {
+                    await _pauseGate.WaitAsync(ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                }
+
                 var segment = segments[i];
-                Transition(generation, PlaybackState.Playing, segment.Text, i, segments.Count);
+                if (_states.StateOf(generation) != PlaybackState.Paused)
+                    Transition(generation, PlaybackState.Playing, segment.Text, i, segments.Count);
 
                 var spoken = new SpeechRequest(segment.Text, request.VoiceId, request.Rate,
                     request.Volume, request.Pitch, request.Culture).Validate();
@@ -185,13 +194,13 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             ct.ThrowIfCancellationRequested();
 
             var (text, current, total) = Snapshot();
-            // Una pausa diferida sobre el último fragmento deja el estado en Paused:
-            // se cierra antes de publicar el resultado para no perder la finalización.
-            if (_states.StateOf(generation) == PlaybackState.Paused)
-                _states.TryTransition(generation, PlaybackState.Playing);
-
-            Transition(generation, failed ? PlaybackState.Failed : PlaybackState.Completed,
-                failed ? text : string.Empty, current, total);
+            // Cierre atómico desde Paused: el puente Paused→Playing→Completed
+            // perdía el estado terminal si una pausa aterrizaba entre pasos.
+            var target = failed ? PlaybackState.Failed : PlaybackState.Completed;
+            if (_states.TryFinish(generation, target))
+                Publish(target, failed ? text : string.Empty, current, total);
+            else
+                Transition(generation, target, failed ? text : string.Empty, current, total);
         }
         catch (OperationCanceledException)
         {
@@ -380,7 +389,9 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
-        await _engine.DisposeAsync().ConfigureAwait(false);
+
+        // El motor inyectado pertenece al composition root (contenedor MAUI o CLI):
+        // el reproductor solo libera lo que creó él mismo.
         _sessionGate.Dispose();
     }
 }

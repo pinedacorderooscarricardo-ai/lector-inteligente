@@ -23,13 +23,15 @@ internal static partial class PdfTextExtractor
     private static readonly string[] Operators =
         { "Tj", "Td", "TD", "Tm", "T*", "'", "\"", "Tf" };
 
-    public static string Extract(byte[] pdf, ImportBudget budget)
+    public static string Extract(byte[] pdf, ImportBudget budget, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var raw = Encoding.Latin1.GetString(pdf);
         var fontMaps = BuildFontMaps(raw);
         var sb = new BudgetStringBuilder(budget);
         foreach (var (objectNumber, stream, dict) in EnumerateStreams(raw, pdf))
         {
+            ct.ThrowIfCancellationRequested();
             if (objectNumber is int number && fontMaps.CMapObjects.Contains(number))
                 continue;
             if (NonContentStreamPattern().IsMatch(dict))
@@ -49,7 +51,7 @@ internal static partial class PdfTextExtractor
                 text.Contains("CIDInit", StringComparison.Ordinal))
                 continue;
 
-            ParseContent(text, sb, fontMaps.ByResource);
+            ParseContent(text, sb, fontMaps.ByResource, ct);
         }
         return Normalize(sb.ToString());
     }
@@ -138,7 +140,7 @@ internal static partial class PdfTextExtractor
     }
 
     private static void ParseContent(string content, BudgetStringBuilder sb,
-        IReadOnlyDictionary<string, PdfCMap> fontMaps)
+        IReadOnlyDictionary<string, PdfCMap> fontMaps, CancellationToken ct)
     {
         // Escaneo manual en lugar de regex: los cuantificadores ambiguos de
         // '[' ... ']' y '(' ... ')' tenían backtracking cuadrático con flujos
@@ -147,6 +149,7 @@ internal static partial class PdfTextExtractor
         PdfCMap? currentMap = null;
         foreach (var (kind, value) in ScanContent(content))
         {
+            ct.ThrowIfCancellationRequested();
             switch (kind)
             {
                 case "name":

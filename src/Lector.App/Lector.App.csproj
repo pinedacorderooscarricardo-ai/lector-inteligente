@@ -18,6 +18,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Lector.Core\Lector.Core.csproj" />
     <ProjectReference Include="..\Lector.Infrastructure\Lector.Infrastructure.csproj" />
+    <!-- La UI y los modelos compartidos se usan directamente (enums, modelos y errores). -->
+    <ProjectReference Include="..\Lector.Shared\Lector.Shared.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- Recursos de marca que el manifiesto de Android y el paquete de Windows esperan. -->

@@ -11,8 +11,13 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
+    <!-- Las pruebas cierran el pool de SQLite directamente; antes llegaba por Infrastructure. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lector.Infrastructure\Lector.Infrastructure.csproj" />
+    <!-- Las pruebas usan contratos de Core y modelos de Shared directamente. -->
+    <ProjectReference Include="..\..\src\Lector.Core\Lector.Core.csproj" />
+    <ProjectReference Include="..\..\src\Lector.Shared\Lector.Shared.csproj" />
   </ItemGroup>
 </Project>

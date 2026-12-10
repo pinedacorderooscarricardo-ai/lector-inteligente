@@ -15,6 +15,10 @@ namespace Lector.Core.TextProcessing;
 /// </summary>
 public sealed class TextProcessor : ITextProcessor
 {
+    // Regex con timeout: el texto puede venir de documentos no confiables.
+    private static readonly Regex LineBreakRun = new(@"\n+", RegexOptions.None, RegexSafety.Timeout);
+    private static readonly Regex WhitespaceRun = new(@"[^\S\n]+", RegexOptions.None, RegexSafety.Timeout);
+
     private readonly IEmojiProcessor _emojiProcessor;
     private readonly INumberProcessor _numberProcessor;
     private readonly ISymbolProcessor _symbolProcessor;
@@ -78,7 +82,15 @@ public sealed class TextProcessor : ITextProcessor
         var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
 
         if (!options.PreserveParagraphPauses)
-            return Regex.Replace(normalized, @"\n+", " ");
+        {
+            try { return LineBreakRun.Replace(normalized, " "); }
+            catch (RegexMatchTimeoutException ex)
+            {
+                // Fallback seguro: se conserva el texto con sus saltos originales.
+                RegexSafety.Report(ex, nameof(TextProcessor));
+                return normalized;
+            }
+        }
 
         var sb = new StringBuilder(normalized.Length);
         for (var i = 0; i < normalized.Length; i++)
@@ -130,8 +142,17 @@ public sealed class TextProcessor : ITextProcessor
             var pattern = BuildWordPattern(key);
             // El valor es texto literal: como replacement string, '$' tendría
             // significado especial ($&, $1, $$) y podría incluso lanzar excepción.
-            working = Regex.Replace(working, pattern, _ => value,
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            try
+            {
+                working = Regex.Replace(working, pattern, _ => value,
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexSafety.Timeout);
+            }
+            catch (RegexMatchTimeoutException ex)
+            {
+                // Regla descartada: se conserva el texto tal como estaba.
+                RegexSafety.Report(ex, $"{nameof(TextProcessor)}:{key}");
+                continue;
+            }
             notes.Add(new ProcessingNote("CUSTOM", $"Pronunciación personalizada aplicada: {key}."));
         }
         return working;
@@ -147,6 +168,13 @@ public sealed class TextProcessor : ITextProcessor
 
     private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
-    private static string CollapseWhitespace(string text) =>
-        Regex.Replace(text, @"[^\S\n]+", " ").Trim();
+    private static string CollapseWhitespace(string text)
+    {
+        try { return WhitespaceRun.Replace(text, " ").Trim(); }
+        catch (RegexMatchTimeoutException ex)
+        {
+            RegexSafety.Report(ex, nameof(TextProcessor));
+            return text.Trim();
+        }
+    }
 }

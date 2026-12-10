@@ -126,8 +126,8 @@ public static partial class LanguageDetector
         AddExtension(board, fileName);
 
         var firstLine = SampleFirstLine(sample);
-        var shebang = ShebangPattern().Match(firstLine);
-        if (shebang.Success)
+        var shebang = ShebangPattern().MatchSafe(firstLine);
+        if (shebang is { Success: true })
         {
             var interpreter = shebang.Groups["cmd"].Value;
             var id = interpreter switch
@@ -147,39 +147,39 @@ public static partial class LanguageDetector
         }
 
         // Datos y marcadores: evidencias fuertes y casi exclusivas.
-        if (XmlDeclarationPattern().IsMatch(sample)) board.Add("xml", 0.95, DetectionSource.Syntax);
-        if (PhpOpenPattern().IsMatch(sample)) board.Add("php", 0.95, DetectionSource.Syntax);
-        if (HtmlDoctypePattern().IsMatch(sample)) board.Add("html", 0.95, DetectionSource.Syntax);
-        if (JsonPairPattern().IsMatch(sample)) board.Add("json", 0.55, DetectionSource.Pattern);
-        if (SqlStatementPattern().IsMatch(sample)) board.Add("sql", 0.70, DetectionSource.Syntax);
+        if (XmlDeclarationPattern().IsMatchSafe(sample)) board.Add("xml", 0.95, DetectionSource.Syntax);
+        if (PhpOpenPattern().IsMatchSafe(sample)) board.Add("php", 0.95, DetectionSource.Syntax);
+        if (HtmlDoctypePattern().IsMatchSafe(sample)) board.Add("html", 0.95, DetectionSource.Syntax);
+        if (JsonPairPattern().IsMatchSafe(sample)) board.Add("json", 0.55, DetectionSource.Pattern);
+        if (SqlStatementPattern().IsMatchSafe(sample)) board.Add("sql", 0.70, DetectionSource.Syntax);
         AddWords(board, sample, SqlWords, "sql", 0.11, 0.44);
 
         // Python.
-        if (PythonDefPattern().IsMatch(sample)) board.Add("python", 0.75, DetectionSource.Syntax);
-        if (PythonImportPattern().IsMatch(sample)) board.Add("python", 0.45, DetectionSource.Syntax);
-        if (PythonContextPattern().IsMatch(sample)) board.Add("python", 0.35, DetectionSource.Context);
+        if (PythonDefPattern().IsMatchSafe(sample)) board.Add("python", 0.75, DetectionSource.Syntax);
+        if (PythonImportPattern().IsMatchSafe(sample)) board.Add("python", 0.45, DetectionSource.Syntax);
+        if (PythonContextPattern().IsMatchSafe(sample)) board.Add("python", 0.35, DetectionSource.Context);
         AddWords(board, sample, PythonWords, "python", 0.10, 0.40);
 
         // C# / Java.
-        if (CSharpPattern().IsMatch(sample)) board.Add("csharp", 0.75, DetectionSource.Syntax);
-        if (JavaPattern().IsMatch(sample)) board.Add("java", 0.75, DetectionSource.Syntax);
+        if (CSharpPattern().IsMatchSafe(sample)) board.Add("csharp", 0.75, DetectionSource.Syntax);
+        if (JavaPattern().IsMatchSafe(sample)) board.Add("java", 0.75, DetectionSource.Syntax);
         AddWords(board, sample, CSharpWords, "csharp", 0.09, 0.36);
         AddWords(board, sample, JavaWords, "java", 0.09, 0.36);
 
         // C y C++ comparten directivas; las señales específicas rompen el empate.
-        if (CommonCPattern().IsMatch(sample))
+        if (CommonCPattern().IsMatchSafe(sample))
         {
             board.Add("c", 0.42, DetectionSource.Syntax);
             board.Add("cpp", 0.42, DetectionSource.Syntax);
         }
-        if (CppPattern().IsMatch(sample)) board.Add("cpp", 0.55, DetectionSource.Context);
-        if (CPattern().IsMatch(sample)) board.Add("c", 0.50, DetectionSource.Context);
+        if (CppPattern().IsMatchSafe(sample)) board.Add("cpp", 0.55, DetectionSource.Context);
+        if (CPattern().IsMatchSafe(sample)) board.Add("c", 0.50, DetectionSource.Context);
         AddWords(board, sample, CLikeWords, "c", 0.07, 0.28);
         AddWords(board, sample, CppWords, "cpp", 0.08, 0.32);
 
         // JavaScript / TypeScript.
-        if (JavaScriptPattern().IsMatch(sample)) board.Add("javascript", 0.65, DetectionSource.Syntax);
-        if (TypeScriptPattern().IsMatch(sample)) board.Add("typescript", 0.70, DetectionSource.Syntax);
+        if (JavaScriptPattern().IsMatchSafe(sample)) board.Add("javascript", 0.65, DetectionSource.Syntax);
+        if (TypeScriptPattern().IsMatchSafe(sample)) board.Add("typescript", 0.70, DetectionSource.Syntax);
         AddWords(board, sample, JsWords, "javascript", 0.09, 0.36);
         AddWords(board, sample, TsWords, "typescript", 0.11, 0.44);
 
@@ -189,14 +189,14 @@ public static partial class LanguageDetector
             board.Add("json", 0.45, DetectionSource.Pattern);
 
         // CSS y marcado.
-        if (CssRulePattern().IsMatch(sample) || CssSelectorBracePattern().IsMatch(sample)) board.Add("css", 0.55, DetectionSource.Pattern);
-        if (CssAtPattern().IsMatch(sample)) board.Add("css", 0.55, DetectionSource.Syntax);
+        if (CssRulePattern().IsMatchSafe(sample) || CssSelectorBracePattern().IsMatchSafe(sample)) board.Add("css", 0.55, DetectionSource.Pattern);
+        if (CssAtPattern().IsMatchSafe(sample)) board.Add("css", 0.55, DetectionSource.Syntax);
         AddWords(board, sample, CssWords, "css", 0.07, 0.28);
-        if (MarkupTagPattern().IsMatch(sample)) board.Add("html", 0.50, DetectionSource.Pattern);
+        if (MarkupTagPattern().IsMatchSafe(sample)) board.Add("html", 0.50, DetectionSource.Pattern);
 
         // PHP y Bash sin apertura/shebang explícita.
         AddWords(board, sample, PhpWords, "php", 0.05, 0.20);
-        if (BashPattern().IsMatch(sample)) board.Add("bash", 0.45, DetectionSource.Pattern);
+        if (BashPattern().IsMatchSafe(sample)) board.Add("bash", 0.45, DetectionSource.Pattern);
         AddWords(board, sample, BashWords, "bash", 0.06, 0.24);
 
         return Finalize(board);
@@ -223,7 +223,7 @@ public static partial class LanguageDetector
         var sample = source.Length <= SampleLimit ? source : source[..SampleLimit];
         var score = 0d;
 
-        if (ShebangPattern().IsMatch(SampleFirstLine(sample))) score += 3;
+        if (ShebangPattern().IsMatchSafe(SampleFirstLine(sample))) score += 3;
         if (sample.Contains("<?php", StringComparison.OrdinalIgnoreCase) ||
             sample.Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) ||
             sample.Contains("#include", StringComparison.Ordinal)) score += 3;
@@ -241,8 +241,8 @@ public static partial class LanguageDetector
             sample.Contains("::", StringComparison.Ordinal)) score += 1;
         if (sample.Contains(';') && (sample.Contains('{') || sample.Contains('}'))) score += 1;
         else if (sample.Contains(';')) score += 0.5;
-        if (AssignmentHintPattern().IsMatch(sample)) score += 0.75;
-        if (ControlCallPattern().IsMatch(sample)) score += 1;
+        if (AssignmentHintPattern().IsMatchSafe(sample)) score += 0.75;
+        if (ControlCallPattern().IsMatchSafe(sample)) score += 1;
         if (sample.Contains("</", StringComparison.Ordinal) ||
             sample.Contains("/>", StringComparison.Ordinal)) score += 1.5;
 
@@ -361,80 +361,80 @@ public static partial class LanguageDetector
         private double Get(string id) => _scores.TryGetValue(id, out var value) ? value : 0;
     }
 
-    [GeneratedRegex(@"\b[A-Za-z_]\w*\s*=\s*[^=]")]
+    [GeneratedRegex(@"\b[A-Za-z_]\w*\s*=\s*[^=]", RegexOptions.None, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex AssignmentHintPattern();
 
-    [GeneratedRegex(@"\b(?:if|for|while|switch|catch)\s*\(")]
+    [GeneratedRegex(@"\b(?:if|for|while|switch|catch)\s*\(", RegexOptions.None, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex ControlCallPattern();
 
-    [GeneratedRegex(@"^#!\s*(?:/usr/bin/env\s+)?(?<cmd>[\w/-]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^#!\s*(?:/usr/bin/env\s+)?(?<cmd>[\w/-]+)", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex ShebangPattern();
 
-    [GeneratedRegex(@"<\?xml", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<\?xml", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex XmlDeclarationPattern();
 
-    [GeneratedRegex(@"<\?php", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<\?php", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex PhpOpenPattern();
 
-    [GeneratedRegex(@"<!DOCTYPE\s+html", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<!DOCTYPE\s+html", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex HtmlDoctypePattern();
 
     [GeneratedRegex(@"""(?:[^""\\]|\\.)*""\s*:\s*(?:""(?:[^""\\]|\\.)*""|\d|true|false|null|[{[])",
-        RegexOptions.IgnoreCase)]
+        RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex JsonPairPattern();
 
     [GeneratedRegex(@"\bSELECT\s+(?:\*|(?:[A-Za-z_][\w.]*\s*,\s*)*[A-Za-z_][\w.]*)\s+FROM\s+[A-Za-z_][\w.]*|\bSELECT\s+(?:\d+|'[^'\n]*'|\*)\b|\bINSERT\s+INTO\b|\bUPDATE\s+[A-Za-z_][\w.]*\s+SET\b|\bCREATE\s+TABLE\b|\bDELETE\s+FROM\b|\bDROP\s+TABLE\b|\bGRANT\s+[\w]+\s+ON\b",
-        RegexOptions.IgnoreCase)]
+        RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex SqlStatementPattern();
 
-    [GeneratedRegex(@"(?:^|\n)[ \t]*def\s+\w+\s*\(", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:^|\n)[ \t]*def\s+\w+\s*\(", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex PythonDefPattern();
 
-    [GeneratedRegex(@"(?:^|\n)[ \t]*(?:from\s+[\w.]+\s+import\b|import\s+[\w.]+(?:\s*,\s*[\w.]+)*(?:\s+as\s+\w+)?\s*(?:\r?\n|$))", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:^|\n)[ \t]*(?:from\s+[\w.]+\s+import\b|import\s+[\w.]+(?:\s*,\s*[\w.]+)*(?:\s+as\s+\w+)?\s*(?:\r?\n|$))", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex PythonImportPattern();
 
-    [GeneratedRegex(@"\bself\.|\belif\b|__name__|(?:^|\n)[ \t]*print\s*\(", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bself\.|\belif\b|__name__|(?:^|\n)[ \t]*print\s*\(", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex PythonContextPattern();
 
-    [GeneratedRegex(@"\bConsole\.(?:WriteLine|Write|ReadLine)\b|\busing\s+System\b|\bnamespace\s+[\w.]+\s*[;{]|\bstring\[\]\s+args\b|\b\[[A-Za-z_]\w*(?:\.\w+)*\]")]
+    [GeneratedRegex(@"\bConsole\.(?:WriteLine|Write|ReadLine)\b|\busing\s+System\b|\bnamespace\s+[\w.]+\s*[;{]|\bstring\[\]\s+args\b|\b\[[A-Za-z_]\w*(?:\.\w+)*\]", RegexOptions.None, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex CSharpPattern();
 
     // Sin '\.add/size/equals(': esas llamadas existen en Python/JS/C# y daban
     // Java a casi cualquier fragmento con una lista.
-    [GeneratedRegex(@"\bSystem\.out\.println\b|\bpublic\s+static\s+void\s+main\b|\bpackage\s+[\w.]+;|\bextends\s+\w+|\bimplements\s+\w+")]
+    [GeneratedRegex(@"\bSystem\.out\.println\b|\bpublic\s+static\s+void\s+main\b|\bpackage\s+[\w.]+;|\bextends\s+\w+|\bimplements\s+\w+", RegexOptions.None, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex JavaPattern();
 
-    [GeneratedRegex(@"#include\s*[<""]", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"#include\s*[<""]", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex CommonCPattern();
 
-    [GeneratedRegex(@"\bstd::|\bvector\s*<|\bcout\b|\bcin\b|\biostream\b|\bclass\s+\w+|\bnamespace\s+\w+|->|\bnullptr\b")]
+    [GeneratedRegex(@"\bstd::|\bvector\s*<|\bcout\b|\bcin\b|\biostream\b|\bclass\s+\w+|\bnamespace\s+\w+|->|\bnullptr\b", RegexOptions.None, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex CppPattern();
 
-    [GeneratedRegex(@"\b(?:printf|scanf|malloc|free|sizeof)\s*\(|\bstruct\s+\w+\s*[;{]|\bstdio\.h\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(?:printf|scanf|malloc|free|sizeof)\s*\(|\bstruct\s+\w+\s*[;{]|\bstdio\.h\b", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex CPattern();
 
     // Sin '=>' suelto: un miembro de C# con cuerpo de expresión también lo
     // usa y quedaba detectado como JavaScript con confianza alta.
-    [GeneratedRegex(@"\b(?:const|let|var)\s+\w+\s*=|\bfunction\s+\w*\s*\(|\bconsole\.(?:log|error|warn)\b|\bexport\s+(?:default|const|function|class)")]
+    [GeneratedRegex(@"\b(?:const|let|var)\s+\w+\s*=|\bfunction\s+\w*\s*\(|\bconsole\.(?:log|error|warn)\b|\bexport\s+(?:default|const|function|class)", RegexOptions.None, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex JavaScriptPattern();
 
-    [GeneratedRegex(@"\binterface\s+\w+\s*[{]|\b(?:public|private|protected|readonly)\s+\w+\s*:\s*\w+|\btype\s+\w+\s*=|\bas\s+const\b|:\s*(?:string|number|boolean|void)\b")]
+    [GeneratedRegex(@"\binterface\s+\w+\s*[{]|\b(?:public|private|protected|readonly)\s+\w+\s*:\s*\w+|\btype\s+\w+\s*=|\bas\s+const\b|:\s*(?:string|number|boolean|void)\b", RegexOptions.None, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex TypeScriptPattern();
 
-    [GeneratedRegex(@"(?:^|\n)[ \t]*@media\b|(?:^|\n)[ \t]*[\w-]+\s*:\s*[^;{}]+;", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:^|\n)[ \t]*@media\b|(?:^|\n)[ \t]*[\w-]+\s*:\s*[^;{}]+;", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex CssRulePattern();
 
-    [GeneratedRegex(@"@(?:media|import|keyframes|charset)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"@(?:media|import|keyframes|charset)\b", RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex CssAtPattern();
 
     /// <summary>Selector con llave sin declaraciones ('.a {}', '#id {'): fragmento CSS mínimo.</summary>
-    [GeneratedRegex(@"(?:^|\n)[ \t]*[.#][\w-]+\s*\{")]
+    [GeneratedRegex(@"(?:^|\n)[ \t]*[.#][\w-]+\s*\{", RegexOptions.None, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex CssSelectorBracePattern();
 
-    [GeneratedRegex(@"</?[A-Za-z][\w-]*(?:\s[^<>]*)?/?>")]
+    [GeneratedRegex(@"</?[A-Za-z][\w-]*(?:\s[^<>]*)?/?>", RegexOptions.None, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex MarkupTagPattern();
 
     // Sin '\$var' suelto: las plantillas JS '${x}' y el PHP '$x' lo disparaban.
-    [GeneratedRegex(@"(?:^|\n)[ \t]*(?:echo|set\s+-[eux]|grep|chmod|export)\b|\[\[|\]\]|\bfi\b|\bdone\b")]
+    [GeneratedRegex(@"(?:^|\n)[ \t]*(?:echo|set\s+-[eux]|grep|chmod|export)\b|\[\[|\]\]|\bfi\b|\bdone\b", RegexOptions.None, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex BashPattern();
 }

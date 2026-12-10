@@ -49,7 +49,7 @@ Verificación positiva: no hay `Process.Start`, `Assembly.Load`, compilación di
 
 ## Pruebas ejecutadas
 
-| Comando | Antes (histórico) | Vigente (2026-12-08) |
+| Comando | Antes (histórico) | Auditoría 2026-12-08 |
 |---|---:|---:|
 | `dotnet build src/Lector.Core` | ✅ 0 errores | ✅ 0 errores, 0 advertencias |
 | `dotnet build src/Lector.Infrastructure` | ✅ 0 errores (`-m:1`) | ✅ 0 errores, 0 advertencias (`-m:1`) |

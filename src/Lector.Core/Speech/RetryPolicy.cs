@@ -1,11 +1,11 @@
 namespace Lector.Core.Speech;
 
 /// <summary>
-/// Política de reintentos compartida por los motores de reproducción. Una cancelación
-/// es siempre terminal —venga del token del llamador o del propio motor— y nunca se
-/// reintenta ni se reporta como error del fragmento. El resto de fallos se reintenta
-/// con backoff lineal corto y se reportan con la marca de recuperable mientras queden
-/// intentos.
+/// Política de reintentos compartida por los motores de reproducción. La cancelación
+/// del token del llamador es terminal y silenciosa; una cancelación ajena (timeout o
+/// parada del motor) también es terminal sin reintento, pero se reporta. El resto de
+/// fallos se reintenta con backoff lineal corto y se reportan con la marca de
+/// recuperable mientras queden intentos.
 /// </summary>
 internal static class RetryPolicy
 {
@@ -19,8 +19,15 @@ internal static class RetryPolicy
             {
                 return (true, await operation(ct).ConfigureAwait(false));
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
+                // Cancelación del llamador: terminal y silenciosa.
+                if (ct.IsCancellationRequested)
+                    return (false, default!);
+
+                // Cancelación ajena (timeout interno o parada del motor): terminal
+                // sin reintentar, pero no se oculta: el fragmento se perdería mudo.
+                onError(attempt, ex);
                 return (false, default!);
             }
             catch (Exception ex)

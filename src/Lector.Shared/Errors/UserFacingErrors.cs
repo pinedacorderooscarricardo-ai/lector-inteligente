@@ -18,8 +18,20 @@ public static class UserFacingErrors
         ArgumentNullException.ThrowIfNull(ex);
         Trace.WriteLine($"[lector] {ex}");
 
+        // InvalidDataException/NotSupportedException también las lanzan
+        // componentes ajenos (descompresores, códecs, plataforma) con detalles
+        // internos. Solo se conserva el mensaje si lo escribió Lector.
         if (ex is InvalidDataException or NotSupportedException)
-            return ex.Message;
+        {
+            if (IsAuthoredByLector(ex))
+                return ex.Message;
+
+            Trace.WriteLine(
+                $"[lector] Mensaje ajeno de {ex.GetType().Name} redactado: {ex.Message}");
+            return ex is InvalidDataException
+                ? "El archivo no tiene un formato válido."
+                : "La operación solicitada no está disponible.";
+        }
 
         return ex switch
         {
@@ -32,5 +44,30 @@ public static class UserFacingErrors
             InvalidOperationException => "La operación no se pudo completar.",
             _ => "Se produjo un error inesperado."
         };
+    }
+
+    /// <summary>
+    /// Indica si el mensaje lo escribió código propio. Se deduce del ensamblado
+    /// donde se lanzó: los validadores viven en Lector.*. Sin traza (excepción
+    /// creada pero no lanzada, p. ej. en pruebas, o serializada) no hay origen
+    /// que consultar y se conserva el mensaje para no romper el contrato previo.
+    /// Tampoco se redacta un relanzamiento del runtime (await de una tarea
+    /// fallida): ahí no hay origen real que juzgar. Con un origen ajeno
+    /// identificable (descompresor, códec, plataforma) se redacta siempre.
+    /// </summary>
+    private static bool IsAuthoredByLector(Exception ex)
+    {
+        var site = ex.TargetSite;
+        if (site is null)
+            return true;
+
+        var assembly = site.DeclaringType?.Assembly;
+        var name = assembly?.GetName().Name ?? string.Empty;
+        if (name.StartsWith("Lector", StringComparison.Ordinal))
+            return true;
+
+        return site.DeclaringType?.FullName is
+            "System.Runtime.ExceptionServices.ExceptionDispatchInfo" or
+            "System.Runtime.CompilerServices.TaskAwaiter";
     }
 }

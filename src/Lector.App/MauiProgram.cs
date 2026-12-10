@@ -22,6 +22,11 @@ public static class MauiProgram
 
         builder.Services.AddSingleton(TextToSpeech.Default);
 
+        // Propiedad de recursos: el contenedor es el único dueño de los singletons de
+        // voz/audio; los motores no liberan sus dependencias inyectadas. Como esos
+        // servicios solo implementan IAsyncDisposable, el host debe cerrar con
+        // MauiApp.DisposeAsync (el Dispose síncrono lanzaría).
+
         // Adaptadores nativos: producen audio local con búfer y salida con posición.
         // La rama por plataforma evita registrar tipos WINRT en Android y viceversa.
 #if WINDOWS
@@ -52,9 +57,13 @@ public static class MauiProgram
         // El gestor de voces recibe los motores compatibles en el momento de crearse.
         // 'EnsureHasEngines' falla en el arranque si no hay ninguno: VoiceManager nunca
         // queda mudo sin que la aplicación lo sepa.
-        builder.Services.AddSingleton<IVoiceCatalog>(sp =>
+        builder.Services.AddSingleton(sp =>
             LectorComposition.CreateVoiceCatalog(sp.GetRequiredService<LocalStore>(),
                 sp.GetService<ISpeechEngine>()));
+        // Una sola instancia del adaptador para catálogo y perfiles: comparten el
+        // mismo VoiceManager y su estado de verificación.
+        builder.Services.AddSingleton<IVoiceCatalog>(sp => sp.GetRequiredService<VoiceCatalogAdapter>());
+        builder.Services.AddSingleton<IVoiceProfileStore>(sp => sp.GetRequiredService<VoiceCatalogAdapter>());
         builder.Services.AddSingleton(sp =>
             LectorComposition.CreateReadingCoordinator(sp.GetRequiredService<ISpeechPlaybackEngine>()));
         builder.Services.AddSingleton<MainViewModel>();

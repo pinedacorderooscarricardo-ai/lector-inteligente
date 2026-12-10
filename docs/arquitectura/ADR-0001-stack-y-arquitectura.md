@@ -54,3 +54,18 @@ Android Studio ni JDK (ver `docs/entorno/analisis-inicial.md`).
 - Solo `Lector.App` y los adaptadores de plataforma referencian MAUI.
 - Se prioriza la fluidez de lectura: la segmentación nunca divide palabras ni
   introduce pausas artificiales.
+
+## Actualización (2026-12-09)
+
+Notas posteriores que no cambian la decisión original (el documento vigente es
+[`ARQUITECTURA.md`](ARQUITECTURA.md)):
+
+- Los contratos de aplicación viven en `Lector.Core.Abstractions` (`IVoiceCatalog`,
+  `IPreferencesStore`, `IDocumentImportService`, `IVoiceProfileStore`): Core actúa como
+  dominio y capa de aplicación al no existir un proyecto Application separado.
+- «La UI nunca accede directamente a la infraestructura» se cumple salvo en la raíz de
+  composición (`MauiProgram.cs`), que registra los adaptadores.
+- `Lector.App` incluye adaptadores nativos de voz y audio tras `#if WINDOWS`/`#if ANDROID`.
+- La base de datos también guarda perfiles de voz; `VoiceProfile` es un modelo de
+  `Lector.Shared`.
+

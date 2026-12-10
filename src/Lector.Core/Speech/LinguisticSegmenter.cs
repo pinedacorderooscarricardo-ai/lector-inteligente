@@ -22,13 +22,30 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
         return BuildSegments(text, pieces);
     }
 
+    // Abreviaturas tras las que un punto NO cierra la oración. Sin esto, "Dr.
+    // García" se trataba como dos oraciones y el empaquetado podía cortar ahí,
+    // reiniciando la prosodia del TTS a mitad de frase.
+    private static readonly HashSet<string> Abbreviations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // Español
+        "dr", "dra", "sr", "sra", "srta", "ud", "uds", "vd", "vds", "etc", "ej",
+        "av", "tel", "art", "cap", "fig", "prof", "lic", "ing", "gral", "dpto",
+        "aprox", "núm", "num", "pág", "pags", "págs", "máx", "max", "mín", "min",
+        "vs", "p", "s", "n", "a", // "p. ej.", "s. a.", "n.º", "a. C."
+        // Inglés
+        "mr", "mrs", "ms", "st", "vol", "inc", "ltd", "co", "jr",
+        // Unidades habituales
+        "kg", "km", "cm", "mm", "ml", "mg"
+    };
+
     private static List<Chunk> SplitByLevel(string text, int maxLength)
     {
         var result = new List<Chunk>();
         var paragraphs = SplitByPattern(text, ParagraphPattern(), level: 0);
         foreach (var paragraph in paragraphs)
         {
-            var sentences = SplitByPattern(paragraph.Text, SentencePattern(), level: 1)
+            var sentences = SplitByPattern(paragraph.Text, SentencePattern(), level: 1,
+                    acceptBoundary: (source, index) => !IsAbbreviationBefore(source, index))
                 .Select(s => s.Shift(paragraph.Start));
             foreach (var sentence in sentences)
             {
@@ -80,20 +97,62 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
         return words;
     }
 
-    private static List<Chunk> SplitByPattern(string text, Regex pattern, int level)
+    private static List<Chunk> SplitByPattern(string text, Regex pattern, int level,
+        Func<string, int, bool>? acceptBoundary = null)
     {
         var result = new List<Chunk>();
         var start = 0;
-        foreach (Match match in pattern.Matches(text))
+        try
         {
-            if (match.Index > start)
-                result.Add(new Chunk(text[start..match.Index], start, level));
-            start = match.Index + match.Length;
+            foreach (Match match in pattern.Matches(text))
+            {
+                // Un límite rechazado (p. ej. tras una abreviatura) se ignora: el
+                // tramo sigue acumulándose en el mismo chunk sin perder el espacio.
+                if (acceptBoundary is not null && !acceptBoundary(text, match.Index))
+                    continue;
+                if (match.Index > start)
+                    result.Add(new Chunk(text[start..match.Index], start, level));
+                start = match.Index + match.Length;
+            }
+        }
+        catch (RegexMatchTimeoutException ex)
+        {
+            // Sin límites fiables se conserva el texto entero como un único chunk:
+            // nunca se pierde contenido por una entrada adversaria.
+            RegexSafety.Report(ex, nameof(LinguisticSegmenter));
+            return new List<Chunk> { new(text, 0, level) };
         }
         if (start < text.Length)
             result.Add(new Chunk(text[start..], start, level));
         return result.Count == 0 ? new List<Chunk> { new(text, 0, level) } : result;
     }
+
+    /// <summary>
+    /// Indica si el punto que precede al espacio en <paramref name="index"/> pertenece
+    /// a una abreviatura ("Dr.", "p. ej.", "EE. UU.") y por tanto no cierra la oración.
+    /// </summary>
+    private static bool IsAbbreviationBefore(string text, int index)
+    {
+        var dot = index - 1;
+        if (dot < 0 || text[dot] != '.')
+            return false;
+
+        var start = dot;
+        while (start > 0 && char.IsLetter(text[start - 1]))
+            start--;
+        if (start == dot)
+            return false;
+
+        var word = text[start..dot];
+        // Iniciales ("J. R. Tolkien", "EE. UU.").
+        if (word.Length <= 2 && word.All(char.IsUpper))
+            return true;
+        return Abbreviations.Contains(word);
+    }
+
+    /// <summary>¿El chunk termina en una abreviatura con punto?</summary>
+    private static bool EndsWithAbbreviation(string chunkText) =>
+        chunkText.Length > 0 && IsAbbreviationBefore(chunkText, chunkText.Length);
 
     /// <summary>
     /// Empaqueta palabras en fragmentos sin superar <paramref name="maxLength"/>.
@@ -144,8 +203,12 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
                     }
                 }
 
-                var added = (length == 0 ? 0 : chunk.Glue ? 0 : 1) + chunk.Text.Length;
-                if (j > start && length + added > maxLength)
+                // Longitud real del fragmento tal y como se entregará al motor:
+                // desde su primer carácter hasta el fin de este chunk, incluidos
+                // los espacios (también los múltiples). Contar 1 por separación
+                // permitía superar el límite del proveedor con texto muy espaciado.
+                var rawLength = chunk.Start + chunk.Text.Length - usable[start].Start;
+                if (j > start && rawLength > maxLength)
                 {
                     // No cabe: retroceder al último límite útil ya incluido
                     // (oración primero, cláusula después) si deja un fragmento
@@ -168,12 +231,15 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
                     break;
                 }
 
-                length += added;
+                length = rawLength;
                 end = j;
                 next = j + 1;
 
                 var lastChar = chunk.Text[^1];
-                if (lastChar is '.' or '!' or '?' or ';')
+                // Un punto de abreviatura no es fin de oración: cortar ahí
+                // reiniciaría la prosodia a mitad de frase ("Dr. | García").
+                if (lastChar is '!' or '?' or ';' ||
+                    (lastChar == '.' && !EndsWithAbbreviation(chunk.Text)))
                 {
                     lastSentenceEnd = j;
                     lastSentenceLength = length;
@@ -221,12 +287,12 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
 
     private readonly record struct Piece(int Start, int End);
 
-    [GeneratedRegex(@"\n\s*\n", RegexOptions.Compiled)]
+    [GeneratedRegex(@"\n\s*\n", RegexOptions.Compiled, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex ParagraphPattern();
 
-    [GeneratedRegex(@"(?<=[\.\!\?\;])\s+", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?<=[\.\!\?\;])\s+", RegexOptions.Compiled, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex SentencePattern();
 
-    [GeneratedRegex(@"(?<=[\,\;\:])\s+", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?<=[\,\;\:])\s+", RegexOptions.Compiled, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex ClausePattern();
 }

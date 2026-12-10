@@ -148,6 +148,8 @@
         "dependencies": {
           "Lector.Core": "[1.0.0, )",
           "Lector.Infrastructure": "[1.0.0, )",
+          "Lector.Shared": "[1.0.0, )",
+          "Microsoft.Data.Sqlite": "[10.0.15, )",
           "System.Speech": "[8.0.0, )"
         }
       },

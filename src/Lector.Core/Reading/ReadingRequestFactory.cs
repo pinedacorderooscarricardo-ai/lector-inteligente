@@ -19,7 +19,9 @@ public sealed record ReadingPreferences(
     string NumberMode,
     double ReadingRate,
     string? SourceFileName = null,
-    string? ProgrammingLanguage = null);
+    string? ProgrammingLanguage = null,
+    double ReadingVolume = 1.0,
+    double ReadingPitch = 1.0);
 
 /// <summary>
 /// Traduce preferencias de la interfaz a una <see cref="ReadingRequest"/>. Antes
@@ -76,6 +78,8 @@ public static class ReadingRequestFactory
             Playback: new PlaybackRequest(string.Empty,
                 VoiceId: voiceId,
                 Rate: preferences.ReadingRate,
+                Volume: preferences.ReadingVolume,
+                Pitch: preferences.ReadingPitch,
                 Culture: culture == ProcessingCulture.Spanish ? "es-ES" : "en-US"));
     }
 

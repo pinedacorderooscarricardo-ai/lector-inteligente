@@ -45,6 +45,16 @@ internal sealed class PauseGate
         }
     }
 
+    /// <summary>¿Está cerrada ahora mismo? Permite revalidar tras una espera ya satisfecha.</summary>
+    public bool IsClosed
+    {
+        get
+        {
+            lock (_sync)
+                return _signal is not null && !_signal.Task.IsCompleted;
+        }
+    }
+
     public async Task WaitAsync(CancellationToken ct)
     {
         while (true)

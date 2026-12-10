@@ -25,6 +25,10 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
     private const string TempPrefix = "lector-tts-";
     private static readonly TimeSpan InitTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan NativeStopGrace = TimeSpan.FromMilliseconds(750);
+    // Tope por utterance: el callback nativo puede no llegar nunca (TTS colgado).
+    private static readonly TimeSpan UtteranceTimeout = TimeSpan.FromSeconds(30);
+    // Espera acotada por la operación en curso al cerrar el motor.
+    private static readonly TimeSpan DisposeGateTimeout = TimeSpan.FromSeconds(2);
 
     private readonly Context _context;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -149,9 +153,14 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
             var completion = Register(utteranceId);
             var nativeDone = RegisterNativeDone(utteranceId);
 
+            var nativeStopped = false;
             try
             {
-                tts.SynthesizeToFile(request.Text, new Bundle(), new Java.IO.File(path), utteranceId);
+                var result = tts.SynthesizeToFile(request.Text, new Bundle(), new Java.IO.File(path), utteranceId);
+                if (result != OperationResult.Success)
+                    throw new InvalidOperationException(
+                        $"Android no pudo sintetizar el texto (resultado: {result}).");
+
                 using var registration = ct.Register(() =>
                 {
                     completion.TrySetCanceled();
@@ -160,7 +169,19 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
                     // para volver a intentarlo cuando llegue el callback nativo.
                     _orphanPaths[utteranceId] = path;
                 });
-                await completion.Task.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await completion.Task.WaitAsync(UtteranceTimeout, ct).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    // Igual que la cancelación: detener el nativo y dejar el archivo
+                    // registrado para que el callback tardío lo borre.
+                    nativeStopped = true;
+                    _orphanPaths[utteranceId] = path;
+                    TryStop(tts);
+                    throw;
+                }
                 _orphanPaths.TryRemove(utteranceId, out _);
 
                 // El archivo se elimina cuando el reproductor libera el stream. La
@@ -177,7 +198,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
                 // No liberar el semáforo mientras el TTS nativo siga escribiendo:
                 // la siguiente operación podría mezclar voz/velocidad/audio.
                 var nativeFinished = true;
-                if (ct.IsCancellationRequested)
+                if (ct.IsCancellationRequested || nativeStopped)
                 {
                     try { await nativeDone.Task.WaitAsync(NativeStopGrace).ConfigureAwait(false); }
                     catch (TimeoutException)
@@ -215,19 +236,33 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
             var utteranceId = Guid.NewGuid().ToString("N");
             var completion = Register(utteranceId);
             var nativeDone = RegisterNativeDone(utteranceId);
+            var nativeStopped = false;
             try
             {
-                tts.Speak(request.Text, QueueMode.Flush, new Bundle(), utteranceId);
+                var result = tts.Speak(request.Text, QueueMode.Flush, new Bundle(), utteranceId);
+                if (result != OperationResult.Success)
+                    throw new InvalidOperationException(
+                        $"Android no pudo reproducir el texto (resultado: {result}).");
+
                 using var registration = ct.Register(() =>
                 {
                     completion.TrySetCanceled();
                     TryStop(tts);
                 });
-                await completion.Task.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await completion.Task.WaitAsync(UtteranceTimeout, ct).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    nativeStopped = true;
+                    TryStop(tts);
+                    throw;
+                }
             }
             finally
             {
-                if (ct.IsCancellationRequested)
+                if (ct.IsCancellationRequested || nativeStopped)
                 {
                     try { await nativeDone.Task.WaitAsync(NativeStopGrace).ConfigureAwait(false); }
                     catch (TimeoutException) { }
@@ -454,24 +489,36 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        foreach (var tcs in _pending.Values)
-            tcs.TrySetCanceled();
-        foreach (var tcs in _nativeDone.Values)
-            tcs.TrySetResult();
-        foreach (var path in _orphanPaths.Values)
-            TryDelete(path);
-        _pending.Clear();
-        _nativeDone.Clear();
-        _orphanPaths.Clear();
+        // Compuerta: una operación nativa en curso (síntesis/escucha) debe terminar
+        // antes de apagar el TTS. Tras marcar _disposed no entran operaciones
+        // nuevas; la espera es acotada para que un cuelgue nativo no eternice el
+        // cierre. El semáforo se dispone sin liberar: cualquier espera restante
+        // falla rápido en vez de usar un motor ya apagado.
+        try { await _gate.WaitAsync(DisposeGateTimeout).ConfigureAwait(false); }
+        catch (ObjectDisposedException) { }
+        try
+        {
+            foreach (var tcs in _pending.Values)
+                tcs.TrySetCanceled();
+            foreach (var tcs in _nativeDone.Values)
+                tcs.TrySetResult();
+            foreach (var path in _orphanPaths.Values)
+                TryDelete(path);
+            _pending.Clear();
+            _nativeDone.Clear();
+            _orphanPaths.Clear();
 
-        Stop();
-        try { _tts?.Shutdown(); } catch (Java.Lang.Exception) { }
-        _tts?.Dispose();
-        _tts = null;
-        _initListener?.Dispose();
-        _progressListener.Dispose();
-        _gate.Dispose();
-        await Task.CompletedTask.ConfigureAwait(false);
+            Stop();
+            try { _tts?.Shutdown(); } catch (Java.Lang.Exception) { }
+            _tts?.Dispose();
+            _tts = null;
+            _initListener?.Dispose();
+            _progressListener.Dispose();
+        }
+        finally
+        {
+            _gate.Dispose();
+        }
     }
 
     private sealed class InitListener : Java.Lang.Object, TextToSpeech.IOnInitListener

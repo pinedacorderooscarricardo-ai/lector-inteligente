@@ -31,7 +31,8 @@ LectorInteligente/
 ├── tests/
 │   ├── Lector.Core.Tests/     Pruebas xUnit del núcleo
 │   ├── Lector.Infrastructure.Tests/  Pruebas de SQLite, voces y documentos
-│   └── Lector.Cli.Tests/      Pruebas del parseo y del coordinator de consola
+│   ├── Lector.Cli.Tests/      Pruebas del parseo y del coordinator de consola
+│   └── Lector.App.Tests/      Pruebas del ViewModel de la app (fakes, sin UI real)
 └── docs/
     ├── arquitectura/          Decisiones arquitectónicas (ADR)
     └── entorno/               Análisis del entorno de desarrollo
@@ -60,10 +61,11 @@ dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verif
 dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Debug -warnaserror # ✅ verificado
-dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 423/423
-dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 128/128
-dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 23/23
-# Total: 574/574 verificadas el 2026-12-09 (ver docs/informes/auditoria-rtf-y-audio-2026-12-08.md)
+dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 465/465
+dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 151/151
+dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 25/25
+dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 78/78
+# Total: 719/719 verificadas el 2026-12-10 (ver docs/informes/auditoria-integral-prompts-01-07-2026-12-10.md)
 ```
 
 Para Android, `scripts/verificar.ps1` configura automáticamente `JAVA_HOME`,

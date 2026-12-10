@@ -10,9 +10,13 @@
   <ItemGroup>
     <!-- SAPI local de Windows: síntesis sin conexión, sin servicios remotos. -->
     <PackageReference Include="System.Speech" Version="8.0.0" />
+    <!-- Program cierra el pool de SQLite al terminar; antes llegaba de forma transitiva. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Lector.Core\Lector.Core.csproj" />
     <ProjectReference Include="..\Lector.Infrastructure\Lector.Infrastructure.csproj" />
+    <!-- La CLI usa enums, modelos y errores de Shared directamente. -->
+    <ProjectReference Include="..\Lector.Shared\Lector.Shared.csproj" />
   </ItemGroup>
 </Project>

@@ -24,10 +24,76 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 | Pruebas en dispositivo/emulador | ⚠️ Pendientes: no hay dispositivo conectado; la compilación no sustituye la medición de audio real. |
 
 Una ejecución aislada dio un fallo intermitente (257/258) que no se reprodujo en
-diez repeticiones; la verificación final pasa 441/441. El detalle del estado de seguridad está en
+diez repeticiones; la verificación del 2026-12-08 pasó 441/441 (instantánea
+histórica: la tabla superior es el estado vigente). El detalle del estado de seguridad está en
 [`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md); el de la revisión y las correcciones
 de 2026-11-28, en
 [`informes/revision-codigo-2026-11-28.md`](informes/revision-codigo-2026-11-28.md).
+
+## Actualización 2026-12-09 (PROMPTS 01–05)
+
+Ejecución verificada en este equipo (SDK 10.0.404); sin prueba de audio en dispositivo.
+
+| Encargo | Resultado | Pruebas al cerrar |
+|---|---|---:|
+| 01 · Continuidad del motor de audio | Auditoría del recorrido texto→audio; test intermitente corregido; abreviaturas respetadas al segmentar | 425 |
+| 02 · Sistema de voces | `VoiceProfile` en Shared, contrato `IVoiceProfileStore`, `ApplyProfileAsync` real, CRUD y UI de perfiles, volumen/tono | 584 |
+| 03 · Persistencia | Cola FIFO de escritura, `FlushAsync` y volcado al cerrar, carga validada, coherencia voz/perfil | 588 |
+| 04 · Pruebas de la App + CI | `tests/Lector.App.Tests` (69) y `.github/workflows/ci.yml` | 657 |
+| 05 · Refactor del parser | `CodeStructureParser` 1995→448 líneas en 14 módulos, contrato intacto | 657 |
+
+Informes: `docs/informes/auditoria-continuidad-audio-2026-12-09.md`,
+`auditoria-sistema-voces-2026-12-09.md`, `auditoria-persistencia-2026-12-09.md`,
+`pruebas-app-y-ci-2026-12-09.md` y `refactor-code-structure-parser-2026-12-09.md`.
+PROMPT 06 (arquitectura) y 07 (robustez): cerrados en la auditoría integral siguiente.
+
+## Actualización integral PROMPTS 01–07 (2026-12-10)
+
+Re-auditoría completa de los siete encargos contra el árbol vigente, con
+correcciones quirúrgicas sobre la base ya construida (sin reescribir nada).
+Informe completo: [`informes/auditoria-integral-prompts-01-07-2026-12-10.md`](informes/auditoria-integral-prompts-01-07-2026-12-10.md).
+
+| Encargo | Resultado de esta pasada |
+|---|---|
+| 01 · Audio | Pausa/resume serializados con la sesión (F1), resume cancelado conserva `Paused` (F3), sin inversión de pausa en el consumidor (F2), cierre terminal atómico `TryFinish` (F4), dispose de streams blindado (F13), segmentador con longitud real (F15), Windows F5/F6/F9 y Android F9/F17 |
+| 02 · Voces | `ApplyProfileAsync` exige voz existente y verificada offline (H1); aplicar perfil ya no miente si la voz no está en el selector (H2); cambios de voz/perfil rechazados durante la lectura (H3); botón «Nuevo» para crear perfiles sin sobrescribir (M9); identidad motor+voz en restauración/aplicación (M1) |
+| 03 · Persistencia | BD corrupta en cuarentena con recreación (M6), `user_version=1` idempotente, filas corruptas descartadas por tipo almacenado; volcado al cerrar a 5 s alineado con `busy_timeout` (M4 parcial) |
+| 04 · Pruebas App | +8 casos (rechazo en reproducción, reversión al fallar, «Nuevo perfil», errores a `ProfileStatus`, pegado acotado, ctor nulo) |
+| 05 · Refactor | Sin cambios estructurales nuevos: `CodeStructureParser` ya dividido; `Lexer`/`StatementNarrator` quedan como candidatos documentados |
+| 06 · Arquitectura | Guards textuales extraídos a `scripts/comprobar-capas.ps1` y ejecutados también en CI (antes solo en local) |
+| 07 · Robustez | `TypeName` con tope de anidamiento 32, NaN rechazado en perfiles y `SpeechRequest`, timeout de probing = `Unknown`, SAPI sin fuga de gate, sesión CLI sin cuelgue con texto vacío, slider de velocidad alineado al modelo (0.1–5.0) |
+
+| Comando | Resultado |
+|---|---|
+| Builds Shared/Core/Infrastructure/CLI/App-Windows/App-Android | ✅ 0 advertencias (`-warnaserror`) en las seis compilaciones |
+| `dotnet test` Core | ✅ **465/465** (antes 453) |
+| `dotnet test` Infrastructure | ✅ **150/150** (antes 141) |
+| `dotnet test` CLI | ✅ **25/25** (antes 24) |
+| `dotnet test` App | ✅ **77/77** (antes 69) |
+| Total | ✅ **717/717** (antes 687), medido en esta máquina el 2026-12-10 |
+| `scripts/comprobar-capas.ps1` | ✅ Correcto (UI, CLI y grafo de proyectos) |
+| Pruebas en dispositivo/emulador | ⚠️ Pendientes: `adb devices` vacío; los silencios reales entre fragmentos siguen sin medirse |
+
+## Continuación de la integral (2026-12-10, segunda pasada)
+
+Pendientes viables sin hardware, corregidos sobre la integral anterior (detalle en el §11
+del informe integral):
+
+| Encargo | Resultado |
+|---|---|
+| 02 · Voces (M2/M3) | Al arrancar, la voz restaurada queda aplicada al motor (`persist: false`, conserva el perfil activo); la alternativa reconciliada se persiste para no repetir el aviso en cada arranque |
+| 01 · Audio (F10 parcial) | Si la reproducción empieza durante la enumeración de voces, el resultado se descarta sin tocar selector ni motor |
+| 07 · Importadores | Cancelación cooperativa real dentro de DOCX/EPUB/PDF/RTF (el token llega a los bucles de extracción; antes `Task.Run` lo ignoraba a mitad de trabajo) |
+| 05 · Refactor | `Lexer.cs`: la etapa de corte en instrucciones (SQL/CSS/genérico, ~370 líneas con helpers) se extrae a `StatementSplitter.cs`; `SourceLexer.SplitStatements` delega con la misma firma. Suite de Core idéntica (465/465) |
+
+| Comando | Resultado |
+|---|---|
+| `dotnet test` Infrastructure | ✅ **151/151** (antes 150; nueva: cancelación durante la extracción RTF) |
+| `dotnet test` App | ✅ **78/78** (antes 77; nueva: reproducción iniciada durante la enumeración) |
+| `dotnet test` Core | ✅ **465/465** tras la extracción del splitter |
+| Total | ✅ **719/719** (717 de la integral + 2) |
+| Builds | Core ✅ y App-Windows ✅ 0 advertencias (Android sin cambios de plataforma en esta pasada: el código compartido ya compiló en ambas) |
+| Pruebas en dispositivo | ⚠️ Siguen pendientes (sin hardware): F7/F8/F23 y la medición de silencios requieren dispositivo |
 
 ## Evidencia histórica (2026-11-28)
 

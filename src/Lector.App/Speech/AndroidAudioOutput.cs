@@ -27,7 +27,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
     private TaskCompletionSource? _prepared;
     private TaskCompletionSource? _ended;
     private double _volume = 1.0;
-    private bool _disposed;
+    private int _disposed;
     private bool _pausedByUs;
     private long _prepareTicks;
     private long _startTicks;
@@ -103,7 +103,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
 
     public async Task PlayAsync(Stream audio, CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -143,7 +143,8 @@ public sealed class AndroidAudioOutput : IAudioOutput
                     }
                 }
 
-                var dataSource = new StreamMediaDataSource(streamToWrap, ownsStream);
+                var dataSource = new StreamMediaDataSource(streamToWrap, ownsStream,
+                    () => Interlocked.Increment(ref _playbackErrors));
                 try
                 {
                     player.SetDataSource(dataSource);
@@ -214,7 +215,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateSafe();
         }
     }
 
@@ -271,8 +272,14 @@ public sealed class AndroidAudioOutput : IAudioOutput
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateSafe();
         }
+    }
+
+    private void ReleaseGateSafe()
+    {
+        try { _gate.Release(); }
+        catch (ObjectDisposedException) { /* Dispose ya liberó la compuerta */ }
     }
 
     private void StopInternal()
@@ -324,8 +331,9 @@ public sealed class AndroidAudioOutput : IAudioOutput
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
+        // Idempotente y atómico: dos llamadas concurrentes no deben liberar el
+        // reproductor ni los listeners dos veces.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
 
         var player = _player;
@@ -347,10 +355,12 @@ public sealed class AndroidAudioOutput : IAudioOutput
     private sealed class StreamMediaDataSource : MediaDataSource
     {
         private readonly PositionedStreamReader _reader;
+        private readonly Action? _onReadError;
 
-        public StreamMediaDataSource(Stream stream, bool ownsStream = false)
+        public StreamMediaDataSource(Stream stream, bool ownsStream = false, Action? onReadError = null)
         {
             _reader = new PositionedStreamReader(stream, ownsStream);
+            _onReadError = onReadError;
         }
 
         public override long Size => _reader.Size;
@@ -367,6 +377,9 @@ public sealed class AndroidAudioOutput : IAudioOutput
             {
                 // Argumentos imposibles, stream liberado o error de lectura:
                 // -1 señala EOF al reproductor sin tumbar el proceso vía JNI.
+                // El error se cuenta: un fragmento truncado por esta vía debe
+                // verse en PlaybackErrors, no solo como fin de audio limpio.
+                _onReadError?.Invoke();
                 return -1;
             }
         }

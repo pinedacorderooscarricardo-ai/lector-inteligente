@@ -45,6 +45,21 @@ public class ContinuousPlaybackTests
     }
 
     [Fact]
+    public void StateMachine_TreatsFailedAndErrorAsTheSameTerminalFailure()
+    {
+        foreach (var failure in new[] { PlaybackState.Failed, PlaybackState.Error })
+        {
+            Assert.True(PlaybackStateMachine.IsFailure(failure), $"{failure} debe ser un fallo.");
+            Assert.True(PlaybackStateMachine.IsTerminal(failure), $"{failure} debe ser terminal.");
+            Assert.True(PlaybackStateMachine.IsIdleOrTerminal(failure), $"{failure} debe permitir una sesión nueva.");
+            Assert.False(PlaybackStateMachine.IsActive(failure), $"{failure} no debe estar activo.");
+        }
+
+        Assert.False(PlaybackStateMachine.IsFailure(PlaybackState.Completed));
+        Assert.False(PlaybackStateMachine.IsFailure(PlaybackState.Stopped));
+    }
+
+    [Fact]
     public void AdaptivePrefetch_IncreasesTargetWhenSynthesisIsTheBottleneck()
     {
         var controller = new AdaptivePrefetchController(2, 1, 8);
@@ -290,7 +305,13 @@ public class ContinuousPlaybackTests
         Assert.Equal(expected, engine.SynthesisCount);
         Assert.Equal(expected, engine.DisposedStreams);
         Assert.True(metrics.PrefetchPeak <= 3, $"Pico={metrics.PrefetchPeak}");
-        Assert.True(metrics.ActiveAudioStreamsPeak <= 3, $"Pico de streams={metrics.ActiveAudioStreamsPeak}");
+        // ActiveAudioStreams = fragmentos en cola + el que suena. La capacidad
+        // dura del canal es PrefetchFragments+1 = 3, así que el máximo real es 4;
+        // el objetivo adaptativo puede subir del inicial 2 (el test fallaba de
+        // forma intermitente asumiendo que nunca subía).
+        Assert.True(metrics.ActiveAudioStreamsPeak <= 4, $"Pico de streams={metrics.ActiveAudioStreamsPeak}");
+        Assert.True(metrics.ActiveAudioStreamsPeak <= metrics.PrefetchPeak + 1,
+            $"Pico de streams={metrics.ActiveAudioStreamsPeak}, pico de prefetch={metrics.PrefetchPeak}");
         Assert.True(metrics.TotalSynthesisTime > TimeSpan.Zero);
     }
 
@@ -426,31 +447,161 @@ public class ContinuousPlaybackTests
     }
 
     [Fact]
-    public async Task ResumeAsync_WithCanceledToken_ReleasesPauseGate()
+    public async Task ResumeAsync_WithCanceledToken_KeepsPausedUntilSuccessfulResume()
     {
         var engine = new ControlledSpeechEngine();
         var output = new ControlledAudioOutput
         {
             PlayDelay = TimeSpan.FromMilliseconds(20),
             // La salida no debe quedar esperando una reanudación real: solo se
-            // comprueba que la compuerta del motor se abre con el token cancelado.
+            // comprueba el contrato de la compuerta cuando el resume se cancela.
             BlockWhilePaused = false
         };
         var playback = new SpeechPlaybackEngine(engine, output);
         using var cts = new CancellationTokenSource();
 
-        await playback.PlayAsync(new PlaybackRequest("uno dos tres cuatro cinco", MaxFragmentLength: 60));
+        // Varios fragmentos: la lectura no puede completarse mientras la pausa
+        // siga vigente, así que el estado debe permanecer Paused de forma estable.
+        var text = string.Join(' ', Enumerable.Repeat("palabra", 60));
+        await playback.PlayAsync(new PlaybackRequest(text, MaxFragmentLength: 60));
         await WaitForConditionAsync(() => output.PlayedCount >= 1, "No empezó la reproducción.");
         await playback.PauseAsync();
         Assert.Equal(PlaybackState.Paused, playback.State);
 
         cts.Cancel();
-        await Assert.ThrowsAsync<OperationCanceledException>(() => playback.ResumeAsync(cts.Token));
+        // ThrowsAny: con la compuerta de sesión el token cancelado puede
+        // materializarse como TaskCanceledException (subclase), que es lo que
+        // los llamadores ya capturan como OperationCanceledException.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => playback.ResumeAsync(cts.Token));
 
-        // Sin la liberación en finally, productor y consumidor siguen esperando en
-        // WaitWhilePausedAsync y el motor no alcanza nunca un estado terminal.
+        // Contrato F3: un resume cancelado NO abre la compuerta ni reanuda la
+        // salida a medias; la sesión sigue Paused y admite un nuevo intento.
+        Assert.Equal(PlaybackState.Paused, playback.State);
+
+        await playback.ResumeAsync();
         await WaitForStateAsync(playback, PlaybackState.Completed);
         Assert.True(PlaybackStateMachine.IsTerminal(playback.State));
+    }
+
+    [Fact]
+    public void StateMachine_TryFinishCompletesAtomicallyFromPaused()
+    {
+        var machine = new PlaybackStateMachine();
+        Assert.True(machine.TryBegin(out var generation));
+        Assert.True(machine.TryTransition(generation, PlaybackState.Buffering));
+        Assert.True(machine.TryTransition(generation, PlaybackState.Playing));
+        Assert.True(machine.TryTransition(generation, PlaybackState.Paused));
+
+        // El cierre terminal desde Paused es atómico (sin paso por Playing) y
+        // acotado por generación; la tabla de TryTransition no cambia.
+        Assert.True(machine.TryFinish(generation, PlaybackState.Completed));
+        Assert.Equal(PlaybackState.Completed, machine.State);
+        Assert.False(machine.TryFinish(generation - 1, PlaybackState.Failed),
+            "Una generación antigua no puede cerrar la sesión.");
+        Assert.False(machine.TryFinish(generation, PlaybackState.Playing),
+            "TryFinish solo acepta destinos terminales.");
+    }
+
+    [Fact]
+    public async Task Playback_ThrowingStreamDisposeDoesNotLoseRemainingFragments()
+    {
+        var engine = new ControlledSpeechEngine
+        {
+            StreamFactory = text => new ThrowingDisposeStream(Encoding.UTF8.GetBytes($"WAV:{text}"))
+        };
+        var output = new ControlledAudioOutput { PlayDelay = TimeSpan.FromMilliseconds(1) };
+        var playback = new SpeechPlaybackEngine(engine, output);
+        var errors = new List<string>();
+        playback.ErrorOccurred += (_, e) =>
+        {
+            lock (errors) errors.Add(e.Message);
+        };
+        var text = string.Join(' ', Enumerable.Range(1, 40).Select(i => $"frag{i}"));
+        var expected = new LinguisticSegmenter().Segment(text, 60).Count;
+
+        await playback.PlayAsync(new PlaybackRequest(text, MaxFragmentLength: 60));
+        await WaitForStateAsync(playback, PlaybackState.Completed);
+
+        var metrics = ((IPlaybackMetricsProvider)playback).CurrentMetrics;
+        Assert.Equal(expected, metrics.PlayedFragments);
+        Assert.Equal(expected, output.PlayedCount);
+        lock (errors)
+            Assert.Contains(errors, m => m.Contains("liberar el búfer", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FinishCanceledPipeline_EndsNonTerminalStateInStopped()
+    {
+        // La rama de cancelación del pipeline puede ejecutarse sin excepción cuando
+        // la cancelación llega en la ventana posterior al fin de ambas mitades.
+        // Esa carrera no es reproducible de forma determinista con los fakes, así
+        // que se prueba directamente la transición que ejecuta la rama.
+        var machine = new PlaybackStateMachine();
+        Assert.True(machine.TryBegin(out var generation));
+        Assert.True(machine.TryTransition(generation, PlaybackState.Buffering));
+        Assert.True(machine.TryTransition(generation, PlaybackState.Playing));
+        var raised = new List<PlaybackState>();
+
+        SpeechPlaybackEngine.FinishCanceledPipeline(machine, generation, raised.Add);
+
+        Assert.Equal(PlaybackState.Stopped, machine.State);
+        Assert.Equal(new[] { PlaybackState.Stopped }, raised);
+    }
+
+    [Fact]
+    public void FinishCanceledPipeline_LeavesTerminalAndStoppingStatesUntouched()
+    {
+        var machine = new PlaybackStateMachine();
+        Assert.True(machine.TryBegin(out var completedGeneration));
+        Assert.True(machine.TryTransition(completedGeneration, PlaybackState.Buffering));
+        Assert.True(machine.TryTransition(completedGeneration, PlaybackState.Playing));
+        Assert.True(machine.TryTransition(completedGeneration, PlaybackState.Completed));
+        var raised = new List<PlaybackState>();
+
+        SpeechPlaybackEngine.FinishCanceledPipeline(machine, completedGeneration, raised.Add);
+        Assert.Equal(PlaybackState.Completed, machine.State);
+        Assert.Empty(raised);
+
+        // En Stopping, StopCoreAsync es quien completa la secuencia y publica Stopped.
+        Assert.True(machine.TryBegin(out var stoppingGeneration));
+        Assert.True(machine.TryTransition(stoppingGeneration, PlaybackState.Buffering));
+        Assert.True(machine.TryTransition(stoppingGeneration, PlaybackState.Playing));
+        Assert.True(machine.TryTransition(stoppingGeneration, PlaybackState.Stopping));
+
+        SpeechPlaybackEngine.FinishCanceledPipeline(machine, stoppingGeneration, raised.Add);
+        Assert.Equal(PlaybackState.Stopping, machine.State);
+        Assert.Empty(raised);
+    }
+
+    [Fact]
+    public async Task Playback_CancellationAfterLastFragmentStillEndsTerminal()
+    {
+        // Un solo fragmento: el canal ya está completado cuando la salida pide la
+        // cancelación del llamador. Ninguna de las dos mitades debe lanzar.
+        var engine = new ControlledSpeechEngine();
+        var output = new ControlledAudioOutput { PlayDelay = TimeSpan.Zero };
+        var playback = new SpeechPlaybackEngine(engine, output);
+        using var cts = new CancellationTokenSource();
+        var states = new List<PlaybackState>();
+        playback.StatusChanged += (_, status) =>
+        {
+            lock (states) states.Add(status.State);
+        };
+        output.OnPlayStarted = () =>
+        {
+            cts.Cancel();
+            return Task.CompletedTask;
+        };
+
+        await playback.PlayAsync(new PlaybackRequest("uno dos tres cuatro cinco", MaxFragmentLength: 900), cts.Token);
+        await WaitForConditionAsync(() => PlaybackStateMachine.IsTerminal(playback.State),
+            $"El pipeline quedó en {playback.State}.");
+
+        Assert.Equal(PlaybackState.Stopped, playback.State);
+        lock (states)
+        {
+            Assert.Contains(PlaybackState.Stopped, states);
+        }
     }
 
     [Fact]
@@ -548,6 +699,7 @@ public class ContinuousPlaybackTests
         public int StopCalls => Volatile.Read(ref _stopCalls);
         public int MaxConcurrentSynthesis { get; private set; }
         public TimeSpan SynthesisDelay { get; set; } = TimeSpan.FromMilliseconds(1);
+        public Func<string, Stream>? StreamFactory { get; set; }
 
         public async Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
         {
@@ -560,7 +712,7 @@ public class ContinuousPlaybackTests
                 // una síntesis cancelada durante el retardo no debe contarse como creada.
                 var index = Interlocked.Increment(ref _synthesisCount);
                 CreatedIds.Add(index);
-                return new TrackingStream(Encoding.UTF8.GetBytes($"WAV:{request.Text}"),
+                return StreamFactory?.Invoke(request.Text) ?? new TrackingStream(Encoding.UTF8.GetBytes($"WAV:{request.Text}"),
                     () =>
                     {
                         Interlocked.Increment(ref _disposedStreams);
@@ -705,6 +857,14 @@ public class ContinuousPlaybackTests
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class ThrowingDisposeStream : MemoryStream
+    {
+        public ThrowingDisposeStream(byte[] buffer) : base(buffer, writable: false) { }
+
+        public override ValueTask DisposeAsync() =>
+            throw new InvalidOperationException("Fallo simulado al liberar el búfer.");
     }
 
     private sealed class TrackingStream : MemoryStream

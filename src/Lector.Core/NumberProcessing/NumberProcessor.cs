@@ -13,6 +13,8 @@ namespace Lector.Core.NumberProcessing;
 /// </summary>
 public sealed partial class NumberProcessor : INumberProcessor
 {
+    private static readonly Regex WhitespaceRun = new(@"\s{2,}", RegexOptions.None, RegexSafety.Timeout);
+
     private static readonly string[] SpanishDigits =
         { "cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve" };
 
@@ -26,12 +28,30 @@ public sealed partial class NumberProcessor : INumberProcessor
         if (string.IsNullOrEmpty(text)) return string.Empty;
 
         var sb = new StringBuilder(text.Length + 64);
-        foreach (Match match in TokenPattern().Matches(text))
+        try
         {
-            var value = Transform(match, options);
-            sb.Append(value);
+            foreach (Match match in TokenPattern().Matches(text))
+            {
+                var value = Transform(match, options);
+                sb.Append(value);
+            }
         }
-        return Regex.Replace(sb.ToString(), @"\s{2,}", " ").Trim();
+        catch (RegexMatchTimeoutException ex)
+        {
+            // Entrada adversaria: se devuelve el texto original sin interpretar.
+            RegexSafety.Report(ex, nameof(NumberProcessor));
+            return text;
+        }
+
+        try
+        {
+            return WhitespaceRun.Replace(sb.ToString(), " ").Trim();
+        }
+        catch (RegexMatchTimeoutException ex)
+        {
+            RegexSafety.Report(ex, nameof(NumberProcessor));
+            return sb.ToString().Trim();
+        }
     }
 
     private static string Transform(Match match, NumberProcessingOptions options)
@@ -265,6 +285,6 @@ public sealed partial class NumberProcessor : INumberProcessor
         @"|(?<num>\-?\d+(?:[.,]\d{3})*(?:[.,]\d+)?%?)" +
         @"|(?<word>\p{L}+)" +
         @"|(?<other>.)",
-        RegexOptions.Compiled | RegexOptions.Singleline)]
+        RegexOptions.Compiled | RegexOptions.Singleline, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex TokenPattern();
 }

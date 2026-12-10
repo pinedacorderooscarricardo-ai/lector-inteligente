@@ -17,19 +17,26 @@ namespace Lector.App.ViewModels;
 /// Expone al usuario todas las opciones que realmente llegan a los procesadores:
 /// símbolos, emojis, números, voz local, velocidad e idioma. Ningún control es decorativo.
 /// </summary>
-public sealed class MainViewModel : INotifyPropertyChanged
+public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 {
     private readonly ReadingCoordinator _coordinator;
     private readonly ISpeechPlaybackEngine _playback;
     private readonly IVoiceCatalog _catalog;
     private readonly IPreferencesStore _preferences;
     private readonly IDocumentImportService _documents;
+    private readonly IVoiceProfileStore _profiles;
     private readonly Func<Task<string?>> _pasteText;
     private readonly Func<Task<string?>> _pickFile;
     private readonly Action<Action> _dispatch;
     private readonly Func<bool> _isMainThread;
     private readonly SemaphoreSlim _loadGate = new(1, 1);
     private readonly SemaphoreSlim _selectionGate = new(1, 1);
+    // Se conservan los delegados para poder desuscribirse: el ViewModel es singleton
+    // y un evento del catálogo o del reproductor no debe retenerlo tras su cierre.
+    private readonly EventHandler<SpeechError> _catalogErrorHandler;
+    private readonly EventHandler<PlaybackStatus> _playbackStatusHandler;
+    private readonly EventHandler<SpeechError> _playbackErrorHandler;
+    private int _disposed;
 
     private string _text = string.Empty;
     private bool _codeModeEnabled;
@@ -43,6 +50,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _offlineOnly = true;
     private string _voiceStatus = "Consultando voces…";
     private double _readingRate = 1.0;
+    private double _readingVolume = 1.0;
+    private double _readingPitch = 1.0;
+    private VoiceProfile? _selectedProfile;
+    private string _profileName = string.Empty;
+    private string _profileStatus = "Selecciona una voz y guarda tu primer perfil.";
     private double _progress;
     private string _status = "Listo";
     private string _currentText = string.Empty;
@@ -57,14 +69,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public MainViewModel(ReadingCoordinator coordinator, ISpeechPlaybackEngine playback,
         IVoiceCatalog catalog, IPreferencesStore preferences, IDocumentImportService documents,
+        IVoiceProfileStore profiles,
         Func<Task<string?>>? pasteText = null, Func<Task<string?>>? pickFile = null,
         Action<Action>? dispatch = null, Func<bool>? isMainThread = null)
     {
-        _coordinator = coordinator;
-        _playback = playback;
-        _catalog = catalog;
-        _preferences = preferences;
-        _documents = documents;
+        _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
+        _playback = playback ?? throw new ArgumentNullException(nameof(playback));
+        _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+        _preferences = preferences ?? throw new ArgumentNullException(nameof(preferences));
+        _documents = documents ?? throw new ArgumentNullException(nameof(documents));
+        _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
 
         // Los servicios de plataforma se pueden sustituir en pruebas; en producción se
         // usan las implementaciones de MAUI.
@@ -75,35 +89,26 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         // Las preferencias se recuperan al iniciar; los valores por defecto solo se
         // aplican la primera vez (símbolos interpretados, modo código desactivado).
-        // La lectura es una consulta local breve y no bloquea la interfaz.
-        _codeModeEnabled = _preferences.Get<bool?>("CodeModeEnabled") ?? false;
-        _symbolsEnabled = _preferences.Get<bool?>("SymbolsEnabled") ?? true;
-        _readingRate = _preferences.Get<double?>("ReadingRate") ?? 1.0;
-        _offlineOnly = _preferences.Get<bool?>("OfflineVoicesOnly") ?? true;
+        // Un fallo del almacén no debe impedir arrancar: se usan los valores por defecto.
+        try { LoadPreferences(); }
+        catch (Exception ex)
+        {
+            Status = $"No se pudieron cargar las preferencias: {UserFacingErrors.Describe(ex)}";
+        }
 
-        // Los selectores también persisten (antes cada reinicio los devolvía a
-        // Interpret/Contextual/Natural/Español). Solo se acepta un valor que
-        // siga estando entre las opciones ofrecidas por la interfaz.
-        if (_preferences.Get<string?>("SymbolMode") is { } symbolMode && SymbolModes.Contains(symbolMode))
-            _symbolMode = symbolMode;
-        if (_preferences.Get<string?>("EmojiMode") is { } emojiMode && EmojiModes.Contains(emojiMode))
-            _emojiMode = emojiMode;
-        if (_preferences.Get<string?>("NumberMode") is { } numberMode && NumberModes.Contains(numberMode))
-            _numberMode = numberMode;
-        if (_preferences.Get<string?>("CodeReadingMode") is { } codeReadingMode && CodeReadingModes.Contains(codeReadingMode))
-            _codeReadingMode = codeReadingMode;
-        if (_preferences.Get<string?>("ReadingCulture") is { } readingCulture && ReadingCultures.Contains(readingCulture))
-            _readingCulture = readingCulture;
-
-        _catalog.ErrorOccurred += (_, e) => _dispatch(() => Status = e.Message);
-        _playback.StatusChanged += (_, s) => _dispatch(() =>
+        _catalogErrorHandler = (_, e) => _dispatch(() => Status = e.Message);
+        _playbackStatusHandler = (_, s) => _dispatch(() =>
         {
             Status = PlaybackStatusFormatter.Compact(s);
             Progress = s.Fraction;
             CurrentText = s.CurrentText ?? string.Empty;
             RefreshPlaybackUi();
         });
-        _playback.ErrorOccurred += (_, e) => _dispatch(() => Status = e.Message);
+        _playbackErrorHandler = (_, e) => _dispatch(() => Status = e.Message);
+
+        _catalog.ErrorOccurred += _catalogErrorHandler;
+        _playback.StatusChanged += _playbackStatusHandler;
+        _playback.ErrorOccurred += _playbackErrorHandler;
 
         PlayCommand = new Command(async () => await SafeAsync(PlayAsync), () => !string.IsNullOrWhiteSpace(Text));
         PauseCommand = new Command(async () => await SafeAsync(() => _playback.PauseAsync()),
@@ -116,6 +121,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
         RefreshVoicesCommand = new Command(async () => await SafeAsync(() => LoadVoicesAsync(forceRefresh: true), showBusy: true), () => !IsBusy);
         ToggleAdvancedCommand = new Command(() => IsAdvancedExpanded = !IsAdvancedExpanded);
         TogglePlaybackCommand = new Command(async () => await SafeAsync(TogglePlaybackAsync), CanTogglePlayback);
+        NewProfileCommand = new Command(NewProfile);
+        SaveProfileCommand = new Command(async () => await SafeAsync(SaveProfileAsync));
+        DuplicateProfileCommand = new Command(async () => await SafeAsync(DuplicateProfileAsync),
+            () => SelectedProfile is not null);
+        DeleteProfileCommand = new Command(async () => await SafeAsync(DeleteProfileAsync),
+            () => SelectedProfile is not null);
+        ApplyProfileCommand = new Command(async () => await SafeAsync(ApplyProfileAsync),
+            () => SelectedProfile is not null);
+
+        try { LoadProfiles(); }
+        catch (Exception ex)
+        {
+            ProfileStatus = $"No se pudieron cargar los perfiles: {UserFacingErrors.Describe(ex)}";
+        }
     }
 
     public ICommand PlayCommand { get; }
@@ -127,6 +146,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand RefreshVoicesCommand { get; }
     public ICommand ToggleAdvancedCommand { get; }
     public ICommand TogglePlaybackCommand { get; }
+    public ICommand NewProfileCommand { get; }
+    public ICommand SaveProfileCommand { get; }
+    public ICommand DuplicateProfileCommand { get; }
+    public ICommand DeleteProfileCommand { get; }
+    public ICommand ApplyProfileCommand { get; }
 
     /// <summary>Error de importación mostrado junto al campo, no solo en la barra de estado.</summary>
     public string ImportError
@@ -273,17 +297,18 @@ public sealed class MainViewModel : INotifyPropertyChanged
         get => _selectedVoiceOption;
         set
         {
+            var previous = _selectedVoiceOption;
             if (!Set(ref _selectedVoiceOption, value)) return;
             OnPropertyChanged(nameof(SelectedVoiceDetails));
             if (_suppressSelectionPersistence || value is null)
                 return;
-            _ = ApplyVoiceSelectionAsync(value);
+            _ = ApplyVoiceSelectionAsync(value, previous);
         }
     }
 
     /// <summary>Idioma, plataforma y estado de la voz elegida, sin abrir otro selector.</summary>
     public string SelectedVoiceDetails => SelectedVoiceOption is null
-        ? "Ninguna voz seleccionada: se usará la voz del sistema."
+        ? "Ninguna voz seleccionada: se usará la voz guardada o la del sistema."
         : $"{SelectedVoiceOption.Availability.Voice.Culture} · {SelectedVoiceOption.Availability.Platform} · " +
           VoicePresentation.StateText(SelectedVoiceOption.Availability.State);
 
@@ -294,26 +319,57 @@ public sealed class MainViewModel : INotifyPropertyChanged
         set => Set(ref _voiceStatus, value);
     }
 
-    private async Task ApplyVoiceSelectionAsync(VoiceOption option)
+    /// <summary>¿Hay una lectura capturada (sonando o pausada) que un cambio de voz no debe tocar?</summary>
+    private bool PlaybackActive() => IsPlaying
+        || _playback.State is PlaybackState.Paused or PlaybackState.Stopping;
+
+    private async Task ApplyVoiceSelectionAsync(VoiceOption option, VoiceOption? previous)
     {
-        await _selectionGate.WaitAsync();
+        var gateTaken = false;
         try
         {
-            // Dos cambios rápidos en el Picker: solo se aplica el último.
-            if (!ReferenceEquals(_selectedVoiceOption, option))
-                return;
+            await _selectionGate.WaitAsync();
+            gateTaken = true;
+            try
+            {
+                // Dos cambios rápidos en el Picker: solo se aplica el último.
+                if (!ReferenceEquals(_selectedVoiceOption, option))
+                    return;
 
-            await _catalog.SelectAvailableAsync(option.Availability, _offlineOnly, persist: true);
-            VoiceStatus = $"Voz aplicada: {option.Label}";
+                // La petición en curso capturó voz y parámetros al empezar:
+                // cambiar el motor ahora solo surtiría efecto en fragmentos
+                // sueltos (Windows re-selecciona por fragmento) y la UI mentiría.
+                if (PlaybackActive())
+                {
+                    VoiceStatus = "Detén la lectura para cambiar la voz.";
+                    RevertSelection(previous, option);
+                    return;
+                }
+
+                await _catalog.SelectAvailableAsync(option.Availability, _offlineOnly, persist: true);
+                VoiceStatus = $"Voz aplicada: {option.Label}";
+            }
+            finally
+            {
+                if (gateTaken) _selectionGate.Release();
+            }
         }
         catch (Exception ex)
         {
             VoiceStatus = $"No se pudo aplicar la voz seleccionada: {UserFacingErrors.Describe(ex)}";
+            RevertSelection(previous, option);
         }
-        finally
-        {
-            _selectionGate.Release();
-        }
+    }
+
+    /// <summary>Devuelve el selector a la voz anterior si la intentada no llegó a aplicarse.</summary>
+    private void RevertSelection(VoiceOption? previous, VoiceOption attempted)
+    {
+        if (!ReferenceEquals(_selectedVoiceOption, attempted) || ReferenceEquals(previous, attempted))
+            return;
+
+        _suppressSelectionPersistence = true;
+        try { SelectedVoiceOption = previous; }
+        finally { _suppressSelectionPersistence = false; }
     }
 
     public double ReadingRate
@@ -321,9 +377,254 @@ public sealed class MainViewModel : INotifyPropertyChanged
         get => _readingRate;
         set
         {
-            var clamped = Math.Clamp(value, 0.1, 5.0);
+            var clamped = double.IsFinite(value) ? Math.Clamp(value, 0.1, 5.0) : 1.0;
             if (!Set(ref _readingRate, clamped)) return;
             _ = PersistAsync("ReadingRate", clamped);
+        }
+    }
+
+    /// <summary>Volumen de síntesis (0–1). Se aplica a la reproducción y a los perfiles.</summary>
+    public double ReadingVolume
+    {
+        get => _readingVolume;
+        set
+        {
+            var clamped = double.IsFinite(value) ? Math.Clamp(value, 0.0, 1.0) : 1.0;
+            if (!Set(ref _readingVolume, clamped)) return;
+            _ = PersistAsync("ReadingVolume", clamped);
+        }
+    }
+
+    /// <summary>Tono de síntesis (0–2). Solo tiene efecto si el motor lo soporta.</summary>
+    public double ReadingPitch
+    {
+        get => _readingPitch;
+        set
+        {
+            var clamped = double.IsFinite(value) ? Math.Clamp(value, 0.0, 2.0) : 1.0;
+            if (!Set(ref _readingPitch, clamped)) return;
+            _ = PersistAsync("ReadingPitch", clamped);
+        }
+    }
+
+    // ---- Perfiles de voz ----
+
+    public ObservableCollection<VoiceProfile> Profiles { get; } = new();
+
+    public VoiceProfile? SelectedProfile
+    {
+        get => _selectedProfile;
+        set
+        {
+            if (!Set(ref _selectedProfile, value)) return;
+            if (value is not null)
+                ProfileName = value.Name;
+            OnPropertyChanged(nameof(ProfileDetails));
+            (DuplicateProfileCommand as Command)?.ChangeCanExecute();
+            (DeleteProfileCommand as Command)?.ChangeCanExecute();
+            (ApplyProfileCommand as Command)?.ChangeCanExecute();
+        }
+    }
+
+    /// <summary>Resumen del perfil elegido: voz, motor y parámetros guardados.</summary>
+    public string ProfileDetails => SelectedProfile is null
+        ? "Ningún perfil seleccionado."
+        : $"{SelectedProfile.VoiceId} · {SelectedProfile.EngineId} · " +
+          $"{SelectedProfile.Rate:0.0}× · tono {SelectedProfile.Pitch:0.0} · " +
+          $"volumen {SelectedProfile.Volume:0.0}";
+
+    public string ProfileName
+    {
+        get => _profileName;
+        set => Set(ref _profileName, value);
+    }
+
+    public string ProfileStatus
+    {
+        get => _profileStatus;
+        set => Set(ref _profileStatus, value);
+    }
+
+    /// <summary>
+    /// Recupera las preferencias con validación: un valor guardado puede ser JSON
+    /// válido pero absurdo (99, -1, NaN) y llegar al motor para fallar al reproducir.
+    /// </summary>
+    private void LoadPreferences()
+    {
+        _codeModeEnabled = _preferences.Get<bool?>("CodeModeEnabled") ?? false;
+        _symbolsEnabled = _preferences.Get<bool?>("SymbolsEnabled") ?? true;
+        _readingRate = ClampPreference(_preferences.Get<double?>("ReadingRate"), 1.0, 0.1, 5.0);
+        _readingVolume = ClampPreference(_preferences.Get<double?>("ReadingVolume"), 1.0, 0.0, 1.0);
+        _readingPitch = ClampPreference(_preferences.Get<double?>("ReadingPitch"), 1.0, 0.0, 2.0);
+        _offlineOnly = _preferences.Get<bool?>("OfflineVoicesOnly") ?? true;
+
+        // Los selectores también persisten (antes cada reinicio los devolvía a
+        // Interpret/Contextual/Natural/Español). Solo se acepta un valor que
+        // siga estando entre las opciones ofrecidas por la interfaz.
+        if (_preferences.Get<string?>("SymbolMode") is { } symbolMode && SymbolModes.Contains(symbolMode))
+            _symbolMode = symbolMode;
+        if (_preferences.Get<string?>("EmojiMode") is { } emojiMode && EmojiModes.Contains(emojiMode))
+            _emojiMode = emojiMode;
+        if (_preferences.Get<string?>("NumberMode") is { } numberMode && NumberModes.Contains(numberMode))
+            _numberMode = numberMode;
+        if (_preferences.Get<string?>("CodeReadingMode") is { } codeReadingMode && CodeReadingModes.Contains(codeReadingMode))
+            _codeReadingMode = codeReadingMode;
+        if (_preferences.Get<string?>("ReadingCulture") is { } readingCulture && ReadingCultures.Contains(readingCulture))
+            _readingCulture = readingCulture;
+    }
+
+    /// <summary>Recorta al rango admitido; un valor no finito (NaN/∞) usa el de por defecto.</summary>
+    private static double ClampPreference(double? value, double fallback, double min, double max) =>
+        value is { } v && double.IsFinite(v) ? Math.Clamp(v, min, max) : fallback;
+
+    private void LoadProfiles()
+    {
+        Profiles.Clear();
+        foreach (var profile in _profiles.GetProfiles())
+            Profiles.Add(profile);
+
+        var active = _profiles.GetActiveProfile();
+        SelectedProfile = active ?? Profiles.FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Desvincula el editor del perfil seleccionado: el próximo Guardar crea
+    /// uno nuevo en vez de sobrescribir el actual. Sin esto, tras el primer
+    /// perfil no había forma de crear un segundo distinto de Duplicar.
+    /// </summary>
+    private void NewProfile()
+    {
+        SelectedProfile = null;
+        ProfileName = string.Empty;
+        ProfileStatus = "Nuevo perfil: elige una voz y pulsa Guardar.";
+    }
+
+    private Task SaveProfileAsync()
+    {
+        var voice = SelectedVoiceOption;
+        if (voice is null)
+        {
+            ProfileStatus = "Selecciona una voz antes de guardar el perfil.";
+            return Task.CompletedTask;
+        }
+
+        var name = string.IsNullOrWhiteSpace(ProfileName)
+            ? $"Perfil {voice.Label}"
+            : ProfileName.Trim();
+        var profile = new VoiceProfile(
+            SelectedProfile?.Id ?? Guid.NewGuid().ToString("N"),
+            name,
+            voice.VoiceId,
+            voice.Availability.EngineId,
+            ReadingRate,
+            ReadingVolume,
+            ReadingPitch);
+
+        try
+        {
+            _profiles.SaveProfile(profile);
+        }
+        catch (Exception ex)
+        {
+            ProfileStatus = $"No se pudo guardar el perfil: {UserFacingErrors.Describe(ex)}";
+            return Task.CompletedTask;
+        }
+
+        LoadProfiles();
+        SelectedProfile = Profiles.FirstOrDefault(p => p.Id == profile.Id);
+        ProfileStatus = $"Perfil guardado: {profile.Name}";
+        return Task.CompletedTask;
+    }
+
+    private Task DuplicateProfileAsync()
+    {
+        if (SelectedProfile is null) return Task.CompletedTask;
+        VoiceProfile? copy;
+        try { copy = _profiles.DuplicateProfile(SelectedProfile.Id); }
+        catch (Exception ex)
+        {
+            ProfileStatus = $"No se pudo duplicar el perfil: {UserFacingErrors.Describe(ex)}";
+            return Task.CompletedTask;
+        }
+
+        LoadProfiles();
+        if (copy is not null)
+        {
+            SelectedProfile = Profiles.FirstOrDefault(p => p.Id == copy.Id);
+            ProfileStatus = $"Perfil duplicado: {copy.Name}";
+        }
+        return Task.CompletedTask;
+    }
+
+    private Task DeleteProfileAsync()
+    {
+        if (SelectedProfile is null) return Task.CompletedTask;
+        var name = SelectedProfile.Name;
+        bool deleted;
+        try { deleted = _profiles.DeleteProfile(SelectedProfile.Id); }
+        catch (Exception ex)
+        {
+            ProfileStatus = $"No se pudo eliminar el perfil: {UserFacingErrors.Describe(ex)}";
+            return Task.CompletedTask;
+        }
+
+        ProfileStatus = deleted ? $"Perfil eliminado: {name}" : "El perfil ya no existía.";
+        LoadProfiles();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Aplica el perfil al motor y refleja en la interfaz lo realmente aplicado:
+    /// voz del catálogo, velocidad, volumen y tono que usará la siguiente lectura.
+    /// </summary>
+    private async Task ApplyProfileAsync()
+    {
+        var profile = SelectedProfile;
+        if (profile is null) return;
+
+        // Misma compuerta que la selección manual: sin ella, un cambio rápido
+        // de voz y un Apply podían persistirse en orden inverso al invocado y
+        // el perfil quedaba desactivado en silencio.
+        await _selectionGate.WaitAsync();
+        try
+        {
+            if (PlaybackActive())
+            {
+                ProfileStatus = "Detén la lectura para aplicar un perfil: la petición en curso conserva su voz y parámetros.";
+                return;
+            }
+
+            try
+            {
+                await _profiles.ApplyProfileAsync(profile);
+            }
+            catch (Exception ex)
+            {
+                ProfileStatus = $"No se pudo aplicar el perfil: {UserFacingErrors.Describe(ex)}";
+                return;
+            }
+
+            // La identidad es motor+voz, no solo el id de la voz. Si no está en
+            // la lista (p. ej. filtrada por «solo locales»), la selección se
+            // limpia: PlayAsync usará la voz persistida por el perfil, no una
+            // anterior que el selector conservara en silencio.
+            var match = Voices.FirstOrDefault(v =>
+                string.Equals(v.VoiceId, profile.VoiceId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(v.Availability.EngineId, profile.EngineId, StringComparison.OrdinalIgnoreCase));
+
+            // El perfil ya persistió voz y motor: no repetir la escritura.
+            _suppressSelectionPersistence = true;
+            try { SelectedVoiceOption = match; }
+            finally { _suppressSelectionPersistence = false; }
+
+            ReadingRate = profile.Rate;
+            ReadingVolume = profile.Volume;
+            ReadingPitch = profile.Pitch;
+            ProfileStatus = $"Perfil aplicado: {profile.Name}";
+        }
+        finally
+        {
+            _selectionGate.Release();
         }
     }
 
@@ -379,9 +680,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (_voicesLoaded && !forceRefresh)
             return;
 
-        await _loadGate.WaitAsync();
+        var gateTaken = false;
         try
         {
+            await _loadGate.WaitAsync();
+            gateTaken = true;
+
             if (_voicesLoaded && !forceRefresh)
                 return;
 
@@ -400,6 +704,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 _catalog.InvalidateVerification();
 
             var available = await _catalog.GetVoicesAsync();
+
+            // La lectura pudo empezar mientras el catálogo (y sus pruebas de
+            // síntesis) estaba en curso: en ese caso no se toca la selección
+            // ni la lista a mitad de reproducción.
+            if (PlaybackActive())
+            {
+                VoiceStatus = "Detén la lectura para actualizar las voces.";
+                return;
+            }
+
             var options = available
                 .Where(v => !_offlineOnly || v.IsAvailableOffline)
                 .Select(v => new VoiceOption(VoicePresentation.KeyOf(v),
@@ -416,9 +730,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
                     Voices.Add(option);
 
                 var persisted = _catalog.DefaultVoiceId;
+                var persistedEngine = _catalog.DefaultEngineId;
                 restored = persisted is null
                     ? null
                     : options.FirstOrDefault(v =>
+                        string.Equals(v.VoiceId, persisted, StringComparison.OrdinalIgnoreCase) &&
+                        (persistedEngine is null ||
+                         string.Equals(v.Availability.EngineId, persistedEngine, StringComparison.OrdinalIgnoreCase)))
+                    // Motor persistido obsoleto: se conserva el rescate por voz.
+                    ?? options.FirstOrDefault(v =>
                         string.Equals(v.VoiceId, persisted, StringComparison.OrdinalIgnoreCase));
 
                 // No se hacen cambios silenciosos: si la voz guardada desaparece o deja
@@ -437,6 +757,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _voicesLoaded = true;
             VoiceStatus = VoicePresentation.BuildStatus(available, options, restored is not null,
                 VoiceStatus, _voiceWasReconciled);
+
+            await ApplyRestoredVoiceAsync(restored).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -444,7 +766,33 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         finally
         {
-            _loadGate.Release();
+            if (gateTaken) _loadGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Deja aplicada en el motor la voz que muestra el selector al arrancar:
+    /// sin esto, `CurrentVoiceId` quedaba en la voz del sistema hasta la
+    /// primera síntesis aunque la restaurada fuera otra. Si la guardada hubo
+    /// que reconciliarla (desinstalada o filtrada), la alternativa propuesta
+    /// pasa a ser la persistida —antes el almacén seguía apuntando a la voz
+    /// desaparecida y cada arranque repetía el aviso—. Si la restaurada venía
+    /// de un perfil activo, `persist: false` conserva ese perfil activo.
+    /// </summary>
+    private async Task ApplyRestoredVoiceAsync(VoiceOption? restored)
+    {
+        var chosen = SelectedVoiceOption;
+        if (chosen is null || PlaybackActive())
+            return;
+
+        try
+        {
+            await _catalog.SelectAvailableAsync(chosen.Availability, _offlineOnly,
+                persist: _voiceWasReconciled && restored is null).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            VoiceStatus = $"No se pudo aplicar la voz seleccionada: {UserFacingErrors.Describe(ex)}";
         }
     }
 
@@ -552,18 +900,35 @@ public sealed class MainViewModel : INotifyPropertyChanged
         var preferences = new ReadingPreferences(
             CodeModeEnabled, CodeReadingMode, ReadingCulture, SymbolsEnabled,
             SymbolMode, EmojiMode, NumberMode, ReadingRate,
-            SourceFileName: sourceFileName);
+            SourceFileName: sourceFileName,
+            ReadingVolume: ReadingVolume,
+            ReadingPitch: ReadingPitch);
         var voiceId = SelectedVoiceOption?.VoiceId ?? _catalog.DefaultVoiceId;
 
         Status = "Preparando…";
         await _coordinator.PlayAsync(ReadingRequestFactory.Create(Text, preferences, voiceId));
     }
 
+    // Tope del pegado manual: el portapapeles puede contener MBs que el Editor
+    // debe componer antes de sonar. Los documentos importados no pasan por aquí
+    // (ya tienen sus propios límites en el importador).
+    private const int MaxPastedLength = 5_000_000;
+
     private async Task PasteAsync()
     {
         var text = await _pasteText();
-        if (!string.IsNullOrWhiteSpace(text))
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        if (text.Length > MaxPastedLength)
+        {
+            Text = text[..MaxPastedLength];
+            Status = $"El texto pegado supera los {MaxPastedLength:N0} caracteres y se ha recortado.";
+        }
+        else
+        {
             Text = text;
+        }
     }
 
     private async Task ImportAsync()
@@ -592,6 +957,22 @@ public sealed class MainViewModel : INotifyPropertyChanged
             ImportError = $"No se pudo importar: {UserFacingErrors.Describe(ex)}";
             Status = ImportError;
         }
+    }
+
+    /// <summary>
+    /// Desuscribe de los eventos del catálogo y del reproductor. Es un singleton del
+    /// contenedor, que lo libera al cerrar; un ViewModel que sobreviva a sus servicios
+    /// (pruebas, recarga) no debe retenerlos. No libera los servicios inyectados ni los
+    /// semáforos: los servicios son del contenedor y un cierre con operaciones pendientes
+    /// no debe hacerlas fallar con <see cref="ObjectDisposedException"/>.
+    /// </summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        _catalog.ErrorOccurred -= _catalogErrorHandler;
+        _playback.StatusChanged -= _playbackStatusHandler;
+        _playback.ErrorOccurred -= _playbackErrorHandler;
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

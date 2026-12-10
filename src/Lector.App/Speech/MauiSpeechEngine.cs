@@ -75,10 +75,21 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 
     public async Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
     {
-        _voiceId = voiceId;
         await EnsureLocalesAsync(ct).ConfigureAwait(false);
         if (_native is not null)
+        {
+            // Solo se fija el estado propio cuando el nativo acepta la voz:
+            // antes quedaba seleccionado un id que el nativo había rechazado.
             await _native.SelectVoiceAsync(voiceId, ct).ConfigureAwait(false);
+        }
+        else if (!_locales.ContainsKey(voiceId))
+        {
+            // Sin adaptador nativo no hay validación posterior: un id
+            // inexistente se aceptaba y persistía como voz por defecto.
+            throw new InvalidOperationException($"La voz '{voiceId}' no está disponible en este dispositivo.");
+        }
+
+        _voiceId = voiceId;
     }
 
     /// <summary>
@@ -286,19 +297,15 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             l.Language.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
         Stop();
-        if (_native is not null)
-            await _native.DisposeAsyncLike().ConfigureAwait(false);
+
+        // El adaptador nativo se inyecta y está registrado como singleton del
+        // contenedor: lo libera el composition root, no este motor (evita el doble
+        // Dispose). Aquí solo se libera lo propio.
         lock (_fallbackStopSync)
             _fallbackStopCts.Dispose();
+        return ValueTask.CompletedTask;
     }
-}
-
-/// <summary>Extensión pequeña para no exigir <c>IAsyncDisposable</c> al contrato nativo.</summary>
-internal static class NativeSynthesizerExtensions
-{
-    public static ValueTask DisposeAsyncLike(this IPlatformAudioSynthesizer synthesizer) =>
-        synthesizer is IAsyncDisposable disposable ? disposable.DisposeAsync() : ValueTask.CompletedTask;
 }

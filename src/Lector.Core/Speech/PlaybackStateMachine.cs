@@ -73,6 +73,33 @@ public sealed class PlaybackStateMachine
     /// <summary>Pasa a <see cref="PlaybackState.Stopping"/> desde cualquier estado activo.</summary>
     public bool TryBeginStop(long generation) => TryTransition(generation, PlaybackState.Stopping);
 
+    /// <summary>
+    /// Cierre terminal atómico desde un estado activo (Playing/Paused/Buffering).
+    /// Existe porque el puente en dos pasos «Paused→Playing→Completed» tiene una
+    /// ventana en la que una pausa puede interponerse y dejar el motor en Paused
+    /// sin worker tras completar la lectura. Solo debe llamarse cuando el llamador
+    /// ya verificó que no queda audio pendiente (o que la lectura falló):
+    /// <see cref="TryTransition"/> conserva intacta la tabla general.
+    /// </summary>
+    public bool TryFinish(long generation, PlaybackState target)
+    {
+        if (target is not (PlaybackState.Completed or PlaybackState.Failed or PlaybackState.Error))
+            return false;
+
+        lock (_sync)
+        {
+            if (generation != _generation)
+                return false;
+            if (_state == target)
+                return true;
+            if (_state is not (PlaybackState.Playing or PlaybackState.Paused or PlaybackState.Buffering))
+                return false;
+
+            _state = target;
+            return true;
+        }
+    }
+
     /// <summary>Devuelve el estado actual solo si pertenece a la generación indicada.</summary>
     public PlaybackState StateOf(long generation)
     {
@@ -84,8 +111,16 @@ public sealed class PlaybackStateMachine
         PlaybackState.Initializing or PlaybackState.Preparing or PlaybackState.Buffering or
         PlaybackState.Playing or PlaybackState.Paused or PlaybackState.Stopping;
 
+    /// <summary>
+    /// Error terminal de la reproducción. <see cref="PlaybackState.Failed"/> y
+    /// <see cref="PlaybackState.Error"/> son equivalentes semánticos (se conservan
+    /// ambos por compatibilidad binaria); todo consumidor debe tratarlos igual.
+    /// </summary>
+    public static bool IsFailure(PlaybackState state) =>
+        state is PlaybackState.Failed or PlaybackState.Error;
+
     public static bool IsTerminal(PlaybackState state) => state is
-        PlaybackState.Stopped or PlaybackState.Completed or PlaybackState.Error or PlaybackState.Failed;
+        PlaybackState.Stopped or PlaybackState.Completed || IsFailure(state);
 
     public static bool IsIdleOrTerminal(PlaybackState state) =>
         state == PlaybackState.Idle || IsTerminal(state);

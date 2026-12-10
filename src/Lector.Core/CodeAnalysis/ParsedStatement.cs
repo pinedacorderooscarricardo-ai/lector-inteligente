@@ -1,0 +1,30 @@
+namespace Lector.Core.CodeAnalysis;
+
+/// <summary>Estructura reconocida, todavía sin convertir en narración.</summary>
+internal sealed record ParsedStatement(
+    int Line,
+    string Original,
+    string Kind,
+    IReadOnlyList<CodeToken> Tokens,
+    int Depth = 0,
+    string? Name = null,
+    string? TypeName = null,
+    string? Value = null,
+    IReadOnlyList<CodeToken>? ValueTokens = null,
+    IReadOnlyList<string>? Parts = null,
+    IReadOnlyList<IReadOnlyList<CodeToken>>? PartTokens = null,
+    string? Target = null,
+    string? Operator = null,
+    IReadOnlyList<string>? Parameters = null,
+    bool WasFallback = false,
+    string? CommentTail = null,
+    string? SqlText = null,
+    string? Tag = null,
+    bool IsClosingTag = false,
+    string? Attributes = null,
+    string? Content = null,
+    bool HasClosingTag = false,
+    bool SelfClosing = false,
+    bool IsOptional = false,
+    string? Accessors = null,
+    string? BaseList = null);

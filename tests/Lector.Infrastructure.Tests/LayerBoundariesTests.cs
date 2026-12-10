@@ -28,6 +28,16 @@ public class LayerBoundariesTests
     }
 
     [Fact]
+    public void Infrastructure_DoesNotReferenceUpperLayers()
+    {
+        var infrastructure = typeof(PreferencesStoreAdapter).Assembly;
+        var forbidden = new[] { "Lector.App", "Lector.Cli" };
+
+        Assert.DoesNotContain(infrastructure.GetReferencedAssemblies(),
+            a => a.Name is not null && forbidden.Contains(a.Name, StringComparer.Ordinal));
+    }
+
+    [Fact]
     public void Core_DoesNotExposePlatformSpecificAudioContracts()
     {
         var core = typeof(ISpeechEngine).Assembly;

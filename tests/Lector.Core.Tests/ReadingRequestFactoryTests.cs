@@ -113,6 +113,18 @@ public class ReadingRequestFactoryTests
     }
 
     [Fact]
+    public void VolumeAndPitchReachPlayback()
+    {
+        var preferences = Preferences(rate: 1.5) with { ReadingVolume = 0.6, ReadingPitch = 1.3 };
+
+        var request = ReadingRequestFactory.Create("hola", preferences, null);
+
+        Assert.Equal(1.5, request.Playback!.Rate);
+        Assert.Equal(0.6, request.Playback.Volume);
+        Assert.Equal(1.3, request.Playback.Pitch);
+    }
+
+    [Fact]
     public void SymbolModeReachesCodeOptionsIncludingDisabledSymbols()
     {
         var enabled = ReadingRequestFactory.Create("x = 1",

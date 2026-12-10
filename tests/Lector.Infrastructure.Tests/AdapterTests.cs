@@ -138,6 +138,62 @@ public class AdapterTests
         }
     }
 
+    [Fact]
+    public async Task PreferencesStoreAdapter_AppliesWritesInCallOrder()
+    {
+        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
+        await using var adapter = new PreferencesStoreAdapter(store);
+
+        // Sin esperar cada escritura: la cola debe aplicarlas en orden de llamada.
+        var writes = Enumerable.Range(0, 50).Select(i => adapter.SetAsync("Contador", i)).ToArray();
+        await Task.WhenAll(writes);
+
+        Assert.Equal(49, adapter.Get<int>("Contador"));
+    }
+
+    [Fact]
+    public async Task PreferencesStoreAdapter_FlushWaitsForPendingWrites()
+    {
+        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
+        await using var adapter = new PreferencesStoreAdapter(store);
+
+        _ = adapter.SetAsync("Clave", "primero");
+        _ = adapter.SetAsync("Clave", "segundo");
+        await adapter.FlushAsync();
+
+        Assert.Equal("segundo", adapter.Get<string>("Clave"));
+    }
+
+    [Fact]
+    public async Task PreferencesStoreAdapter_CanceledBeforeWriteDoesNotPersist()
+    {
+        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
+        await using var adapter = new PreferencesStoreAdapter(store);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => adapter.SetAsync("Clave", 1, cts.Token));
+        await adapter.FlushAsync();
+
+        Assert.Null(adapter.Get<int?>("Clave"));
+    }
+
+    [Fact]
+    public async Task PreferencesStoreAdapter_DisposeDrainsPendingWrites()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db");
+        using (var store = new LocalStore(path))
+        {
+            var adapter = new PreferencesStoreAdapter(store);
+            _ = adapter.SetAsync("Clave", 7);
+            await adapter.DisposeAsync();
+        }
+
+        using var reopened = new LocalStore(path);
+        Assert.Equal(7, reopened.GetSetting<int>("Clave"));
+    }
+
     private sealed class FakeVoiceEngine : ISpeechEngine, ISpeechEngineStateKeeper
     {
         public FakeVoiceEngine(string id) => Id = id;

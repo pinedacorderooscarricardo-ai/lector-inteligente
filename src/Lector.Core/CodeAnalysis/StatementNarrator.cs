@@ -561,9 +561,16 @@ internal static class StatementNarrator
         return string.Empty;
     }
 
-    private static string TypeName(string? type, bool spanish, bool naturalStyle = true)
+    // Tope de anidamiento de genéricos/arrays: sin él, un tipo patológico
+    // «A<A<A<…» desbordaba la pila (incapturable), a diferencia de las
+    // interpolaciones, que ya están capadas. Al alcanzarlo se degrada a
+    // «tipo»/«type» conservando el resto de la narración.
+    private const int MaxTypeNestingDepth = 32;
+
+    private static string TypeName(string? type, bool spanish, bool naturalStyle = true, int depth = 0)
     {
         if (string.IsNullOrWhiteSpace(type)) return string.Empty;
+        if (depth >= MaxTypeNestingDepth) return spanish ? "tipo" : "type";
         var trimmed = type.Trim();
         // El puntero («int*») se anuncia («entero puntero»): no se recorta en
         // silencio como si fuera el tipo base.
@@ -580,12 +587,12 @@ internal static class StatementNarrator
         {
             var outer = trimmed[..generic];
             var inner = trimmed[(generic + 1)..^1];
-            var innerName = TypeName(inner, spanish, naturalStyle);
+            var innerName = TypeName(inner, spanish, naturalStyle, depth + 1);
             return (spanish ? $"{Spoken(outer)} de {innerName}" : $"{Spoken(outer)} of {innerName}") + pointerSuffix;
         }
         if (trimmed.EndsWith("[]", StringComparison.Ordinal))
-            return (spanish ? $"arreglo de {TypeName(trimmed[..^2], true, naturalStyle)}"
-                : $"array of {TypeName(trimmed[..^2], false, naturalStyle)}") + pointerSuffix;
+            return (spanish ? $"arreglo de {TypeName(trimmed[..^2], true, naturalStyle, depth + 1)}"
+                : $"array of {TypeName(trimmed[..^2], false, naturalStyle, depth + 1)}") + pointerSuffix;
 
         var lower = trimmed.ToLowerInvariant().TrimEnd('*');
         // Formas nominales (no adjetivos): se usan tras «de tipo» y tras

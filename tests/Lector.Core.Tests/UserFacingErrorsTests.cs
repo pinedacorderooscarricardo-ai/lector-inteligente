@@ -55,10 +55,34 @@ public class UserFacingErrorsTests
             UserFacingErrors.Describe(new UnauthorizedAccessException("acceso denegado")));
     }
 
-    // Contrato: solo InvalidDataException y NotSupportedException pueden filtrar
-    // su mensaje original, porque todas nuestras excepciones de esos tipos se
-    // lanzan con texto controlado (límites, formato, etc.). Cualquier otro tipo
-    // se sustituye por un mensaje genérico: ningún detalle del equipo llega al usuario.
+    [Fact]
+    public void RedactsInvalidDataThrownByForeignComponents()
+    {
+        // Un descompresor ajeno lanza InvalidDataException con detalles internos:
+        // no debe llegar su mensaje al usuario, solo el genérico.
+        using var stream = new MemoryStream(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+        var ex = Assert.Throws<InvalidDataException>(() =>
+        {
+            using var archive = new System.IO.Compression.ZipArchive(stream);
+            _ = archive.Entries.Count;
+        });
+
+        Assert.Equal("El archivo no tiene un formato válido.", UserFacingErrors.Describe(ex));
+    }
+
+    [Fact]
+    public void RedactsNotSupportedThrownByForeignComponents()
+    {
+        using var stream = new MemoryStream(new byte[4], writable: false);
+        var ex = Assert.Throws<NotSupportedException>(() => stream.WriteByte(1));
+
+        Assert.Equal("La operación solicitada no está disponible.", UserFacingErrors.Describe(ex));
+    }
+
+    // Contrato: los mensajes de InvalidDataException y NotSupportedException solo
+    // se conservan cuando los lanzó código propio (Lector.*); los de componentes
+    // ajenos se redactan. Cualquier otro tipo se sustituye por un mensaje
+    // genérico: ningún detalle del equipo llega al usuario.
     [Fact]
     public void RedactsDetailsFromGenericException()
     {

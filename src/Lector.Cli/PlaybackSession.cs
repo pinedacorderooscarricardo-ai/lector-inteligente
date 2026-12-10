@@ -1,4 +1,5 @@
 using Lector.Core.Abstractions;
+using Lector.Core.Speech;
 using Lector.Shared.Enums;
 using Lector.Shared.Models;
 
@@ -39,8 +40,9 @@ public sealed class PlaybackSession
             {
                 if (status.State is PlaybackState.Initializing or PlaybackState.Preparing or PlaybackState.Playing)
                     started = true;
-                if (!started || status.State is not (PlaybackState.Completed or PlaybackState.Stopped or
-                    PlaybackState.Failed or PlaybackState.Error or PlaybackState.Idle))
+                // Failed y Error son el mismo error terminal (ver PlaybackStateMachine.IsFailure).
+                if (!started || !(status.State is PlaybackState.Completed or PlaybackState.Stopped
+                    or PlaybackState.Idle || PlaybackStateMachine.IsFailure(status.State)))
                     return;
             }
             completed.TrySetResult(status.State);
@@ -50,6 +52,19 @@ public sealed class PlaybackSession
         try
         {
             await _playback.PlayAsync(request, ct).ConfigureAwait(false);
+
+            // Texto vacío (o sin fragmentos): el motor publica Idle y no hay
+            // arranque que esperar; sin este atajo la sesión aguardaba al
+            // timeout completo antes de devolver el control. Si ya llegó un
+            // estado terminal, manda ese (la comprobación de Idle es solo el
+            // caso sin ningún evento terminal y sin texto que reproducir).
+            if (!completed.Task.IsCompleted && _playback.State == PlaybackState.Idle &&
+                string.IsNullOrWhiteSpace(request.SpokenText))
+            {
+                _output.WriteLine("[lectura finalizada: Idle]");
+                return PlaybackState.Idle;
+            }
+
             var final = await completed.Task.WaitAsync(_timeout, ct).ConfigureAwait(false);
             if (ct.IsCancellationRequested)
             {

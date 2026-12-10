@@ -24,7 +24,19 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
         var result = new StringBuilder(text.Length + 64);
         var previousWasSpace = false;
 
-        foreach (var token in Tokenize(text))
+        IEnumerable<Token> tokens;
+        try
+        {
+            tokens = Tokenize(text);
+        }
+        catch (RegexMatchTimeoutException ex)
+        {
+            // Entrada adversaria: se devuelve el texto original sin interpretar.
+            RegexSafety.Report(ex, nameof(SymbolProcessor));
+            return text;
+        }
+
+        foreach (var token in tokens)
         {
             var spoken = Transform(token, options);
             if (string.IsNullOrEmpty(spoken))
@@ -188,6 +200,6 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
         @"|(?<word>[\p{L}\p{N}_]+)" +
         @"|(?<pause>[.,;:!?])" +
         @"|(?<sym>.)",
-        RegexOptions.Compiled | RegexOptions.Singleline)]
+        RegexOptions.Compiled | RegexOptions.Singleline, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex TokenPattern();
 }

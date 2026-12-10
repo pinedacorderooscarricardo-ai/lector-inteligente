@@ -17,21 +17,23 @@ internal static class ZipTextExtractor
     // el documento y un valor arbitrario agota la pila o el presupuesto de CPU.
     private const int MaxNestingDepth = 128;
 
-    public static string ExtractDocx(string path, ImportBudget budget)
+    public static string ExtractDocx(string path, ImportBudget budget, CancellationToken ct = default)
     {
         using var archive = ZipFile.OpenRead(path);
         var sb = new BudgetStringBuilder(budget);
 
         foreach (var name in new[] { "word/document.xml", "word/footnotes.xml", "word/endnotes.xml" })
         {
+            ct.ThrowIfCancellationRequested();
             var entry = archive.GetEntry(name);
             if (entry is null) continue;
 
-            var document = LoadSafe(entry);
+            var document = LoadSafe(entry, ct);
             XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
             foreach (var paragraph in document.Descendants(w + "p"))
             {
+                ct.ThrowIfCancellationRequested();
                 var line = string.Concat(paragraph.Descendants(w + "t").Select(t => t.Value));
                 if (line.Length > 0)
                     sb.AppendLine(line);
@@ -41,7 +43,7 @@ internal static class ZipTextExtractor
         return sb.ToString().TrimEnd();
     }
 
-    public static string ExtractEpub(string path, ImportBudget budget)
+    public static string ExtractEpub(string path, ImportBudget budget, CancellationToken ct = default)
     {
         using var archive = ZipFile.OpenRead(path);
         var sb = new BudgetStringBuilder(budget);
@@ -52,7 +54,7 @@ internal static class ZipTextExtractor
         var container = archive.GetEntry("META-INF/container.xml");
         if (container is not null)
         {
-            var xml = LoadSafe(container);
+            var xml = LoadSafe(container, ct);
             var rootFile = xml.Descendants().FirstOrDefault(e => e.Name.LocalName == "rootfile")
                 ?.Attribute("full-path")?.Value;
             if (!string.IsNullOrWhiteSpace(rootFile))
@@ -60,7 +62,7 @@ internal static class ZipTextExtractor
                 var opf = archive.GetEntry(rootFile);
                 if (opf is not null)
                 {
-                    var opfXml = LoadSafe(opf);
+                    var opfXml = LoadSafe(opf, ct);
                     var ids = opfXml.Descendants()
                         .Where(e => e.Name.LocalName == "itemref")
                         .Select(e => e.Attribute("idref")?.Value)
@@ -112,9 +114,11 @@ internal static class ZipTextExtractor
 
         foreach (var entry in ordered)
         {
-            var xml = LoadSafe(entry);
+            ct.ThrowIfCancellationRequested();
+            var xml = LoadSafe(entry, ct);
             foreach (var el in xml.Descendants().Where(e => blocks.Contains(e.Name.LocalName)))
             {
+                ct.ThrowIfCancellationRequested();
                 // Solo se empieza por bloques exteriores; AppendBlock recorre los
                 // hijos en orden y publica cada bloque hoja una sola vez.
                 if (el.Ancestors().Any(a => blocks.Contains(a.Name.LocalName)))
@@ -176,8 +180,9 @@ internal static class ZipTextExtractor
     }
 
     /// <summary>Carga un XML de la entrada con límite de tamaño y sin resolución externa.</summary>
-    private static XDocument LoadSafe(ZipArchiveEntry entry)
+    private static XDocument LoadSafe(ZipArchiveEntry entry, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (entry.Length > MaxEntryBytes)
             throw new InvalidDataException("Entrada demasiado grande.");
 
@@ -195,7 +200,7 @@ internal static class ZipTextExtractor
             using var stream = entry.Open();
             using var text = new StreamReader(stream, Encoding.UTF8,
                 detectEncodingFromByteOrderMarks: true);
-            var markup = ReadLimited(text);
+            var markup = ReadLimited(text, ct);
             using var sanitized = new StringReader(SanitizeMarkup(markup));
             using var reader = XmlReader.Create(sanitized, CreateSettings());
             return LoadSafeCore(reader);
@@ -230,13 +235,14 @@ internal static class ZipTextExtractor
         MaxCharactersInDocument = MaxEntryBytes
     };
 
-    private static string ReadLimited(TextReader reader)
+    private static string ReadLimited(TextReader reader, CancellationToken ct)
     {
         var sb = new StringBuilder();
         var buffer = new char[8192];
         int read;
         while ((read = reader.Read(buffer, 0, buffer.Length)) > 0)
         {
+            ct.ThrowIfCancellationRequested();
             if (sb.Length + read > MaxEntryBytes)
                 throw new InvalidDataException("Entrada demasiado grande.");
             sb.Append(buffer, 0, read);

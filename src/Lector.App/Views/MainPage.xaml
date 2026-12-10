@@ -56,7 +56,7 @@
                 <Border Style="{StaticResource Card}">
                     <VerticalStackLayout Spacing="8">
                         <Label Text="VOZ" Style="{StaticResource SectionTitle}" />
-                        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto"
+                        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
                               ColumnSpacing="10" RowSpacing="8">
                             <Label Grid.Row="0" Grid.Column="0" Text="Voz" Style="{StaticResource FieldLabel}" />
                             <Picker Grid.Row="0" Grid.Column="1" Style="{StaticResource PastelPicker}"
@@ -78,23 +78,82 @@
                                    Style="{StaticResource FieldLabel}" />
                             <Grid Grid.Row="3" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
                                 <Slider Style="{StaticResource PastelSlider}"
-                                        Minimum="0.5" Maximum="2.0" Value="{Binding ReadingRate}"
+                                        Minimum="0.1" Maximum="5.0" Value="{Binding ReadingRate}"
                                         VerticalOptions="Center"
                                         AutomationProperties.Name="Velocidad de lectura" />
                                 <Label Text="{Binding ReadingRate, StringFormat='{0:0.0}×'}"
                                        Style="{StaticResource FieldLabel}" MinimumWidthRequest="44" />
                             </Grid>
 
-                            <Label Grid.Row="4" Grid.Column="0" Text="Catálogo"
+                            <Label Grid.Row="4" Grid.Column="0" Text="Volumen"
                                    Style="{StaticResource FieldLabel}" />
-                            <Button Grid.Row="4" Grid.Column="1" Text="Actualizar voces"
+                            <Grid Grid.Row="4" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <Slider Style="{StaticResource PastelSlider}"
+                                        Minimum="0.0" Maximum="1.0" Value="{Binding ReadingVolume}"
+                                        VerticalOptions="Center"
+                                        AutomationProperties.Name="Volumen de lectura" />
+                                <Label Text="{Binding ReadingVolume, StringFormat='{0:P0}'}"
+                                       Style="{StaticResource FieldLabel}" MinimumWidthRequest="44" />
+                            </Grid>
+
+                            <Label Grid.Row="5" Grid.Column="0" Text="Tono"
+                                   Style="{StaticResource FieldLabel}" />
+                            <Grid Grid.Row="5" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <Slider Style="{StaticResource PastelSlider}"
+                                        Minimum="0.0" Maximum="2.0" Value="{Binding ReadingPitch}"
+                                        VerticalOptions="Center"
+                                        AutomationProperties.Name="Tono de lectura" />
+                                <Label Text="{Binding ReadingPitch, StringFormat='{0:0.0}'}"
+                                       Style="{StaticResource FieldLabel}" MinimumWidthRequest="44" />
+                            </Grid>
+
+                            <Label Grid.Row="6" Grid.Column="0" Text="Catálogo"
+                                   Style="{StaticResource FieldLabel}" />
+                            <Button Grid.Row="6" Grid.Column="1" Text="Actualizar voces"
                                     Style="{StaticResource GhostButton}"
                                     Command="{Binding RefreshVoicesCommand}"
                                     HorizontalOptions="Start" />
 
-                            <Label Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="2"
+                            <Label Grid.Row="7" Grid.Column="0" Grid.ColumnSpan="2"
                                    Text="{Binding VoiceStatus}" Style="{StaticResource HelperText}" />
                         </Grid>
+                    </VerticalStackLayout>
+                </Border>
+
+                <!-- Tarjeta: perfiles de voz -->
+                <Border Style="{StaticResource Card}">
+                    <VerticalStackLayout Spacing="8">
+                        <Label Text="PERFILES DE VOZ" Style="{StaticResource SectionTitle}" />
+                        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="8">
+                            <Label Grid.Row="0" Grid.Column="0" Text="Perfil" Style="{StaticResource FieldLabel}" />
+                            <Picker Grid.Row="0" Grid.Column="1" Style="{StaticResource PastelPicker}"
+                                    ItemsSource="{Binding Profiles}"
+                                    SelectedItem="{Binding SelectedProfile}"
+                                    ItemDisplayBinding="{Binding Name}"
+                                    AutomationProperties.Name="Seleccionar perfil de voz" />
+
+                            <Label Grid.Row="1" Grid.Column="0" Text="Nombre" Style="{StaticResource FieldLabel}" />
+                            <Entry Grid.Row="1" Grid.Column="1" Text="{Binding ProfileName}"
+                                   Placeholder="Nombre del perfil"
+                                   TextColor="{AppThemeBinding Light={StaticResource TextPrimary}, Dark={StaticResource TextPrimaryDark}}"
+                                   PlaceholderColor="{AppThemeBinding Light={StaticResource TextSecondary}, Dark={StaticResource TextSecondaryDark}}"
+                                   AutomationProperties.Name="Nombre del perfil" />
+                        </Grid>
+                        <Label Text="{Binding ProfileDetails}" Style="{StaticResource HelperText}" />
+                        <FlexLayout Wrap="Wrap" Direction="Row" JustifyContent="Start">
+                            <Button Text="Nuevo" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Command="{Binding NewProfileCommand}"
+                                    AutomationProperties.Name="Crear un perfil nuevo" />
+                            <Button Text="Guardar" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Command="{Binding SaveProfileCommand}" />
+                            <Button Text="Aplicar" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8"
+                                    Command="{Binding ApplyProfileCommand}" />
+                            <Button Text="Duplicar" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Command="{Binding DuplicateProfileCommand}" />
+                            <Button Text="Eliminar" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Command="{Binding DeleteProfileCommand}" />
+                        </FlexLayout>
+                        <Label Text="{Binding ProfileStatus}" Style="{StaticResource HelperText}" />
                     </VerticalStackLayout>
                 </Border>
 

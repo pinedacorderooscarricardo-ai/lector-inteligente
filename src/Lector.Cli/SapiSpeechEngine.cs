@@ -19,6 +19,7 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     // Candado compartido: selección de voz, síntesis y lectura no pueden solaparse.
     // Así verificar/cambiar una voz nunca altera una lectura en curso.
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _disposed;
     private int _rate;
     private double _volume;
     private double _pitch;
@@ -158,15 +159,11 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         ArgumentNullException.ThrowIfNull(request);
         ct.ThrowIfCancellationRequested();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
-        try { ct.ThrowIfCancellationRequested(); }
-        catch { _gate.Release(); throw; }
 
+        // Una sola limpieza en finally: si ct.Register lanzara (fuente ya
+        // liberada), la versión anterior dejaba el gate tomado para siempre.
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var registration = ct.Register(() =>
-        {
-            try { _synthesizer.SpeakAsyncCancelAll(); }
-            catch (InvalidOperationException) { /* el motor ya se detuvo */ }
-        });
+        var registration = default(CancellationTokenRegistration);
 
         void OnDone(object? sender, SpeakCompletedEventArgs e)
         {
@@ -181,6 +178,12 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         _synthesizer.SpeakCompleted += OnDone;
         try
         {
+            ct.ThrowIfCancellationRequested();
+            registration = ct.Register(() =>
+            {
+                try { _synthesizer.SpeakAsyncCancelAll(); }
+                catch (InvalidOperationException) { /* el motor ya se detuvo */ }
+            });
             _synthesizer.SpeakAsync(request.Text);
             // Carrera cancelación/arranque: si el token se canceló después de la
             // comprobación previa pero antes de SpeakAsync, el callback ya se ejecutó
@@ -199,7 +202,8 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             // veces cuando la cancelación llegó en la carrera anterior.
             _synthesizer.SpeakCompleted -= OnDone;
             registration.Dispose();
-            _gate.Release();
+            try { _gate.Release(); }
+            catch (ObjectDisposedException) { /* Dispose ya liberó la compuerta */ }
         }
     }
 
@@ -255,6 +259,9 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 
     public ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return ValueTask.CompletedTask;
+
         Stop();
         _synthesizer.Dispose();
         _gate.Dispose();

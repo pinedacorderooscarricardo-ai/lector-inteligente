@@ -22,7 +22,7 @@ public static class LectorComposition
         return new ReadingCoordinator(new TextProcessor(), new CodeReadingEngine(), playback);
     }
 
-    public static IVoiceCatalog CreateVoiceCatalog(LocalStore store, ISpeechEngine? engine = null)
+    public static VoiceCatalogAdapter CreateVoiceCatalog(LocalStore store, ISpeechEngine? engine = null)
     {
         ArgumentNullException.ThrowIfNull(store);
 

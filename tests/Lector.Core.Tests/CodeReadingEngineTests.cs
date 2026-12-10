@@ -20,6 +20,27 @@ public class CodeReadingEngineTests
     }
 
     [Fact]
+    public void DeeplyNestedGenericType_DoesNotOverflowTheStack()
+    {
+        // 5000 niveles de genérico en un solo tipo: la recursión de TypeName
+        // debe caparse (32) en vez de desbordar la pila, que es incapturable.
+        var type = string.Concat(Enumerable.Repeat("A<", 5000)) + "B" +
+                   string.Concat(Enumerable.Repeat(">", 5000));
+        var result = _engine.Read($"{type} valor;");
+
+        Assert.False(string.IsNullOrWhiteSpace(result.Narration));
+    }
+
+    [Fact]
+    public void DeeplyNestedArrayType_DoesNotOverflowTheStack()
+    {
+        var type = "entero" + string.Concat(Enumerable.Repeat("[]", 5000));
+        var result = _engine.Read($"{type} valores;");
+
+        Assert.False(string.IsNullOrWhiteSpace(result.Narration));
+    }
+
+    [Fact]
     public void ExplanationMode_DifferentFromNatural()
     {
         var options = new CodeReadingOptions { Mode = CodeReadingMode.Explanation };

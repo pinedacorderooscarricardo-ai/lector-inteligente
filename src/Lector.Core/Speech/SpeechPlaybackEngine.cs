@@ -144,7 +144,8 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                 _engine.SetVolume(request.Volume);
                 _engine.SetPitch(request.Pitch);
 
-                _worker = RunPipelineAsync(channel, generation, request, lifetime.Token);
+                var worker = RunPipelineAsync(channel, generation, request, lifetime.Token);
+                lock (_sync) _worker = worker;
             }
             catch (Exception ex)
             {
@@ -167,6 +168,18 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
     }
 
     public async Task PauseAsync(CancellationToken ct = default)
+    {
+        // Serializada con Play/Stop mediante la misma compuerta de sesión: sin
+        // esto, una pausa que ya capturó su generación podía actuar físicamente
+        // sobre la salida de una sesión nueva (Stop+Play intermedio) y dejarla
+        // congelada en Playing. La revalidación por generación del cuerpo queda
+        // como segunda defensa.
+        await _sessionGate.WaitAsync(ct).ConfigureAwait(false);
+        try { await PauseCoreAsync(ct).ConfigureAwait(false); }
+        finally { _sessionGate.Release(); }
+    }
+
+    private async Task PauseCoreAsync(CancellationToken ct = default)
     {
         TimeSpan position;
         TimeSpan duration;
@@ -233,6 +246,15 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
     public async Task ResumeAsync(CancellationToken ct = default)
     {
+        // Misma serialización que PauseAsync: la reanudación física y la
+        // apertura de la compuerta deben ser atómicas frente a Stop+Play.
+        await _sessionGate.WaitAsync(ct).ConfigureAwait(false);
+        try { await ResumeCoreAsync(ct).ConfigureAwait(false); }
+        finally { _sessionGate.Release(); }
+    }
+
+    private async Task ResumeCoreAsync(CancellationToken ct = default)
+    {
         long generation;
         lock (_sync)
         {
@@ -244,10 +266,12 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             generation = _generation;
         }
 
-        // Solo se abre la compuerta si la reanudación llegó a buen fin o si el
-        // token del llamador la canceló: en ese caso nadie va a reintentar y el
-        // pipeline debe poder avanzar hacia un estado terminal. Un fallo real de
-        // la salida conserva la pausa (y la compuerta) para permitir reintentar.
+        // Solo se abre la compuerta si la reanudación llegó a buen fin. Una
+        // cancelación del llamador o un fallo real de la salida conservan la
+        // pausa (y la compuerta cerrada) para poder reintentar: abrirla sin
+        // haber reanudado el reproductor físico dejaba el audio congelado con
+        // el estado en Playing, y en pausa diferida reanudaba contra la
+        // cancelación del llamador.
         // Misma revalidación que en Pause: no reanudar la salida de una sesión
         // nueva en nombre de la que se pausó (la compuerta ya se abre en el
         // finally solo para la generación vigente).
@@ -262,7 +286,8 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
         catch (OperationCanceledException)
         {
-            releaseGate = true;
+            // Sin reanudar físicamente: la compuerta sigue cerrada y el estado
+            // sigue en Paused, así que un nuevo ResumeAsync puede intentarlo.
             throw;
         }
         catch (Exception ex)
@@ -338,8 +363,12 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al detener la salida de audio.", true, ex)));
         }
 
-        var worker = _worker;
-        _worker = null;
+        Task? worker;
+        lock (_sync)
+        {
+            worker = _worker;
+            _worker = null;
+        }
         if (worker is not null)
         {
             try { await worker.ConfigureAwait(false); }
@@ -402,7 +431,11 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             await Task.WhenAll(producer, consumer).ConfigureAwait(false);
 
             if (ct.IsCancellationRequested || _states.StateOf(generation) == PlaybackState.Stopping)
+            {
+                FinishCanceledPipeline(_states, generation,
+                    state => RaiseStatus(state, string.Empty));
                 return;
+            }
 
             var played = Volatile.Read(ref _played);
             var pending = channel.Reader.Count;
@@ -413,13 +446,11 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             }
             else if (played == total && pending == 0)
             {
-                // Una pausa diferida sobre el último fragmento deja el estado en
-                // Paused: se cierra la pausa antes de publicar la finalización.
-                if (_states.StateOf(generation) == PlaybackState.Paused)
-                    _states.TryTransition(generation, PlaybackState.Playing);
-
                 // Completed solo si no queda audio en la cola y se reproducen todos.
-                if (_states.TryTransition(generation, PlaybackState.Completed))
+                // TryFinish es atómico desde Paused: el puente en dos pasos
+                // (Paused→Playing→Completed) perdía el estado terminal si la
+                // pausa aterrizaba entre ambas transiciones.
+                if (_states.TryFinish(generation, PlaybackState.Completed))
                     RaiseStatus(PlaybackState.Completed, string.Empty);
             }
             else
@@ -451,7 +482,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
             if (generation == Interlocked.Read(ref _generation))
             {
-                _worker = null;
+                lock (_sync) _worker = null;
                 // Intercambio atómico: StopCoreAsync puede estar leyendo el CTS
                 // en paralelo y no debe quedarse con una instancia ya liberada.
                 Interlocked.Exchange(ref _lifetime, null)?.Dispose();
@@ -501,7 +532,25 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
                 try
                 {
-                    if (WavFormatInspector.TryRead(audio, out var format) &&
+                    // La inspección es solo diagnóstico (métricas): su fallo no
+                    // debe descartar un fragmento perfectamente reproducible.
+                    bool inspected;
+                    WavFormatInfo format;
+                    try { inspected = WavFormatInspector.TryRead(audio, out format); }
+                    catch (Exception ex)
+                    {
+                        inspected = false;
+                        format = default;
+                        if (!mismatchReported)
+                        {
+                            mismatchReported = true;
+                            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                                $"No se pudo inspeccionar el formato de un fragmento: {UserFacingErrors.Describe(ex)}",
+                                true, ex)));
+                        }
+                    }
+
+                    if (inspected &&
                         _metrics.TryAcceptFormat(format))
                     {
                         _metrics.RecordFormatMismatch();
@@ -518,9 +567,10 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                 }
                 catch
                 {
-                    // Incluye cancelación, cierre del canal y fallo al inspeccionar:
-                    // ningún stream creado puede quedar abandonado.
-                    await audio.DisposeAsync().ConfigureAwait(false);
+                    // Incluye cancelación y cierre del canal: ningún stream
+                    // creado puede quedar abandonado, y un fallo al liberarlo
+                    // no debe enmascarar la excepción original.
+                    await SafeDisposeAsync(audio).ConfigureAwait(false);
                     throw;
                 }
 
@@ -562,6 +612,17 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                         ct.ThrowIfCancellationRequested();
                         await _pauseGate.WaitAsync(ct).ConfigureAwait(false);
 
+                        // Una pausa que cierra la compuerta inmediatamente
+                        // después de la espera anterior no debe iniciar el
+                        // fragmento: la compuerta es la fuente de verdad (se
+                        // cierra antes de publicar Paused y se abre tras
+                        // reanudar la salida), así que basta reesperar a ella.
+                        while (_pauseGate.IsClosed)
+                        {
+                            await _pauseGate.WaitAsync(ct).ConfigureAwait(false);
+                            ct.ThrowIfCancellationRequested();
+                        }
+
                         _prefetch.OnFragmentConsumed();
 
                         var now = DateTimeOffset.UtcNow;
@@ -577,10 +638,18 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
                         _cursor.MoveTo(fragment.Segment.FragmentIndex, fragment.Segment.Text);
 
-                        if (_states.StateOf(generation) != PlaybackState.Playing)
-                            _states.TryTransition(generation, PlaybackState.Playing);
+                        // Defensa en profundidad frente a la ventana anterior: si
+                        // la pausa aterrizó tras la revalidación, no se invierte
+                        // el estado a Playing (la espera de arriba ya impide
+                        // iniciar el fragmento mientras siga pausado).
+                        var stateBeforePlay = _states.StateOf(generation);
+                        if (stateBeforePlay != PlaybackState.Paused)
+                        {
+                            if (stateBeforePlay != PlaybackState.Playing)
+                                _states.TryTransition(generation, PlaybackState.Playing);
 
-                        RaiseStatus(PlaybackState.Playing);
+                            RaiseStatus(PlaybackState.Playing);
+                        }
 
                         var clock = Stopwatch.StartNew();
                         try
@@ -613,7 +682,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                     }
                     finally
                     {
-                        await fragment.Audio.DisposeAsync().ConfigureAwait(false);
+                        await SafeDisposeAsync(fragment.Audio).ConfigureAwait(false);
                     }
                 }
 
@@ -634,13 +703,33 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
     }
 
+    /// <summary>
+    /// Libera un búfer sin que su fallo aborte el pipeline: el fragmento ya se
+    /// reprodujo (o se descartó por cancelación), así que un dispose que lanza
+    /// solo se reporta, nunca sustituye al resultado ni pierde el resto.
+    /// </summary>
+    private async Task SafeDisposeAsync(Stream audio)
+    {
+        try { await audio.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                "No se pudo liberar el búfer de un fragmento.", true, ex)));
+        }
+    }
+
     /// <summary>Libera los streams pregenerados que no llegaron a reproducirse.</summary>
     private static async Task DrainAsync(ChannelReader<PreparedFragment> reader)
     {
         while (reader.TryRead(out var fragment))
         {
             try { await fragment.Audio.DisposeAsync().ConfigureAwait(false); }
-            catch (ObjectDisposedException) { /* ya liberado por otra vía */ }
+            catch (Exception ex)
+            {
+                // Un stream que no se libera no debe impedir liberar los demás
+                // ni la limpieza de la sesión en el finally del pipeline.
+                Debug.WriteLine($"DrainAsync: {ex.GetType().Name}: {ex.Message}");
+            }
         }
     }
 
@@ -686,6 +775,28 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
     }
 
+    /// <summary>
+    /// Cierra una sesión cuyo pipeline terminó sin excepción pero con el token del
+    /// llamador ya cancelado (o con una detención en curso). Sin esta transición el
+    /// estado podía quedarse en Playing/Buffering/Paused para siempre: la rama de
+    /// cancelación normal solo se ejecuta cuando <see cref="Task.WhenAll"/> lanza.
+    /// </summary>
+    internal static void FinishCanceledPipeline(PlaybackStateMachine states, long generation,
+        Action<PlaybackState> raiseStatus)
+    {
+        var state = states.StateOf(generation);
+        // Terminal: nada que corregir. Stopping: StopCoreAsync ya completa la
+        // secuencia y publica Stopped; adelantarse duplicaría el evento.
+        if (PlaybackStateMachine.IsTerminal(state) || state == PlaybackState.Stopping)
+            return;
+
+        // Desde Playing/Buffering/Paused/Preparing solo se llega a Stopped
+        // pasando por Stopping: la máquina de estados lo exige.
+        states.TryTransition(generation, PlaybackState.Stopping);
+        if (states.TryTransition(generation, PlaybackState.Stopped))
+            raiseStatus(PlaybackState.Stopped);
+    }
+
     private void Fail(long generation, string message, Exception? exception = null)
     {
         Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, message, false, exception)));
@@ -723,8 +834,11 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
-        await _engine.DisposeAsync().ConfigureAwait(false);
-        await _output.DisposeAsync().ConfigureAwait(false);
+
+        // El motor de voz y la salida de audio se inyectan: pertenecen al composition
+        // root que los creó (el contenedor de MAUI o Program en la CLI) y ese único
+        // dueño es quien los libera. Liberarlos aquí los dejaría doblemente liberados
+        // cuando el contenedor cierre sus singletons.
         _sessionGate.Dispose();
     }
 }

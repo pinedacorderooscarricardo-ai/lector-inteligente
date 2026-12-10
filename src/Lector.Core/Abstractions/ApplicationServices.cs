@@ -6,7 +6,19 @@ namespace Lector.Core.Abstractions;
 public interface IPreferencesStore
 {
     T? Get<T>(string key);
+
+    /// <summary>
+    /// Encola una escritura. Las escrituras de una misma instancia se aplican en el
+    /// orden en que se solicitaron; la tarea devuelta solo termina cuando la escritura
+    /// concreta se ha completado (o ha fallado).
+    /// </summary>
     Task SetAsync<T>(string key, T value, CancellationToken ct = default);
+
+    /// <summary>
+    /// Espera a que se hayan aplicado todas las escrituras encoladas. Se usa al
+    /// suspender o cerrar la aplicación para no perder la última preferencia.
+    /// </summary>
+    Task FlushAsync(CancellationToken ct = default);
 }
 
 /// <summary>Catálogo de voces locales, con verificación real y registro de motores.</summary>
@@ -14,6 +26,13 @@ public interface IVoiceCatalog
 {
     event EventHandler<SpeechError>? ErrorOccurred;
     string? DefaultVoiceId { get; }
+
+    /// <summary>
+    /// Motor de la voz persistida. La identidad de una voz es el par
+    /// (motor, voz): dos proveedores pueden exponer el mismo identificador.
+    /// Miembro por defecto para no romper implementaciones existentes.
+    /// </summary>
+    string? DefaultEngineId => null;
 
     int RegisterEngines(IEnumerable<ISpeechEngine> engines);
     void EnsureHasEngines();
