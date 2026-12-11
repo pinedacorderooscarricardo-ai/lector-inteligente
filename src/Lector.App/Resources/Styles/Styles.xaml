@@ -84,7 +84,8 @@
     <Style x:Key="PastelSlider" TargetType="Slider">
         <Setter Property="MinimumTrackColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryStrongDark}}" />
         <Setter Property="MaximumTrackColor" Value="{AppThemeBinding Light={StaticResource PrimaryPastel}, Dark={StaticResource PrimaryPastelDark}}" />
-        <Setter Property="ThumbColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryStrongDark}}" />
+        <!-- Perilla dorada sobre la pista roja, como en la imagen de referencia. -->
+        <Setter Property="ThumbColor" Value="{AppThemeBinding Light={StaticResource GoldAccent}, Dark={StaticResource GoldAccentDark}}" />
         <Setter Property="MinimumHeightRequest">
             <OnPlatform x:TypeArguments="x:Double">
                 <On Platform="Default" Value="44" />
@@ -185,6 +186,8 @@
 
     <Style x:Key="PlayerButton" TargetType="Button" BasedOn="{StaticResource FocusableButton}">
         <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryFillDark}}" />
+        <Setter Property="BorderColor" Value="{AppThemeBinding Light={StaticResource GoldAccent}, Dark={StaticResource GoldAccentDark}}" />
+        <Setter Property="BorderWidth" Value="3" />
         <Setter Property="TextColor" Value="{StaticResource White}" />
         <Setter Property="FontSize" Value="26" />
         <Setter Property="Padding" Value="0" />
@@ -205,6 +208,35 @@
         <Setter Property="CornerRadius" Value="24" />
         <Setter Property="HorizontalOptions" Value="Center" />
         <Setter Property="VerticalOptions" Value="Center" />
+    </Style>
+
+    <!-- Paneles de la imagen: etiquetas de campo y cabeceras de banda roja -->
+    <Style x:Key="PanelFieldLabel" TargetType="Label">
+        <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextPrimary}, Dark={StaticResource TextPrimaryDark}}" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="VerticalTextAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="PanelHeaderText" TargetType="Label">
+        <Setter Property="TextColor" Value="{StaticResource White}" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="FontAttributes" Value="Bold" />
+    </Style>
+
+    <!-- Barra lateral roja (solo en la vista ancha de MainPage). -->
+    <Style x:Key="SidebarNavButton" TargetType="Button" BasedOn="{StaticResource FocusableButton}">
+        <Setter Property="BackgroundColor" Value="Transparent" />
+        <Setter Property="TextColor" Value="{StaticResource SidebarText}" />
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="Padding" Value="14,10" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="HorizontalOptions" Value="Fill" />
+    </Style>
+
+    <Style x:Key="SidebarNavButtonActive" TargetType="Button" BasedOn="{StaticResource SidebarNavButton}">
+        <Setter Property="BackgroundColor" Value="{StaticResource GoldBright}" />
+        <Setter Property="TextColor" Value="{StaticResource GoldPillText}" />
+        <Setter Property="FontAttributes" Value="Bold" />
     </Style>
 
 </ResourceDictionary>

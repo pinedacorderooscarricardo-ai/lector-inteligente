@@ -23,8 +23,8 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Recursos de marca que el manifiesto de Android y el paquete de Windows esperan. -->
-    <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#6E5A9C" />
-    <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#FBF9FC" BaseSize="128,128" />
+    <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#9E1B1B" />
+    <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#FFF6E6" BaseSize="128,128" />
     <MauiImage Include="Resources\Images\*" />
   </ItemGroup>
   <ItemGroup>

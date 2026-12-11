@@ -2,51 +2,68 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml">
 
-    <!-- Superficies -->
-    <Color x:Key="AppBackground">#FBF9FC</Color>
-    <Color x:Key="Surface">#FFFFFF</Color>
-    <Color x:Key="SurfaceSoft">#F3EFF9</Color>
-    <Color x:Key="BorderColor">#E8E1F0</Color>
+    <!-- Tema de la imagen de referencia: rojo granate, dorado y crema.
+         Se conservan las claves existentes (MainPage/Styles las enlazan por
+         nombre) cambiando solo los valores; los pares claro/oscuro se mantienen
+         por encima del contraste AA para texto (4.5:1). -->
 
-    <!-- Lavanda: color principal -->
-    <Color x:Key="PrimaryPastel">#D9CFF2</Color>
-    <Color x:Key="PrimaryStrong">#6E5A9C</Color>
-    <!-- Texto sobre PrimaryPastel: 5.49:1 (AA) frente al 3.93:1 de PrimaryStrong -->
-    <Color x:Key="PrimaryOnPastel">#584580</Color>
+    <!-- Superficies crema -->
+    <Color x:Key="AppBackground">#FFF6E6</Color>
+    <Color x:Key="Surface">#FFFBF0</Color>
+    <Color x:Key="SurfaceSoft">#FFF3D9</Color>
+    <Color x:Key="BorderColor">#EAD9B8</Color>
 
-    <!-- Menta: estados positivos y voz verificada -->
-    <Color x:Key="MintPastel">#CDEBDD</Color>
-    <Color x:Key="MintStrong">#2F6B56</Color>
+    <!-- Rojo de marca: color principal (títulos, interruptores, sliders, progreso) -->
+    <Color x:Key="PrimaryPastel">#F6E2AC</Color>
+    <Color x:Key="PrimaryStrong">#9E1B1B</Color>
+    <!-- Texto sobre PrimaryPastel (dorado pálido): marrón oscuro, contraste AA -->
+    <Color x:Key="PrimaryOnPastel">#7A3B12</Color>
 
-    <!-- Durazno: acentos informativos y botón secundario del reproductor -->
-    <Color x:Key="PeachPastel">#FBE0D0</Color>
-    <Color x:Key="PeachStrong">#9E4A2F</Color>
+    <!-- Dorado: acento positivo (pastilla «sin conexión») y bordes decorativos -->
+    <Color x:Key="MintPastel">#FBE9BB</Color>
+    <Color x:Key="MintStrong">#8A5608</Color>
+
+    <!-- Rojo rosado pálido: botón de detener -->
+    <Color x:Key="PeachPastel">#FADBD3</Color>
+    <Color x:Key="PeachStrong">#B42318</Color>
 
     <!-- Errores -->
-    <Color x:Key="ErrorPastel">#FCEAEA</Color>
-    <Color x:Key="ErrorStrong">#9E3F3F</Color>
+    <Color x:Key="ErrorPastel">#FBE3D3</Color>
+    <Color x:Key="ErrorStrong">#9E2B1B</Color>
 
-    <!-- Texto -->
-    <Color x:Key="TextPrimary">#3A3650</Color>
-    <Color x:Key="TextSecondary">#726D88</Color>
+    <!-- Texto cálido -->
+    <Color x:Key="TextPrimary">#3B2417</Color>
+    <Color x:Key="TextSecondary">#75593D</Color>
     <Color x:Key="White">#FFFFFF</Color>
 
-    <!-- Tema oscuro: pares verificados contra AA (mínimo 4.5:1) -->
-    <Color x:Key="AppBackgroundDark">#14111C</Color>
-    <Color x:Key="SurfaceDark">#1E1A2B</Color>
-    <Color x:Key="SurfaceSoftDark">#2A2539</Color>
-    <Color x:Key="BorderColorDark">#3B3550</Color>
-    <Color x:Key="PrimaryPastelDark">#3E3358</Color>
-    <Color x:Key="PrimaryStrongDark">#B9A4E8</Color>
-    <Color x:Key="PrimaryFillDark">#7C64B8</Color>
-    <Color x:Key="PrimaryOnPastelDark">#EDE5FF</Color>
-    <Color x:Key="MintPastelDark">#1F3A30</Color>
-    <Color x:Key="MintStrongDark">#A6E3C6</Color>
-    <Color x:Key="PeachPastelDark">#432B24</Color>
-    <Color x:Key="PeachStrongDark">#F3BBA3</Color>
-    <Color x:Key="ErrorPastelDark">#3E2326</Color>
+    <!-- Marca de la imagen: bandas rojas, dorados y barra lateral -->
+    <Color x:Key="BrandRed">#A31621</Color>
+    <Color x:Key="BrandRedDark">#C1272D</Color>
+    <Color x:Key="GoldAccent">#D99A16</Color>
+    <Color x:Key="GoldAccentDark">#F2C14E</Color>
+    <Color x:Key="GoldBright">#F6C453</Color>
+    <Color x:Key="GoldPillText">#4A2E00</Color>
+    <Color x:Key="SidebarRed">#B4121B</Color>
+    <Color x:Key="SidebarRedDeep">#700A00</Color>
+    <Color x:Key="SidebarText">#FFF3DC</Color>
+    <Color x:Key="SidebarGoldText">#FFD98A</Color>
+
+    <!-- Tema oscuro: fondo burdeos muy oscuro y dorado legible sobre él -->
+    <Color x:Key="AppBackgroundDark">#1C110C</Color>
+    <Color x:Key="SurfaceDark">#26140F</Color>
+    <Color x:Key="SurfaceSoftDark">#331D16</Color>
+    <Color x:Key="BorderColorDark">#4A2C1E</Color>
+    <Color x:Key="PrimaryPastelDark">#4A2C12</Color>
+    <Color x:Key="PrimaryStrongDark">#F0BE63</Color>
+    <Color x:Key="PrimaryFillDark">#B91C1C</Color>
+    <Color x:Key="PrimaryOnPastelDark">#FFE7BD</Color>
+    <Color x:Key="MintPastelDark">#3A2A10</Color>
+    <Color x:Key="MintStrongDark">#FFD98A</Color>
+    <Color x:Key="PeachPastelDark">#4A1E18</Color>
+    <Color x:Key="PeachStrongDark">#F0A58F</Color>
+    <Color x:Key="ErrorPastelDark">#3E1D16</Color>
     <Color x:Key="ErrorStrongDark">#F3ADAD</Color>
-    <Color x:Key="TextPrimaryDark">#F5F1FA</Color>
-    <Color x:Key="TextSecondaryDark">#C4BCD6</Color>
+    <Color x:Key="TextPrimaryDark">#FFF6E9</Color>
+    <Color x:Key="TextSecondaryDark">#E3CDB0</Color>
 
 </ResourceDictionary>

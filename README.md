@@ -64,8 +64,9 @@ dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c 
 dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 465/465
 dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 151/151
 dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 25/25
-dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 78/78
-# Total: 719/719 verificadas el 2026-12-10 (ver docs/informes/auditoria-integral-prompts-01-07-2026-12-10.md)
+dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 86/86
+# Total: 727/727 (719 verificadas el 2026-12-10 + 8 de la interfaz de 2026-12-11;
+# ver docs/estado-de-etapas.md)
 ```
 
 Para Android, `scripts/verificar.ps1` configura automáticamente `JAVA_HOME`,

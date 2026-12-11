@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Text;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using Lector.Core.Abstractions;
@@ -66,6 +67,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _importError = string.Empty;
     private string? _importedText;
     private string? _importedFileName;
+    private string _importedFormat = "text";
+    private bool _importedIsCode;
+    private double _readerZoom = 1.0;
 
     public MainViewModel(ReadingCoordinator coordinator, ISpeechPlaybackEngine playback,
         IVoiceCatalog catalog, IPreferencesStore preferences, IDocumentImportService documents,
@@ -129,6 +133,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             () => SelectedProfile is not null);
         ApplyProfileCommand = new Command(async () => await SafeAsync(ApplyProfileAsync),
             () => SelectedProfile is not null);
+        ZoomInCommand = new Command(() => ReaderZoom += 0.1);
+        ZoomOutCommand = new Command(() => ReaderZoom -= 0.1);
 
         try { LoadProfiles(); }
         catch (Exception ex)
@@ -151,6 +157,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public ICommand DuplicateProfileCommand { get; }
     public ICommand DeleteProfileCommand { get; }
     public ICommand ApplyProfileCommand { get; }
+    public ICommand ZoomInCommand { get; }
+    public ICommand ZoomOutCommand { get; }
 
     /// <summary>Error de importación mostrado junto al campo, no solo en la barra de estado.</summary>
     public string ImportError
@@ -197,6 +205,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             (PlayCommand as Command)?.ChangeCanExecute();
             (TogglePlaybackCommand as Command)?.ChangeCanExecute();
             OnPropertyChanged(nameof(CharacterCountText));
+            OnPropertyChanged(nameof(DocumentHeaderTitle));
+            OnPropertyChanged(nameof(DocumentHeaderMeta));
+            OnPropertyChanged(nameof(DocumentStatsText));
+            OnPropertyChanged(nameof(ShowWelcome));
         }
     }
 
@@ -286,6 +298,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (!Set(ref _offlineOnly, value)) return;
+            OnPropertyChanged(nameof(OfflinePillText));
             _ = PersistAsync("OfflineVoicesOnly", value);
             _voicesLoaded = false;
             _ = LoadVoicesAsync();
@@ -457,6 +470,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _readingVolume = ClampPreference(_preferences.Get<double?>("ReadingVolume"), 1.0, 0.0, 1.0);
         _readingPitch = ClampPreference(_preferences.Get<double?>("ReadingPitch"), 1.0, 0.0, 2.0);
         _offlineOnly = _preferences.Get<bool?>("OfflineVoicesOnly") ?? true;
+        _readerZoom = Math.Round(ClampPreference(_preferences.Get<double?>("ReaderZoom"), 1.0, 0.8, 2.0) * 10) / 10;
 
         // Los selectores también persisten (antes cada reinicio los devolvía a
         // Interpret/Contextual/Natural/Español). Solo se acepta un valor que
@@ -631,8 +645,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public double Progress
     {
         get => _progress;
-        set => Set(ref _progress, value);
+        set
+        {
+            if (Set(ref _progress, value))
+                OnPropertyChanged(nameof(ProgressText));
+        }
     }
+
+    /// <summary>Avance de la lectura como porcentaje, para la etiqueta del reproductor.</summary>
+    public string ProgressText => $"{(int)Math.Round(Progress * 100)}%";
 
     public string Status
     {
@@ -643,8 +664,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string CurrentText
     {
         get => _currentText;
-        set => Set(ref _currentText, value);
+        set
+        {
+            if (Set(ref _currentText, value))
+                OnPropertyChanged(nameof(HasCurrentText));
+        }
     }
+
+    /// <summary>Oculta la línea del fragmento en curso cuando aún no suena ninguno.</summary>
+    public bool HasCurrentText => !string.IsNullOrWhiteSpace(CurrentText);
 
     /// <summary>Controla el panel de ajustes avanzados de la pantalla única.</summary>
     public bool IsAdvancedExpanded
@@ -660,6 +688,87 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string AdvancedToggleText => IsAdvancedExpanded ? "Ocultar ▴" : "Opciones ▾";
 
     public string CharacterCountText => $"{Text.Length:N0} caracteres";
+
+    /// <summary>Texto del documento importado aún sin editar (mismo criterio que en PlayAsync).</summary>
+    private bool IsImportedUnmodified => _importedFileName is not null
+        && string.Equals(Text, _importedText, StringComparison.Ordinal);
+
+    /// <summary>Nombre de la cabecera del editor: el archivo importado o el estado del texto libre.</summary>
+    public string DocumentHeaderTitle => IsImportedUnmodified
+        ? _importedFileName!
+        : string.IsNullOrWhiteSpace(Text) ? "Pega tu texto o código" : "Texto sin guardar";
+
+    /// <summary>Tamaño y tipo del documento importado; sin importar, el conteo de caracteres.</summary>
+    public string DocumentHeaderMeta => IsImportedUnmodified
+        ? $"{FormatBytes(Encoding.UTF8.GetByteCount(Text))} • {ImportedFormatLabel}"
+        : CharacterCountText;
+
+    private string ImportedFormatLabel => _importedFormat switch
+    {
+        "txt" or "md" or "markdown" or "log" => "Texto plano",
+        "docx" => "Microsoft Word",
+        "pdf" => "PDF",
+        "epub" => "EPUB",
+        "rtf" => "RTF",
+        var other => _importedIsCode ? "Código fuente" : other.ToUpperInvariant(),
+    };
+
+    private static string FormatBytes(int bytes) =>
+        bytes < 1024 ? $"{bytes} B" : $"{bytes / 1024d:0.0} KB";
+
+    /// <summary>Estadística del pie del editor: palabras y caracteres reales del texto.</summary>
+    public string DocumentStatsText
+    {
+        get
+        {
+            var words = CountWords(Text);
+            var wordText = words == 1 ? "1 palabra" : $"{words:N0} palabras";
+            return $"{wordText} • {Text.Length:N0} caracteres";
+        }
+    }
+
+    private static int CountWords(string text)
+    {
+        var count = 0;
+        var inWord = false;
+        foreach (var ch in text.AsSpan())
+        {
+            if (char.IsWhiteSpace(ch))
+                inWord = false;
+            else if (!inWord)
+            {
+                inWord = true;
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /// <summary>Banner de bienvenida visible solo mientras no hay texto que leer.</summary>
+    public bool ShowWelcome => string.IsNullOrWhiteSpace(Text);
+
+    /// <summary>Etiqueta de la pastilla de modo sin conexión (barra lateral y cabecera).</summary>
+    public string OfflinePillText => OfflineOnly ? "Modo Offline" : "Todas las voces";
+
+    /// <summary>Zoom del texto del editor (botones A−/A+), persistido como el resto de preferencias.</summary>
+    public double ReaderZoom
+    {
+        get => _readerZoom;
+        set
+        {
+            var clamped = double.IsFinite(value) ? Math.Clamp(value, 0.8, 2.0) : 1.0;
+            clamped = Math.Round(clamped * 10) / 10;
+            if (!Set(ref _readerZoom, clamped)) return;
+            OnPropertyChanged(nameof(ReaderFontSize));
+            OnPropertyChanged(nameof(ReaderZoomText));
+            _ = PersistAsync("ReaderZoom", clamped);
+        }
+    }
+
+    /// <summary>Tamaño de fuente efectivo del editor: 16 sp al 100 %.</summary>
+    public double ReaderFontSize => 16 * ReaderZoom;
+
+    public string ReaderZoomText => $"{(int)Math.Round(ReaderZoom * 100)}%";
 
     private bool IsPlaying => _playback.State is PlaybackState.Playing or PlaybackState.Buffering
         or PlaybackState.Preparing or PlaybackState.Initializing;
@@ -944,6 +1053,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             Text = document.Content;
             _importedText = document.Content;
             _importedFileName = document.Title;
+            _importedFormat = document.Format.ToLowerInvariant();
+            _importedIsCode = document.IsCode;
+            // Text ya notificó la cabecera antes de fijar estos campos: repetirla.
+            OnPropertyChanged(nameof(DocumentHeaderTitle));
+            OnPropertyChanged(nameof(DocumentHeaderMeta));
             // El modo código se muestra según el documento, pero sin persistir:
             // importar un .txt no debe apagar para siempre el modo que el
             // usuario tenía activado (el setter de CodeModeEnabled guarda).

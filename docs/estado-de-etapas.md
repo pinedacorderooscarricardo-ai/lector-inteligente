@@ -95,6 +95,31 @@ del informe integral):
 | Builds | Core ✅ y App-Windows ✅ 0 advertencias (Android sin cambios de plataforma en esta pasada: el código compartido ya compiló en ambas) |
 | Pruebas en dispositivo | ⚠️ Siguen pendientes (sin hardware): F7/F8/F23 y la medición de silencios requieren dispositivo |
 
+## Actualización de interfaz según imagen de referencia (2026-12-11)
+
+La UI de `Lector.App` se rehízo siguiendo la imagen `WhatsApp Image 2026-12-10 at
+6.18.58 PM.jpeg` (archivo sin versionar en la raíz): paleta roja granate/dorada/crema,
+barra lateral roja, cabecera del documento, paneles «Modos de lectura» y «Voz y
+reproducción» y reproductor inferior. En ventana ancha (≥900 px) se reproduce ese
+layout; en estrecha (móvil) las mismas secciones —plantillas `DataTemplate` compartidas
+con el mismo `BindingContext`— se apilan en columna desplazable. Nuevas propiedades del
+ViewModel: `DocumentHeaderTitle/Meta` (archivo importado sin editar, con tamaño y formato),
+`DocumentStatsText`, `ShowWelcome`, zoom del editor A−/A+ persistido
+(`ReaderZoom/ReaderFontSize/ReaderZoomText`, comandos `ZoomIn/OutCommand`),
+`OfflinePillText`, `ProgressText` y `HasCurrentText`. Pastilla de tema claro/oscuro y
+«Acerca de» funcionales en la barra lateral.
+
+Sin cambios en Core/Infrastructure/CLI y sin controles decorativos: se omitieron los que
+la imagen sugiere pero el ViewModel no ofrece (Historial, anterior/siguiente, pantalla
+completa, compartir); los botones de ventana los aporta Windows. Verificado en este
+equipo el 2026-12-11: `Lector.App` Windows y Android con `-warnaserror` ✅ 0/0;
+`Lector.App.Tests` ✅ 86/86 (8 nuevas de presentación); `scripts/comprobar-capas.ps1` ✅.
+Las demás suites no se reejecutaron (sin cambios en esas capas): las cifras vigentes
+siguen siendo 465/151/25, total 727/727. La captura visual de la app en ejecución quedó
+pendiente: este equipo no tiene registrado el Windows App Runtime 1.8 a nivel de máquina
+(`0x80040154` al arrancar; los MSIX por usuario se instalaron, pero el DDLM exige licencia
+de desarrollador/elevación), la misma limitación de ejecución ya documentada en el README.
+
 ## Evidencia histórica (2026-11-28)
 
 | Comando | Resultado |
