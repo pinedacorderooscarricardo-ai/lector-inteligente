@@ -11,8 +11,34 @@ public partial class MainPage : ContentPage
     public MainPage(MainViewModel viewModel)
     {
         InitializeComponent();
+        AssignTemplates();
         BindingContext = _viewModel = viewModel;
     }
+
+    /// <summary>
+    /// Las secciones son DataTemplate instanciadas aquí: ContentView no expone
+    /// ContentTemplate en MAUI, así que el contenido se crea con CreateContent()
+    /// y se asigna a Content. El BindingContext de la página fluye igual a cada
+    /// plantilla instanciada.
+    /// </summary>
+    private void AssignTemplates()
+    {
+        NarrowEditorView.Content = Section("EditorCardTemplate");
+        NarrowModesView.Content = Section("ReadingModesTemplate");
+        NarrowVoiceView.Content = Section("VoiceCardTemplate");
+        NarrowProfilesView.Content = Section("ProfilesTemplate");
+        NarrowAdvancedView.Content = Section("AdvancedTemplate");
+        NarrowPlayerView.Content = Section("PlayerTemplate");
+
+        WideEditorView.Content = Section("EditorCardTemplate");
+        WideModesView.Content = Section("ReadingModesTemplate");
+        WideVoiceView.Content = Section("VoiceCardTemplate");
+        WideProfilesView.Content = Section("ProfilesTemplate");
+        WideAdvancedView.Content = Section("AdvancedTemplate");
+        WidePlayerView.Content = Section("PlayerTemplate");
+    }
+
+    private View Section(string key) => (View)((DataTemplate)Resources[key]).CreateContent();
 
     protected override async void OnAppearing()
     {

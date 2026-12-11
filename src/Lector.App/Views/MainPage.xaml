@@ -6,7 +6,9 @@
   - Vista estrecha (móvil): columna única desplazable con las mismas secciones.
   Las secciones son plantillas (DataTemplate) instanciadas en ambas vistas y
   comparten el mismo BindingContext (el MainViewModel de la página): editar un
-  control en una plantilla lo cambia en las dos vistas a la vez.
+  control en una plantilla lo cambia en las dos vistas a la vez. Las plantillas se
+  instancian en MainPage.xaml.cs (AssignTemplates): ContentView no expone
+  ContentTemplate en MAUI, se usa CreateContent() asignado a Content.
   No se dibuja ningún control sin función: sin Historial (no existe), sin
   anterior/siguiente ni pantalla completa (el ViewModel no los ofrece) y sin
   botones de ventana (los aporta el sistema operativo en Windows).
@@ -319,31 +321,30 @@
 
     </ContentPage.Resources>
 
-    <Grid x:Name="RootGrid">
-        <VisualStateManager.VisualStateGroups>
-            <VisualStateGroupList>
-                <VisualStateGroup x:Name="LayoutStates">
-                    <VisualState x:Name="Narrow">
-                        <VisualState.Setters>
-                            <Setter Property="NarrowLayout.IsVisible" Value="True" />
-                            <Setter Property="WideLayout.IsVisible" Value="False" />
-                        </VisualState.Setters>
-                    </VisualState>
-                    <VisualState x:Name="Wide">
-                        <VisualState.StateTriggers>
-                            <AdaptiveTrigger MinWindowWidth="900" />
-                        </VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Property="NarrowLayout.IsVisible" Value="False" />
-                            <Setter Property="WideLayout.IsVisible" Value="True" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-            </VisualStateGroupList>
-        </VisualStateManager.VisualStateGroups>
-
-        <!-- Vista estrecha: columna única (móvil y ventana pequeña) -->
+    <Grid>
+        <!-- Vista estrecha: columna única (móvil y ventana pequeña).
+             Cada vista lleva su propio grupo de estados con AdaptiveTrigger:
+             sin referencias cruzadas por nombre (XamlC en Release no las resuelve). -->
         <Grid x:Name="NarrowLayout" RowDefinitions="Auto,*,Auto">
+            <VisualStateManager.VisualStateGroups>
+                <VisualStateGroupList>
+                    <VisualStateGroup x:Name="NarrowStates">
+                        <VisualState x:Name="Default">
+                            <VisualState.Setters>
+                                <Setter Property="IsVisible" Value="True" />
+                            </VisualState.Setters>
+                        </VisualState>
+                        <VisualState x:Name="WideWindow">
+                            <VisualState.StateTriggers>
+                                <AdaptiveTrigger MinWindowWidth="900" />
+                            </VisualState.StateTriggers>
+                            <VisualState.Setters>
+                                <Setter Property="IsVisible" Value="False" />
+                            </VisualState.Setters>
+                        </VisualState>
+                    </VisualStateGroup>
+                </VisualStateGroupList>
+            </VisualStateManager.VisualStateGroups>
             <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Padding="20,14,20,6" ColumnSpacing="12">
                 <VerticalStackLayout Grid.Column="0" Spacing="2">
                     <Label Text="Lector Inteligente" Style="{StaticResource SectionTitle}" FontSize="24" />
@@ -358,21 +359,39 @@
 
             <ScrollView Grid.Row="1" Padding="16,8,16,16">
                 <VerticalStackLayout Spacing="14">
-                    <ContentView ContentTemplate="{StaticResource EditorCardTemplate}" />
-                    <ContentView ContentTemplate="{StaticResource ReadingModesTemplate}" />
-                    <ContentView ContentTemplate="{StaticResource VoiceCardTemplate}" />
-                    <ContentView ContentTemplate="{StaticResource ProfilesTemplate}" />
-                    <ContentView ContentTemplate="{StaticResource AdvancedTemplate}" />
+                    <ContentView x:Name="NarrowEditorView" />
+                    <ContentView x:Name="NarrowModesView" />
+                    <ContentView x:Name="NarrowVoiceView" />
+                    <ContentView x:Name="NarrowProfilesView" />
+                    <ContentView x:Name="NarrowAdvancedView" />
                 </VerticalStackLayout>
             </ScrollView>
 
-            <ContentView Grid.Row="2" Margin="16,0,16,12"
-                         ContentTemplate="{StaticResource PlayerTemplate}" />
+            <ContentView x:Name="NarrowPlayerView" Grid.Row="2" Margin="16,0,16,12" />
         </Grid>
 
         <!-- Vista ancha: como la imagen (barra lateral, centro y paneles derechos) -->
         <Grid x:Name="WideLayout" IsVisible="False"
               ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,*,Auto">
+            <VisualStateManager.VisualStateGroups>
+                <VisualStateGroupList>
+                    <VisualStateGroup x:Name="WideStates">
+                        <VisualState x:Name="Default">
+                            <VisualState.Setters>
+                                <Setter Property="IsVisible" Value="False" />
+                            </VisualState.Setters>
+                        </VisualState>
+                        <VisualState x:Name="WideWindow">
+                            <VisualState.StateTriggers>
+                                <AdaptiveTrigger MinWindowWidth="900" />
+                            </VisualState.StateTriggers>
+                            <VisualState.Setters>
+                                <Setter Property="IsVisible" Value="True" />
+                            </VisualState.Setters>
+                        </VisualState>
+                    </VisualStateGroup>
+                </VisualStateGroupList>
+            </VisualStateManager.VisualStateGroups>
 
             <!-- Barra lateral roja -->
             <Border Grid.Row="0" Grid.RowSpan="3" Grid.Column="0" WidthRequest="232" Stroke="Transparent">
@@ -457,22 +476,21 @@
 
             <!-- Editor central -->
             <ScrollView x:Name="WideCenterScroll" Grid.Row="1" Grid.Column="1" Padding="16,8,0,8">
-                <ContentView ContentTemplate="{StaticResource EditorCardTemplate}" />
+                <ContentView x:Name="WideEditorView" />
             </ScrollView>
 
             <!-- Panel derecho -->
             <ScrollView Grid.Row="1" Grid.Column="2" WidthRequest="336" Padding="16,8,16,8">
                 <VerticalStackLayout Spacing="14">
-                    <ContentView ContentTemplate="{StaticResource ReadingModesTemplate}" />
-                    <ContentView ContentTemplate="{StaticResource VoiceCardTemplate}" />
-                    <ContentView ContentTemplate="{StaticResource ProfilesTemplate}" />
-                    <ContentView ContentTemplate="{StaticResource AdvancedTemplate}" />
+                    <ContentView x:Name="WideModesView" />
+                    <ContentView x:Name="WideVoiceView" />
+                    <ContentView x:Name="WideProfilesView" />
+                    <ContentView x:Name="WideAdvancedView" />
                 </VerticalStackLayout>
             </ScrollView>
 
             <!-- Reproductor inferior (bajo el centro y el panel derecho) -->
-            <ContentView Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="16,0,16,16"
-                         ContentTemplate="{StaticResource PlayerTemplate}" />
+            <ContentView x:Name="WidePlayerView" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="16,0,16,16" />
         </Grid>
 
     </Grid>
