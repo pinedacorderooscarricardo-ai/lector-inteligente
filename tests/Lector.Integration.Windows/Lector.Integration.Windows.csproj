@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- TFM de Windows: System.Speech (SAPI) y las proyecciones WinRT que usan
+         los adaptadores de la app (MediaPlayer, SpeechSynthesis) solo existen aquí. -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>Lector.Integration.Windows</RootNamespace>
+    <AssemblyName>Lector.Integration.Windows</AssemblyName>
+    <!-- Los adaptadores de Lector.App se compilan bajo #if WINDOWS. -->
+    <DefineConstants>$(DefineConstants);WINDOWS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Motor SAPI real de la CLI: la misma implementación de producción. -->
+    <ProjectReference Include="..\..\src\Lector.Cli\Lector.Cli.csproj" />
+    <ProjectReference Include="..\..\src\Lector.Core\Lector.Core.csproj" />
+    <ProjectReference Include="..\..\src\Lector.Shared\Lector.Shared.csproj" />
+    <ProjectReference Include="..\Lector.Integration.Support\Lector.Integration.Support.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Adaptadores Windows de producción de la app, compilados tal cual (sin
+         copiarlos ni modificarlos): la app MAUI completa no se puede referenciar
+         desde un host de pruebas de consola. Los archivos se enlazan, no se
+         duplican: cualquier cambio en producción llega a estas pruebas. -->
+    <Compile Include="..\..\src\Lector.App\Speech\IPlatformAudioSynthesizer.cs" Link="Production\IPlatformAudioSynthesizer.cs" />
+    <Compile Include="..\..\src\Lector.App\Speech\PlatformGate.cs" Link="Production\PlatformGate.cs" />
+    <Compile Include="..\..\src\Lector.App\Speech\RotatingStopTokenSource.cs" Link="Production\RotatingStopTokenSource.cs" />
+    <Compile Include="..\..\src\Lector.App\Speech\SpeechStreamCopier.cs" Link="Production\SpeechStreamCopier.cs" />
+    <Compile Include="..\..\src\Lector.App\Speech\WindowsAudioOutput.cs" Link="Production\WindowsAudioOutput.cs" />
+    <Compile Include="..\..\src\Lector.App\Speech\WindowsSpeechSynthesizer.cs" Link="Production\WindowsSpeechSynthesizer.cs" />
+  </ItemGroup>
+</Project>

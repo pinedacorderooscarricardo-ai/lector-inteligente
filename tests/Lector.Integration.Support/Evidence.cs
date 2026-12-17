@@ -88,6 +88,7 @@ public sealed class ScenarioScope : IDisposable
     private bool _completed;
     private bool _disposed;
     private Exception? _failure;
+    private string? _skipReason;
     private string? _providerId;
     private string? _voiceId;
     private string? _notes;
@@ -148,6 +149,22 @@ public sealed class ScenarioScope : IDisposable
         lock (_sync) _completed = true;
     }
 
+    /// <summary>
+    /// Declara el escenario como omitido (no ejecutado) con su motivo: nunca se
+    /// registra como superado algo que no llegó a comprobarse. xUnit 2 no permite
+    /// omitir dinámicamente desde el cuerpo de la prueba, así que el cuerpo
+    /// termina sin lanzar y la evidencia queda como «Skipped».
+    /// </summary>
+    public void Skip(string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        lock (_sync)
+        {
+            _skipReason = reason;
+            _completed = true;
+        }
+    }
+
     public void Fail(Exception exception)
     {
         lock (_sync)
@@ -177,12 +194,13 @@ public sealed class ScenarioScope : IDisposable
             ProviderId = _providerId ?? string.Empty,
             VoiceId = _voiceId,
             DateUtc = DateTimeOffset.UtcNow.ToString("O"),
-            Result = _completed && exception is null ? "Passed" : "Failed",
+            Result = _skipReason is not null ? "Skipped" : _completed && exception is null ? "Passed" : "Failed",
             Exception = exception is null ? null : $"{exception.GetType().FullName}: {exception.Message}",
             DurationMs = (DateTimeOffset.UtcNow - _started).TotalMilliseconds,
             Logs = _logs.ToArray(),
             Artifacts = _artifacts.ToArray(),
-            Notes = _notes
+            Notes = _skipReason is null ? _notes
+                : string.IsNullOrWhiteSpace(_notes) ? $"OMITIDA: {_skipReason}" : $"{_notes} OMITIDA: {_skipReason}"
         };
         _writer.Write(entry);
     }

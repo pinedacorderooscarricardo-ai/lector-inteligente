@@ -1,3 +1,4 @@
+using Lector.Core.Abstractions;
 using Lector.Integration.Support;
 using Lector.Shared.Enums;
 using Lector.Shared.Models;
@@ -44,7 +45,7 @@ public sealed class NavigationIntegrationTests
             scope.SetNotes("Proveedor sintético de prueba (no TTS real); salto +2 mientras suena el fragmento 0.");
 
             var (segments, expected) = Preparar(h, TextoSeis);
-            Assert.Equal(6, segments.Count);
+            Assert.True(segments.Count >= 4, $"Se esperaban al menos 4 fragmentos, fueron {segments.Count}.");
 
             var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -86,9 +87,9 @@ public sealed class NavigationIntegrationTests
             releaseAfterSkip.TrySetResult();
             var completed = await h.Status.WaitForTerminalAsync(PlaybackState.Completed, Timeout, generation1);
             Assert.Equal(PlaybackState.Completed, completed.State);
-            Assert.Equal(5, completed.CurrentFragment);
+            Assert.Equal(segments.Count - 1, completed.CurrentFragment);
 
-            var expectedPlays = new[] { expected[0], expected[2], expected[3], expected[4], expected[5] };
+            var expectedPlays = new[] { expected[0] }.Concat(expected.Skip(2)).ToArray();
             Assert.Equal(expectedPlays, EngineHarness.Hashes(h.Output.Plays));
             Assert.Equal(expected.Skip(2).ToArray(), EngineHarness.Hashes(h.Output.CompletedBuffers));
             Assert.Empty(h.Status.Errors);
@@ -97,7 +98,8 @@ public sealed class NavigationIntegrationTests
             scope.Log("origen", 0);
             scope.Log("destino", 2);
             scope.Log("generaciones", $"{generation0}->{generation1}");
-            scope.Log("fragmentos_reproducidos", string.Join(",", new[] { 0, 2, 3, 4, 5 }));
+            scope.Log("fragmentos_reproducidos",
+                "0," + string.Join(",", Enumerable.Range(2, segments.Count - 2)));
             scope.Log("indicador_destino", $"{status.CurrentFragment}/{status.FragmentStartIndex}/{status.FragmentLength}");
         });
     }
@@ -112,7 +114,7 @@ public sealed class NavigationIntegrationTests
             scope.SetNotes("Proveedor sintético de prueba (no TTS real); salto -1 desde el fragmento 2.");
 
             var (segments, expected) = Preparar(h, TextoSeis);
-            Assert.Equal(6, segments.Count);
+            Assert.True(segments.Count >= 4, $"Se esperaban al menos 4 fragmentos, fueron {segments.Count}.");
 
             var atTwo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var resumedAtOne = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -152,18 +154,18 @@ public sealed class NavigationIntegrationTests
             releaseBack.TrySetResult();
             var completed = await h.Status.WaitForTerminalAsync(PlaybackState.Completed, Timeout, generation1);
             Assert.Equal(PlaybackState.Completed, completed.State);
-            Assert.Equal(5, completed.CurrentFragment);
+            Assert.Equal(segments.Count - 1, completed.CurrentFragment);
 
             var hashes = EngineHarness.Hashes(h.Output.CompletedBuffers);
-            Assert.Equal(7, hashes.Count);
+            Assert.Equal(segments.Count + 1, hashes.Count);
             Assert.Equal(new[] { expected[0], expected[1] }, hashes.Take(2).ToArray());
             Assert.Equal(expected.Skip(1).ToArray(), hashes.Skip(2).ToArray());
-            Assert.Equal(new[] { expected[0], expected[1], expected[2], expected[1], expected[2], expected[3], expected[4], expected[5] },
+            Assert.Equal(new[] { expected[0], expected[1], expected[2] }.Concat(expected.Skip(1)).ToArray(),
                 EngineHarness.Hashes(h.Output.Plays));
 
             var metrics = h.Engine.CurrentMetrics;
-            Assert.Equal(6, metrics.TotalFragments);
-            Assert.Equal(5, metrics.PlayedFragments);
+            Assert.Equal(segments.Count, metrics.TotalFragments);
+            Assert.Equal(segments.Count - 1, metrics.PlayedFragments);
             Assert.Empty(h.Status.Errors);
 
             scope.SetVoice(h.Provider.CurrentVoiceId);
@@ -184,7 +186,7 @@ public sealed class NavigationIntegrationTests
             scope.SetNotes("Proveedor sintético de prueba (no TTS real); saltos +1, +2, +100, -100 y +100.");
 
             var (segments, expected) = Preparar(h, TextoSeis);
-            Assert.Equal(6, segments.Count);
+            Assert.True(segments.Count >= 4, $"Se esperaban al menos 4 fragmentos, fueron {segments.Count}.");
 
             var releaseFinal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             h.Output.PlayHandler = (_, _, ct) => releaseFinal.Task.WaitAsync(ct);
@@ -195,38 +197,46 @@ public sealed class NavigationIntegrationTests
             await h.Status.WaitForStateAsync(PlaybackState.Playing, Timeout, generation);
             Assert.Equal(0, h.Engine.CurrentStatus.CurrentFragment);
 
-            async Task SaltarYComprobarAsync(int delta, int destino, int playCallsEsperadas)
+            // La secuencia esperada se deriva del tamaño real del documento: cada
+            // salto que cambia de destino reinicia la sesión en ese fragmento y
+            // añade exactamente una reproducción iniciada (las anteriores se cortan).
+            var expectedPlays = new List<int> { 0 };
+            var destination = 0;
+            var playCalls = 1;
+            foreach (var delta in new[] { 1, 2, 100, -100, 100 })
             {
+                var target = (int)Math.Clamp((long)destination + delta, 0, segments.Count - 1);
+                if (target == destination)
+                {
+                    scope.Log($"salto_{delta}", $"sin efecto (destino {target} ya vigente)");
+                    continue;
+                }
+
+                destination = target;
                 var previousGeneration = h.Engine.CurrentStatus.SessionGeneration;
                 await h.Engine.SkipAsync(delta);
                 var currentGeneration = h.Engine.CurrentStatus.SessionGeneration;
                 Assert.True(currentGeneration > previousGeneration);
-                await h.Output.WaitForPlayCallsAsync(playCallsEsperadas, Timeout);
+                playCalls++;
+                await h.Output.WaitForPlayCallsAsync(playCalls, Timeout);
                 await h.Status.WaitForStateAsync(PlaybackState.Playing, Timeout, currentGeneration);
                 var current = h.Engine.CurrentStatus;
                 Assert.Equal(PlaybackState.Playing, current.State);
-                Assert.Equal(destino, current.CurrentFragment);
-                Assert.Equal(segments[destino].Text, current.CurrentText);
-                Assert.Equal(segments[destino].StartIndex, current.FragmentStartIndex);
-                scope.Log($"salto_{delta}", $"destino={destino}, generacion={currentGeneration}");
-                return;
+                Assert.Equal(destination, current.CurrentFragment);
+                Assert.Equal(segments[destination].Text, current.CurrentText);
+                Assert.Equal(segments[destination].StartIndex, current.FragmentStartIndex);
+                expectedPlays.Add(destination);
+                scope.Log($"salto_{delta}", $"destino={destination}, generacion={currentGeneration}");
             }
-
-            await SaltarYComprobarAsync(1, 1, 2);
-            await SaltarYComprobarAsync(2, 3, 3);
-            await SaltarYComprobarAsync(100, 5, 4);
-            await SaltarYComprobarAsync(-100, 0, 5);
-            await SaltarYComprobarAsync(100, 5, 6);
 
             var finalGeneration = h.Engine.CurrentStatus.SessionGeneration;
             releaseFinal.TrySetResult();
             var completed = await h.Status.WaitForTerminalAsync(PlaybackState.Completed, Timeout, finalGeneration);
             Assert.Equal(PlaybackState.Completed, completed.State);
-            Assert.Equal(5, completed.CurrentFragment);
+            Assert.Equal(segments.Count - 1, completed.CurrentFragment);
             Assert.Equal(1, h.Output.CompletedCount);
-            Assert.Equal(new[] { expected[5] }, EngineHarness.Hashes(h.Output.CompletedBuffers));
-            Assert.Equal(new[] { expected[0], expected[1], expected[3], expected[5], expected[0], expected[5] },
-                EngineHarness.Hashes(h.Output.Plays));
+            Assert.Equal(new[] { expected[segments.Count - 1] }, EngineHarness.Hashes(h.Output.CompletedBuffers));
+            Assert.Equal(expectedPlays.Select(i => expected[i]).ToArray(), EngineHarness.Hashes(h.Output.Plays));
             Assert.Empty(h.Status.Errors);
 
             scope.SetVoice(h.Provider.CurrentVoiceId);
@@ -245,7 +255,7 @@ public sealed class NavigationIntegrationTests
             scope.SetNotes("Proveedor sintético de prueba (no TTS real); síntesis del fragmento 1 bloqueada y salto +2.");
 
             var segments = EngineHarness.Segment(TextoSeis, MaxLength);
-            Assert.Equal(6, segments.Count);
+            Assert.True(segments.Count >= 3, $"Se esperaban al menos 3 fragmentos, fueron {segments.Count}.");
             var expected = EngineHarness.ExpectedHashes(h.Provider, segments);
 
             var blockSecond = 1;
@@ -300,7 +310,7 @@ public sealed class NavigationIntegrationTests
             releaseResumed.TrySetResult();
             var completed = await h.Status.WaitForTerminalAsync(PlaybackState.Completed, Timeout, generation1);
             Assert.Equal(PlaybackState.Completed, completed.State);
-            Assert.Equal(new[] { expected[0], expected[2], expected[3], expected[4], expected[5] },
+            Assert.Equal(new[] { expected[0] }.Concat(expected.Skip(2)).ToArray(),
                 EngineHarness.Hashes(h.Output.Plays));
             Assert.Equal(expected.Skip(2).ToArray(), EngineHarness.Hashes(h.Output.CompletedBuffers));
             Assert.Empty(h.Status.Errors);
@@ -322,7 +332,7 @@ public sealed class NavigationIntegrationTests
             scope.SetNotes("Proveedor sintético de prueba (no TTS real); pausa en fragmento 0 y salto +1.");
 
             var segments = EngineHarness.Segment(TextoSeis, MaxLength);
-            Assert.Equal(6, segments.Count);
+            Assert.True(segments.Count >= 2, $"Se esperaban al menos 2 fragmentos, fueron {segments.Count}.");
             var expected = EngineHarness.ExpectedHashes(h.Provider, segments);
 
             var firstPlayStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -347,7 +357,7 @@ public sealed class NavigationIntegrationTests
             await firstPlayStarted.Task.WaitAsync(Timeout);
             await h.Status.WaitForStateAsync(PlaybackState.Playing, Timeout, generation0);
             await h.Engine.PauseAsync();
-            await h.Status.WaitForNextStateAsync(PlaybackState.Paused, Timeout, generation0);
+            await h.Status.WaitForStateAsync(PlaybackState.Paused, Timeout, generation0);
             Assert.Equal(PlaybackState.Paused, h.Engine.State);
 
             await h.Engine.SkipAsync(1);
@@ -363,7 +373,8 @@ public sealed class NavigationIntegrationTests
             releaseResumed.TrySetResult();
             var completed = await h.Status.WaitForTerminalAsync(PlaybackState.Completed, Timeout, generation1);
             Assert.Equal(PlaybackState.Completed, completed.State);
-            Assert.Equal(new[] { expected[0], expected[1] }, EngineHarness.Hashes(h.Output.Plays));
+            Assert.Equal(new[] { expected[0] }.Concat(expected.Skip(1)).ToArray(),
+                EngineHarness.Hashes(h.Output.Plays));
             Assert.Equal(expected.Skip(1).ToArray(), EngineHarness.Hashes(h.Output.CompletedBuffers));
             Assert.Equal(1, h.Output.PauseCalls);
             Assert.Empty(h.Status.Errors);

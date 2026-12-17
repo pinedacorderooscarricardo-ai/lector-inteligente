@@ -7,6 +7,8 @@ obj/
 *.db-shm
 *.db-wal
 TestResults/
+# Evidencias de las pruebas de integración (JSONL + WAV acotados por ejecución).
+tests/artifacts/
 *.apk
 *.aab
 *.msix
