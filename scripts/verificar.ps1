@@ -46,7 +46,10 @@ $projectsWithLock = @(
     'tests\Lector.Core.Tests\Lector.Core.Tests.csproj',
     'tests\Lector.Infrastructure.Tests\Lector.Infrastructure.Tests.csproj',
     'tests\Lector.Cli.Tests\Lector.Cli.Tests.csproj',
-    'tests\Lector.App.Tests\Lector.App.Tests.csproj'
+    'tests\Lector.App.Tests\Lector.App.Tests.csproj',
+    'tests\Lector.Integration.Support\Lector.Integration.Support.csproj',
+    'tests\Lector.Integration.Core\Lector.Integration.Core.csproj',
+    'tests\Lector.Integration.Windows\Lector.Integration.Windows.csproj'
 )
 
 # DOC-2: -warnaserror queda activo: INF-2 (CS8604 en PreferencesStoreAdapter)
@@ -111,6 +114,9 @@ $resultsDir = Join-Path $root 'TestResults'
 # Un test bloqueado debe fallar con diagnóstico (secuencia de blame), no dejar
 # colgada la verificación ni un posible CI.
 $testArgs = @('--blame-hang', '--blame-hang-timeout', '120s', '--blame-hang-dump-type', 'none')
+# La sintesis real (SAPI) puede tardar mas de dos minutos en un texto extenso:
+# el watchdog de las suites de integracion se amplia sin cambiar lo que miden.
+$integrationTestArgs = @('--blame-hang', '--blame-hang-timeout', '300s', '--blame-hang-dump-type', 'none')
 
 Invoke-VerificationStep 'Pruebas del nucleo' (@(
     'test', (Join-Path $root 'tests\Lector.Core.Tests\Lector.Core.Tests.csproj'),
@@ -131,6 +137,24 @@ Invoke-VerificationStep 'Pruebas de la capa de aplicacion (App)' (@(
     'test', (Join-Path $root 'tests\Lector.App.Tests\Lector.App.Tests.csproj'),
     '-v', 'minimal', '--results-directory', $resultsDir,
     '--logger', 'trx;LogFileName=Lector.App.Tests.trx') + $testArgs)
+
+# Integracion de clase A: motor real con proveedor de tono sintetico y salida
+# en memoria; no requiere hardware de audio ni TTS del sistema.
+Invoke-VerificationStep 'Pruebas de integracion (clase A)' (@(
+    'test', (Join-Path $root 'tests\Lector.Integration.Core\Lector.Integration.Core.csproj'),
+    '-v', 'minimal', '--results-directory', $resultsDir,
+    '--logger', 'trx;LogFileName=Lector.Integration.Core.trx') + $integrationTestArgs)
+
+# Integracion real de Windows (SAPI). Las pruebas que requieren endpoint de
+# audio fisico (clase D) se excluyen aqui: en un agente sin tarjeta de sonido se
+# omiten, pero la verificacion automatica solo ejecuta lo reproducible (clase B).
+if ([System.Environment]::OSVersion.Platform -eq 'Win32NT') {
+    Invoke-VerificationStep 'Pruebas de integracion Windows (clase B)' (@(
+        'test', (Join-Path $root 'tests\Lector.Integration.Windows\Lector.Integration.Windows.csproj'),
+        '-v', 'minimal', '--results-directory', $resultsDir,
+        '--filter', 'Clase=B',
+        '--logger', 'trx;LogFileName=Lector.Integration.Windows.trx') + $integrationTestArgs)
+}
 
 Invoke-VerificationStep 'Cargas de trabajo instaladas (para compilacion MAUI)' @('workload', 'list')
 

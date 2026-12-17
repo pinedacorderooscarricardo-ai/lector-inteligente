@@ -388,9 +388,12 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
 
             using var registration = ct.Register(() =>
             {
+                // Solo se pide a SAPI que cancele; la tarea la completa
+                // SpeakCompleted (con e.Cancelled). Completarla aquí devolvía el
+                // control antes de que SAPI terminara su prompt y la síntesis
+                // siguiente sobre el sintetizador compartido se cancelaba.
                 try { sapi.SpeakAsyncCancelAll(); }
                 catch (ObjectDisposedException) { }
-                completion.TrySetCanceled();
             });
 
             await completion.Task.ConfigureAwait(false);

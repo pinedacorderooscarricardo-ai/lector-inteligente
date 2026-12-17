@@ -241,6 +241,18 @@ Informe completo: [`informes/pruebas-saltos-navegacion-2026-12-16.md`](informes/
 | `Lector.App` Android (`-warnaserror`) | ✅ 0 errores, 0 advertencias (2026-12-16; compilación correcta). |
 | Validación Android/Windows real | ⚠️ Pendiente: `adb devices` sin dispositivos y emulador Android no instalado; pruebas actuales simuladas (proveedores TTS/audio falsos), sin medición acústica ni ejecución con proveedores nativos reales. |
 
+## Integración real de audio (2026-12-17)
+
+Informe completo: [`informes/integracion-audio-2026-12-17.md`](informes/integracion-audio-2026-12-17.md).
+
+| Área | Resultado |
+|---|---|
+| Infraestructura | `Lector.Integration.Core`/`Support` incorporados a la solución (antes no compilaban ni estaban en CI) y nuevo `Lector.Integration.Windows` (`net10.0-windows`) con las fuentes de producción de la app enlazadas sin modificar. |
+| Windows real | ✅ **28/28**: SAPI real (voces, selección, síntesis WAV con señal, velocidad/volumen, texto extenso, cancelación, `Stop`, liberación), pipeline completo, adaptador Windows de la app, `WindowsAudioOutput` (MediaPlayer) y reproducción directa. |
+| Android real | ⚠️ **No ejecutado**: sin dispositivo ni emulador; requiere proyecto de instrumentación y hardware. |
+| Errores encontrados | 1 carrera de cancelación real en `WindowsSpeechSynthesizer` (corregida), 7 expectativas obsoletas y un `using` que impedían compilar la suite de integración existente, y un bloqueo del host con la primera versión combinada de la prueba de estabilidad (reescrita y acotada). |
+| CI | Las clases A y B se ejecutan en `.github/workflows/ci.yml` y `scripts/verificar.ps1`; la clase D (hardware de audio) se ejecuta solo en equipos con endpoint y se auto-omite en CI. |
+
 ## Evidencia histórica (2026-11-28)
 
 | Comando | Resultado |

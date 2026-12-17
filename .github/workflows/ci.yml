@@ -49,7 +49,10 @@ jobs:
             'tests/Lector.Core.Tests/Lector.Core.Tests.csproj',
             'tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj',
             'tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj',
-            'tests/Lector.App.Tests/Lector.App.Tests.csproj'
+            'tests/Lector.App.Tests/Lector.App.Tests.csproj',
+            'tests/Lector.Integration.Support/Lector.Integration.Support.csproj',
+            'tests/Lector.Integration.Core/Lector.Integration.Core.csproj',
+            'tests/Lector.Integration.Windows/Lector.Integration.Windows.csproj'
           )
           foreach ($project in $projects) {
             dotnet restore $project --locked-mode
@@ -65,13 +68,16 @@ jobs:
             'tests/Lector.Core.Tests/Lector.Core.Tests.csproj',
             'tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj',
             'tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj',
-            'tests/Lector.App.Tests/Lector.App.Tests.csproj'
+            'tests/Lector.App.Tests/Lector.App.Tests.csproj',
+            'tests/Lector.Integration.Support/Lector.Integration.Support.csproj',
+            'tests/Lector.Integration.Core/Lector.Integration.Core.csproj',
+            'tests/Lector.Integration.Windows/Lector.Integration.Windows.csproj'
           )
           foreach ($project in $projects) {
             dotnet build $project -v minimal --no-restore -warnaserror
           }
 
-      - name: Pruebas (4 suites)
+      - name: Pruebas (6 suites, integración incluida)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -80,13 +86,21 @@ jobs:
             @{ Project = 'tests/Lector.Core.Tests/Lector.Core.Tests.csproj'; Trx = 'Lector.Core.Tests.trx' },
             @{ Project = 'tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj'; Trx = 'Lector.Infrastructure.Tests.trx' },
             @{ Project = 'tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj'; Trx = 'Lector.Cli.Tests.trx' },
-            @{ Project = 'tests/Lector.App.Tests/Lector.App.Tests.csproj'; Trx = 'Lector.App.Tests.trx' }
+            @{ Project = 'tests/Lector.App.Tests/Lector.App.Tests.csproj'; Trx = 'Lector.App.Tests.trx' },
+            # Integración de clase A: sin hardware ni TTS del sistema.
+            @{ Project = 'tests/Lector.Integration.Core/Lector.Integration.Core.csproj'; Trx = 'Lector.Integration.Core.trx'; Blame = '300s' },
+            # Integración Windows con SAPI real (clase B). Las pruebas de la
+            # clase D (endpoint de audio físico) no se ejecutan en CI: el runner
+            # no tiene tarjeta de sonido y no se declaran resultados sin hardware.
+            @{ Project = 'tests/Lector.Integration.Windows/Lector.Integration.Windows.csproj'; Trx = 'Lector.Integration.Windows.trx'; Filter = 'Clase=B'; Blame = '300s' }
           )
           foreach ($suite in $suites) {
-            dotnet test $suite.Project --no-build -v minimal `
-              --results-directory TestResults `
-              --logger "trx;LogFileName=$($suite.Trx)" `
-              --blame-hang --blame-hang-timeout 120s --blame-hang-dump-type none
+            $arguments = @('test', $suite.Project, '--no-build', '-v', 'minimal',
+              '--results-directory', 'TestResults',
+              '--logger', "trx;LogFileName=$($suite.Trx)",
+              '--blame-hang', '--blame-hang-timeout', ($suite.Blame ?? '120s'), '--blame-hang-dump-type', 'none')
+            if ($suite.Filter) { $arguments += @('--filter', $suite.Filter) }
+            dotnet @arguments
           }
 
       # Guards textuales de capas: los mismos que ejecuta scripts/verificar.ps1
