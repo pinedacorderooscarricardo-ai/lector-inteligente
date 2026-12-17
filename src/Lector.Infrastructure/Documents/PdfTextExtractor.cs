@@ -140,7 +140,7 @@ internal static partial class PdfTextExtractor
     }
 
     private static void ParseContent(string content, BudgetStringBuilder sb,
-        IReadOnlyDictionary<string, PdfCMap> fontMaps, CancellationToken ct)
+        Dictionary<string, PdfCMap> fontMaps, CancellationToken ct)
     {
         // Escaneo manual en lugar de regex: los cuantificadores ambiguos de
         // '[' ... ']' y '(' ... ')' tenían backtracking cuadrático con flujos

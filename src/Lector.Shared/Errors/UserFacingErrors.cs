@@ -41,6 +41,9 @@ public static class UserFacingErrors
             OperationCanceledException => "Operación cancelada.",
             IOException => "No se pudo acceder al archivo.",
             ArgumentException => "El valor indicado no es válido.",
+            // El mensaje explica qué hacer (detener la lectura); es estable y
+            // forma parte del contrato con la interfaz y la consola.
+            SpeechEngineBusyException busy => busy.Message,
             InvalidOperationException => "La operación no se pudo completar.",
             _ => "Se produjo un error inesperado."
         };

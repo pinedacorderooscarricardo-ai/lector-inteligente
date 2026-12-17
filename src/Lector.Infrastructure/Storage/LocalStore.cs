@@ -1,23 +1,29 @@
-using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
+using Lector.Core.Abstractions;
 using Lector.Shared.Models;
 
 namespace Lector.Infrastructure.Storage;
 
-/// <summary>Almacenamiento local SQLite para ajustes, perfiles, historial y posiciones.</summary>
+/// <summary>Almacenamiento local SQLite para ajustes y perfiles de voz.</summary>
 public sealed class LocalStore : IDisposable
 {
     private const int BusyTimeoutMilliseconds = 5_000;
-    // Esquema actual (v1: Settings/Documents/VoiceProfiles tal como se crean).
-    // Subir la versión exige una migración explícita e idempotente en Initialize.
-    private const int CurrentSchemaVersion = 1;
+    /// <summary>Versión del esquema que escribe esta aplicación.</summary>
+    public const int CurrentSchemaVersion = 3;
+    // Copias de seguridad: como mucho una al día y solo se conservan las tres últimas.
+    public const int MaxBackups = 3;
+    private static readonly TimeSpan BackupInterval = TimeSpan.FromHours(24);
     private readonly string _connectionString;
     private readonly string _databasePath;
+    private readonly IDiagnosticsSink _diagnostics;
+    private int _disposed;
 
-    public LocalStore(string databasePath)
+    public LocalStore(string databasePath, IDiagnosticsSink? diagnostics = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         _databasePath = databasePath;
+        _diagnostics = diagnostics ?? NullDiagnosticsSink.Instance;
         var directory = Path.GetDirectoryName(databasePath);
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
@@ -36,25 +42,40 @@ public sealed class LocalStore : IDisposable
         {
             Initialize();
         }
-        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        catch (Exception ex) when (IsCorruption(ex))
         {
             // Una base corrupta (archivo truncado, escritura interrumpida) no
             // debe impedir arrancar: se pone en cuarentena —no se borra— y se
-            // crea una vacía. Si no se puede apartar (p. ej. bloqueada por otro
-            // proceso), el error original se propaga tal cual.
-            Trace.WriteLine($"LocalStore: {ex.Message} Se intentará recuperar la base de datos.");
+            // intenta restaurar la copia de seguridad válida más reciente. Si no
+            // se puede apartar (p. ej. bloqueada por otro proceso), el error
+            // original se propaga tal cual.
+            _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                $"{ex.Message} Se intentará recuperar la base de datos.", ex);
             if (!TryQuarantineCorruptDatabase())
                 throw;
+            if (!TryRestoreNewestValidBackup())
+            {
+                _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                    "No hay copias de seguridad válidas que restaurar: se creará una base vacía.");
+            }
             Initialize();
         }
     }
+
+    /// <summary>
+    /// Solo la corrupción real justifica apartar la base: un bloqueo o una ruta
+    /// inaccesible se propaga sin mover archivos del usuario.
+    /// </summary>
+    private static bool IsCorruption(Exception ex) =>
+        ex is DatabaseCorruptionException ||
+        ex is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 11 or 26 };
 
     private bool TryQuarantineCorruptDatabase()
     {
         try
         {
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss");
+            var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
             var moved = false;
             foreach (var suffix in new[] { "", "-wal", "-shm" })
             {
@@ -69,7 +90,8 @@ public sealed class LocalStore : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Trace.WriteLine($"LocalStore: no se pudo apartar la base corrupta: {ex.Message}");
+            _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                $"No se pudo apartar la base corrupta: {ex.Message}", ex);
             return false;
         }
     }
@@ -81,6 +103,7 @@ public sealed class LocalStore : IDisposable
     /// </summary>
     private Microsoft.Data.Sqlite.SqliteConnection OpenConnection()
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
         connection.Open();
         using var command = connection.CreateCommand();
@@ -100,42 +123,262 @@ public sealed class LocalStore : IDisposable
             journal.ExecuteNonQuery();
         }
 
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            CREATE TABLE IF NOT EXISTS Settings (
-                Key TEXT PRIMARY KEY,
-                Value TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS Documents (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                Path TEXT NOT NULL UNIQUE,
-                Title TEXT NOT NULL,
-                LastPosition INTEGER NOT NULL DEFAULT 0,
-                AddedAt TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS VoiceProfiles (
-                Id TEXT PRIMARY KEY,
-                Name TEXT NOT NULL,
-                VoiceId TEXT NOT NULL,
-                EngineId TEXT NOT NULL,
-                Rate REAL NOT NULL,
-                Volume REAL NOT NULL,
-                Pitch REAL NOT NULL
-            );
-            """;
-        command.ExecuteNonQuery();
+        // SQLite no lanza al leer una base dañada: hay que preguntarle.
+        VerifyIntegrity(connection);
 
-        // Versionado mínimo e idempotente: una base anterior a 1 se marca como
-        // v1 sin tocar sus datos; reabrirla no cambia nada más.
-        using var versionProbe = connection.CreateCommand();
-        versionProbe.CommandText = "PRAGMA user_version;";
-        var version = Convert.ToInt32(versionProbe.ExecuteScalar());
-        if (version < CurrentSchemaVersion)
+        var version = ReadSchemaVersion(connection);
+        if (version > CurrentSchemaVersion)
         {
-            using var versionSet = connection.CreateCommand();
-            versionSet.CommandText = $"PRAGMA user_version={CurrentSchemaVersion};";
-            versionSet.ExecuteNonQuery();
+            // Nunca se degrada una base creada por una versión más nueva: podría
+            // perder columnas o datos que esta versión no conoce. Se avisa y se usa.
+            _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                $"El esquema almacenado (v{version}) es más nuevo que el admitido (v{CurrentSchemaVersion}): no se migra.");
+            return;
         }
+
+        if (version > 0 && version < CurrentSchemaVersion)
+        {
+            // El estado anterior a una migración siempre queda en una copia.
+            CreateBackup(connection,
+                $"previa a la migración v{version}→v{CurrentSchemaVersion}");
+        }
+
+        ApplyMigrations(connection, version);
+
+        // Una base recién creada no aporta nada como copia; a partir de la
+        // segunda apertura sí se protege lo escrito en la sesión anterior.
+        if (version > 0)
+            CreateBackupIfDue(connection);
+    }
+
+    private static void VerifyIntegrity(Microsoft.Data.Sqlite.SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA quick_check;";
+        var result = command.ExecuteScalar() as string;
+        if (!string.Equals(result, "ok", StringComparison.Ordinal))
+            throw new DatabaseCorruptionException(
+                $"La verificación de integridad de SQLite falló: {result ?? "sin resultado"}.");
+    }
+
+    private static int ReadSchemaVersion(Microsoft.Data.Sqlite.SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA user_version;";
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Aplica un paso por versión, cada uno en su propia transacción junto con el
+    /// aumento de <c>user_version</c>: si un paso falla, esquema y versión revierten
+    /// juntos y la copia previa queda intacta.
+    /// </summary>
+    private void ApplyMigrations(Microsoft.Data.Sqlite.SqliteConnection connection, int fromVersion)
+    {
+        for (var target = fromVersion + 1; target <= CurrentSchemaVersion; target++)
+        {
+            using var transaction = connection.BeginTransaction(deferred: false);
+            Migrate(connection, transaction, target);
+            using (var version = connection.CreateCommand())
+            {
+                version.Transaction = transaction;
+                version.CommandText = $"PRAGMA user_version={target};";
+                version.ExecuteNonQuery();
+            }
+            transaction.Commit();
+        }
+    }
+
+    /// <summary>
+    /// Un paso por versión destino. Idempotentes y aditivos: nunca eliminan datos
+    /// existentes, para que repetirlos tras una copia restaurada no destruya nada.
+    /// </summary>
+    private static void Migrate(Microsoft.Data.Sqlite.SqliteConnection connection,
+        Microsoft.Data.Sqlite.SqliteTransaction transaction, int targetVersion)
+    {
+        var sql = targetVersion switch
+        {
+            1 => """
+                CREATE TABLE IF NOT EXISTS Settings (
+                    Key TEXT PRIMARY KEY,
+                    Value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS VoiceProfiles (
+                    Id TEXT PRIMARY KEY,
+                    Name TEXT NOT NULL,
+                    VoiceId TEXT NOT NULL,
+                    EngineId TEXT NOT NULL,
+                    Rate REAL NOT NULL,
+                    Volume REAL NOT NULL,
+                    Pitch REAL NOT NULL
+                );
+                """,
+            2 => """
+                CREATE TABLE IF NOT EXISTS ReadingHistory (
+                    Id TEXT PRIMARY KEY,
+                    Title TEXT NOT NULL,
+                    SourcePath TEXT NOT NULL,
+                    Format TEXT NOT NULL,
+                    IsCode INTEGER NOT NULL,
+                    AddedAtUtc INTEGER NOT NULL
+                );
+                """,
+            3 => """
+                CREATE INDEX IF NOT EXISTS IX_ReadingHistory_AddedAtUtc
+                    ON ReadingHistory(AddedAtUtc DESC);
+                CREATE INDEX IF NOT EXISTS IX_ReadingHistory_SourcePath
+                    ON ReadingHistory(SourcePath);
+                """,
+            _ => throw new InvalidOperationException(
+                $"No hay migración definida para la versión {targetVersion}.")
+        };
+
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    private IReadOnlyList<string> EnumerateBackups()
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(_databasePath);
+            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+                return Array.Empty<string>();
+            return Directory
+                .EnumerateFiles(directory, Path.GetFileName(_databasePath) + ".bak-*")
+                .ToArray();
+        }
+        catch (IOException)
+        {
+            return Array.Empty<string>();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    private void CreateBackupIfDue(Microsoft.Data.Sqlite.SqliteConnection connection)
+    {
+        try
+        {
+            var newest = EnumerateBackups()
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+            if (newest is not null &&
+                DateTime.UtcNow - File.GetLastWriteTimeUtc(newest) < BackupInterval)
+                return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Si ni se puede consultar la fecha, se intenta la copia igualmente.
+        }
+        CreateBackup(connection, "diaria");
+    }
+
+    /// <summary>
+    /// Copia consistente de la base (<c>VACUUM INTO</c>) y rotación acotada. Un
+    /// fallo de copia nunca impide abrir la aplicación: solo se registra.
+    /// </summary>
+    private void CreateBackup(Microsoft.Data.Sqlite.SqliteConnection connection, string reason)
+    {
+        var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+        var destination = $"{_databasePath}.bak-{stamp}";
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "VACUUM INTO $path";
+            command.Parameters.AddWithValue("$path", destination);
+            command.ExecuteNonQuery();
+            RotateBackups();
+            _diagnostics.Log(DiagnosticLevel.Information, nameof(LocalStore),
+                $"Copia de seguridad {reason} creada: {Path.GetFileName(destination)}.");
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException
+            or IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                if (File.Exists(destination))
+                    File.Delete(destination);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                $"No se pudo crear la copia de seguridad: {ex.Message}", ex);
+        }
+    }
+
+    private void RotateBackups()
+    {
+        foreach (var old in EnumerateBackups()
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .Skip(MaxBackups))
+        {
+            try
+            {
+                File.Delete(old);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private bool TryRestoreNewestValidBackup()
+    {
+        foreach (var backup in EnumerateBackups().OrderByDescending(File.GetLastWriteTimeUtc))
+        {
+            if (!IsValidDatabase(backup))
+            {
+                _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                    $"La copia {Path.GetFileName(backup)} no supera la verificación; se prueba otra.");
+                continue;
+            }
+
+            try
+            {
+                File.Copy(backup, _databasePath, overwrite: false);
+                _diagnostics.Log(DiagnosticLevel.Information, nameof(LocalStore),
+                    $"Base de datos restaurada desde {Path.GetFileName(backup)}.");
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                    $"No se pudo restaurar {Path.GetFileName(backup)}: {ex.Message}", ex);
+            }
+        }
+        return false;
+    }
+
+    private static bool IsValidDatabase(string path)
+    {
+        try
+        {
+            var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly
+            }.ToString();
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA quick_check;";
+            return string.Equals(command.ExecuteScalar() as string, "ok", StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException
+            or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Corrupción detectada por quick_check (SQLite no lanza por sí solo).</summary>
+    private sealed class DatabaseCorruptionException : Exception
+    {
+        public DatabaseCorruptionException(string message) : base(message) { }
     }
 
     // value admite null porque IPreferencesStore.SetAsync<T> no restringe T:
@@ -152,7 +395,10 @@ public sealed class LocalStore : IDisposable
             return;
 
         using var connection = OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        // BEGIN IMMEDIATE: toma el bloqueo de escritura al inicio, con
+        // busy_timeout esperando. Un BEGIN diferido que primero lee y luego
+        // quiere escribir falla con "database is locked" sin esperar.
+        using var transaction = connection.BeginTransaction(deferred: false);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
@@ -183,29 +429,16 @@ public sealed class LocalStore : IDisposable
         {
             return JsonSerializer.Deserialize<T>(value);
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
             // Un valor corrupto en la base de datos no debe impedir que la
-            // aplicación arranque: se trata como si la preferencia no existiera.
+            // aplicación arranque: se trata como si la preferencia no existiera,
+            // pero se registra la clave para poder diagnosticarlo. Nunca se
+            // registra el valor: puede contener texto del usuario.
+            _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                $"LocalStore.GetSetting: valor corrupto en la clave '{key}'; se usa el valor por defecto.", ex);
             return default;
         }
-    }
-
-    /// <summary>Claves de ajustes que empiezan por un prefijo (para registrar voces locales).</summary>
-    public IReadOnlyList<string> GetSettingKeys(string prefix)
-    {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT Key FROM Settings WHERE Key LIKE $p ESCAPE '\\'";
-        var escaped = prefix.Replace("\\", "\\\\", StringComparison.Ordinal)
-                            .Replace("%", "\\%", StringComparison.Ordinal)
-                            .Replace("_", "\\_", StringComparison.Ordinal);
-        command.Parameters.AddWithValue("$p", escaped + "%");
-        using var reader = command.ExecuteReader();
-        var keys = new List<string>();
-        while (reader.Read())
-            keys.Add(reader.GetString(0));
-        return keys;
     }
 
     public void DeleteSetting(string key) => DeleteSettings(key);
@@ -217,7 +450,8 @@ public sealed class LocalStore : IDisposable
             return;
 
         using var connection = OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        // IMMEDIATE: el bloqueo se adquiere al empezar y busy_timeout puede esperar.
+        using var transaction = connection.BeginTransaction(deferred: false);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = "DELETE FROM Settings WHERE Key=$k";
@@ -230,27 +464,6 @@ public sealed class LocalStore : IDisposable
         }
 
         transaction.Commit();
-    }
-
-    public void SaveDocument(string path, string title, int lastPosition = 0) =>
-        Execute("""
-            INSERT INTO Documents(Path, Title, LastPosition, AddedAt)
-            VALUES($p, $t, $l, $d)
-            ON CONFLICT(Path) DO UPDATE SET Title=$t, LastPosition=$l
-            """,
-            ("$p", path), ("$t", title), ("$l", lastPosition), ("$d", DateTimeOffset.UtcNow.ToString("O")));
-
-    public IReadOnlyList<DocumentRecord> GetDocuments()
-    {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT Id, Path, Title, LastPosition, AddedAt FROM Documents ORDER BY AddedAt DESC";
-        using var reader = command.ExecuteReader();
-        var result = new List<DocumentRecord>();
-        while (reader.Read())
-            result.Add(new DocumentRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2),
-                reader.GetInt32(3), reader.GetString(4)));
-        return result;
     }
 
     public void SaveProfile(VoiceProfile profile) =>
@@ -284,7 +497,8 @@ public sealed class LocalStore : IDisposable
                 !TryReadFiniteDouble(reader, 5, out var volume) ||
                 !TryReadFiniteDouble(reader, 6, out var pitch))
             {
-                Debug.WriteLine("LocalStore.GetProfiles: fila con tipos inesperados descartada.");
+                _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                    "LocalStore.GetProfiles: fila con tipos inesperados descartada.");
                 continue;
             }
 
@@ -318,6 +532,104 @@ public sealed class LocalStore : IDisposable
         Execute("DELETE FROM VoiceProfiles WHERE Id=$id", ("$id", profileId));
     }
 
+    /// <summary>Tope de entradas conservadas: las más antiguas se descartan al añadir.</summary>
+    public const int MaxReadingHistoryEntries = 50;
+
+    public void AddReadingHistory(ReadingHistoryEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentException.ThrowIfNullOrWhiteSpace(entry.Id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(entry.SourcePath);
+
+        using var connection = OpenConnection();
+        // IMMEDIATE: varias escrituras concurrentes esperan su turno con
+        // busy_timeout en lugar de fallar por "database is locked".
+        using var transaction = connection.BeginTransaction(deferred: false);
+
+        // Misma ruta = mismo documento: se refresca su posición, no se duplica.
+        using (var dedupe = connection.CreateCommand())
+        {
+            dedupe.Transaction = transaction;
+            dedupe.CommandText = "DELETE FROM ReadingHistory WHERE SourcePath = $path";
+            dedupe.Parameters.AddWithValue("$path", entry.SourcePath);
+            dedupe.ExecuteNonQuery();
+        }
+
+        using (var insert = connection.CreateCommand())
+        {
+            insert.Transaction = transaction;
+            insert.CommandText = """
+                INSERT INTO ReadingHistory(Id, Title, SourcePath, Format, IsCode, AddedAtUtc)
+                VALUES($id, $t, $p, $f, $c, $a)
+                """;
+            insert.Parameters.AddWithValue("$id", entry.Id);
+            insert.Parameters.AddWithValue("$t", entry.Title);
+            insert.Parameters.AddWithValue("$p", entry.SourcePath);
+            insert.Parameters.AddWithValue("$f", entry.Format);
+            insert.Parameters.AddWithValue("$c", entry.IsCode ? 1 : 0);
+            insert.Parameters.AddWithValue("$a", entry.AddedAtUtcTicks);
+            insert.ExecuteNonQuery();
+        }
+
+        using (var trim = connection.CreateCommand())
+        {
+            trim.Transaction = transaction;
+            trim.CommandText = """
+                DELETE FROM ReadingHistory WHERE Id NOT IN (
+                    SELECT Id FROM ReadingHistory ORDER BY AddedAtUtc DESC LIMIT $max)
+                """;
+            trim.Parameters.AddWithValue("$max", MaxReadingHistoryEntries);
+            trim.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+    }
+
+    public IReadOnlyList<ReadingHistoryEntry> GetReadingHistory(int limit = MaxReadingHistoryEntries)
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT Id, Title, SourcePath, Format, IsCode, AddedAtUtc
+            FROM ReadingHistory ORDER BY AddedAtUtc DESC LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 500));
+        using var reader = command.ExecuteReader();
+        var result = new List<ReadingHistoryEntry>();
+        while (reader.Read())
+        {
+            // Misma validación por tipo almacenado que en GetProfiles: una fila
+            // corrupta se descarta sola sin impedir cargar el resto.
+            if (reader.GetValue(0) is not string id ||
+                reader.GetValue(1) is not string title ||
+                reader.GetValue(2) is not string path ||
+                reader.GetValue(3) is not string format ||
+                reader.GetValue(4) is not long isCode ||
+                reader.GetValue(5) is not long addedAtUtc)
+            {
+                _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                    "LocalStore.GetReadingHistory: fila con tipos inesperados descartada.");
+                continue;
+            }
+
+            result.Add(new ReadingHistoryEntry(id, title, path, format, isCode != 0, addedAtUtc));
+        }
+
+        return result;
+    }
+
+    public bool DeleteReadingHistory(string entryId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(entryId);
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM ReadingHistory WHERE Id = $id";
+        command.Parameters.AddWithValue("$id", entryId);
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    public void ClearReadingHistory() => Execute("DELETE FROM ReadingHistory");
+
     private void Execute(string sql, params (string Name, object? Value)[] parameters)
     {
         using var connection = OpenConnection();
@@ -328,12 +640,17 @@ public sealed class LocalStore : IDisposable
         command.ExecuteNonQuery();
     }
 
-    /// <summary>Libera las conexiones en pool de esta base de datos.</summary>
+    /// <summary>
+    /// Libera las conexiones en pool de esta base de datos. Es idempotente y, a
+    /// partir de aquí, cualquier operación falla con <see cref="ObjectDisposedException"/>
+    /// en lugar de reabrir la base por accidente.
+    /// </summary>
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
         using var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
         Microsoft.Data.Sqlite.SqliteConnection.ClearPool(connection);
     }
 }
 
-public sealed record DocumentRecord(long Id, string Path, string Title, int LastPosition, string AddedAt);

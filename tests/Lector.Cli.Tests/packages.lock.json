@@ -100,8 +100,8 @@
       },
       "System.Speech": {
         "type": "Transitive",
-        "resolved": "8.0.0",
-        "contentHash": "CNuiA6vb95Oe5PRjClZEBiaju31vwB8OIeCgeSBXyZL6+MS4RVVB2X/C11z0xCkooHE3Vy91nM2z76emIzR+sg=="
+        "resolved": "10.0.15",
+        "contentHash": "upAierkdVBnMc8/nu/z78gUm3JhP7dEosZH354yChqGtIY8paQS8orpJt6gS4VUnxSkl3r6aThP/eaR8IAw3DA=="
       },
       "xunit.abstractions": {
         "type": "Transitive",
@@ -150,7 +150,7 @@
           "Lector.Infrastructure": "[1.0.0, )",
           "Lector.Shared": "[1.0.0, )",
           "Microsoft.Data.Sqlite": "[10.0.15, )",
-          "System.Speech": "[8.0.0, )"
+          "System.Speech": "[10.0.15, )"
         }
       },
       "lector.core": {

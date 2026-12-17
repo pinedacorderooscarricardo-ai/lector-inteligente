@@ -34,6 +34,7 @@ internal static class TokenSpan
 
     internal static int Matching(IReadOnlyList<CodeToken> tokens, int open, string left, string right)
     {
+        if (open < 0 || open >= tokens.Count) return -1;
         var depth = 0;
         for (var i = open; i < tokens.Count; i++)
         {
@@ -102,6 +103,46 @@ internal static class TokenSpan
         return false;
     }
 
+    /// <summary>¿Es un operador de asignación (incluidos compuestos)? Única definición para los parsers.</summary>
+    internal static bool IsAssignmentOperator(CodeToken token) =>
+        token.Kind == CodeTokenKind.Operator && CodeVocabulary.AssignmentOperators.Contains(token.Text);
+
+    /// <summary>
+    /// Prefijo hasta el primer token cuyo texto esté en <paramref name="stops"/>
+    /// (sin el terminador). Centraliza el patrón Slice+TakeWhile repetido en
+    /// los parsers para que el corte sea siempre el mismo.
+    /// </summary>
+    internal static IReadOnlyList<CodeToken> TakeUntil(IReadOnlyList<CodeToken> tokens, params string[] stops)
+    {
+        var end = tokens.Count;
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var isStop = false;
+            foreach (var stop in stops)
+                if (tokens[i].Is(stop)) { isStop = true; break; }
+            if (isStop) { end = i; break; }
+        }
+        return Slice(tokens, 0, end);
+    }
+
+    /// <summary>
+    /// Índice del primer <paramref name="separator"/> en el nivel superior
+    /// (fuera de (), [] y {}), o -1. Misma noción de profundidad que
+    /// <see cref="DepthAt"/>; antes cada parser la reimplementaba a mano.
+    /// </summary>
+    internal static int FirstTopLevelIndex(IReadOnlyList<CodeToken> tokens, string separator)
+    {
+        var depth = 0;
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i].Is("(") || tokens[i].Is("[") || tokens[i].Is("{")) depth++;
+            else if (tokens[i].Is(")") || tokens[i].Is("]") || tokens[i].Is("}"))
+                depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && tokens[i].Is(separator)) return i;
+        }
+        return -1;
+    }
+
     internal static string? LastIdentifier(IReadOnlyList<CodeToken> tokens)
     {
         // En posición de nombre también vale una palabra reservada: un
@@ -129,6 +170,7 @@ internal static class TokenSpan
 
     internal static string TextBetween(CodeStatementSpan span, CodeToken from, CodeToken to)
     {
+        if (span.Tokens.Count == 0) return string.Empty;
         var start = Math.Clamp(from.End - span.Tokens[0].Start, 0, span.Text.Length);
         var end = Math.Clamp(to.Start - span.Tokens[0].Start, start, span.Text.Length);
         return span.Text[start..end];

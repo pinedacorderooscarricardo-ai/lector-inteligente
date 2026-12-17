@@ -40,34 +40,34 @@ public static partial class LanguageDetector
         [".sh"] = ("bash", 0.90), [".bash"] = ("bash", 0.90), [".zsh"] = ("bash", 0.80)
     };
 
-    private static readonly HashSet<string> PythonWords = Words("def", "class", "import", "from", "elif", "lambda",
-        "pass", "yield", "self", "None", "True", "False", "async", "await", "with", "raise", "except");
-    private static readonly HashSet<string> CSharpWords = Words("using", "namespace", "interface", "struct",
-        "public", "private", "protected", "static", "void", "var", "string", "int", "bool", "new", "override",
-        "readonly", "async", "await", "catch", "finally");
-    private static readonly HashSet<string> JavaWords = Words("public", "private", "protected", "interface",
-        "static", "void", "final", "package", "import", "extends", "implements", "new", "catch", "finally");
-    private static readonly HashSet<string> JsWords = Words("const", "let", "var", "function", "export", "default",
-        "import", "class", "async", "await", "new", "typeof", "undefined");
-    private static readonly HashSet<string> TsWords = Words("interface", "type", "enum", "readonly", "implements",
-        "extends", "private", "protected", "namespace", "declare", "abstract");
-    private static readonly HashSet<string> CLikeWords = Words("include", "int", "char", "void", "struct", "const",
-        "typedef", "sizeof", "return", "unsigned", "double", "float", "long");
-    private static readonly HashSet<string> CppWords = Words("std", "cout", "cin", "vector", "template", "class",
-        "namespace", "string", "iostream", "nullptr", "bool");
-    private static readonly HashSet<string> SqlWords = Words("select", "from", "where", "insert", "into", "values",
-        "update", "set", "delete", "create", "table", "join", "group", "order", "having", "distinct", "drop", "alter");
+    // Evidencia por familia = subconjunto reservado de KeywordTable (fuente
+    // única compartida con el lexer) + palabras de evidencia que NO son
+    // reservadas en ningún lenguaje («lambda», «cout», «color»…). Los
+    // conjuntos resultantes son exactamente los mismos que los literales
+    // anteriores; solo cambia dónde se define cada palabra.
+    private static readonly HashSet<string> PythonWords = Evidence(KeywordTable.Python, "lambda", "pass");
+    private static readonly HashSet<string> CSharpWords = Evidence(KeywordTable.CSharp, "override");
+    private static readonly HashSet<string> JavaWords = Evidence(KeywordTable.Java);
+    private static readonly HashSet<string> JsWords = Evidence(KeywordTable.JavaScript, "typeof");
+    private static readonly HashSet<string> TsWords = Evidence(KeywordTable.TypeScript, "declare", "abstract");
+    private static readonly HashSet<string> CLikeWords = Evidence(KeywordTable.CLike, "sizeof", "unsigned");
+    private static readonly HashSet<string> CppWords = Evidence(KeywordTable.Cpp,
+        "std", "cout", "cin", "vector", "iostream", "nullptr");
+    private static readonly HashSet<string> SqlWords = Evidence(KeywordTable.Sql,
+        "into", "having", "distinct", "drop", "alter");
     private static readonly HashSet<string> CssWords = Words("color", "margin", "padding", "font", "background",
         "border", "display", "width", "height", "position", "opacity", "flex", "grid", "media");
-    private static readonly HashSet<string> PhpWords = Words("echo", "function", "class", "public", "private",
-        "protected", "namespace", "include", "require", "array");
-    private static readonly HashSet<string> BashWords = Words("echo", "export", "grep", "chmod", "cd", "fi",
-        "then", "done", "local", "source", "printf", "set");
+    private static readonly HashSet<string> PhpWords = Evidence(KeywordTable.Php, "array");
+    private static readonly HashSet<string> BashWords = Evidence(KeywordTable.Bash,
+        "grep", "chmod", "cd", "local", "source", "printf");
 
-    /// <summary>
-    /// API histórica. Se mantiene por compatibilidad: los llamadores que solo necesitan
-    /// un identificador siguen recibiendo <c>text</c> cuando no hay evidencias.
-    /// </summary>
+    private static HashSet<string> Evidence(HashSet<string> reservedWords, params string[] extras)
+    {
+        var set = new HashSet<string>(reservedWords, StringComparer.OrdinalIgnoreCase);
+        set.UnionWith(extras);
+        return set;
+    }
+
     /// <summary>
     /// Normaliza un identificador de lenguaje escrito por el usuario o un
     /// analizador registrado: minúsculas y alias habituales ('C#' → 'csharp',
@@ -103,6 +103,10 @@ public static partial class LanguageDetector
         };
     }
 
+    /// <summary>
+    /// API histórica. Se mantiene por compatibilidad: los llamadores que solo necesitan
+    /// un identificador siguen recibiendo <c>text</c> cuando no hay evidencias.
+    /// </summary>
     public static string Detect(string source) => DetectDetailed(source).LanguageId;
 
     /// <summary>Detección con nombre de archivo opcional (extensión como evidencia adicional).</summary>
@@ -299,22 +303,21 @@ public static partial class LanguageDetector
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < sample.Length;)
         {
-            if (!IsWordStart(sample[i]))
+            // Misma regla de palabra que el lexer (SourceLexer.IsIdentifier*):
+            // una sola definición de qué es una palabra en el análisis.
+            if (!SourceLexer.IsIdentifierStart(sample[i]))
             {
                 i++;
                 continue;
             }
             var start = i++;
-            while (i < sample.Length && IsWordPart(sample[i])) i++;
+            while (i < sample.Length && SourceLexer.IsIdentifierPart(sample[i])) i++;
             var word = sample[start..i];
             if (words.Contains(word) && seen.Add(word)) count++;
         }
         if (count > 0)
             board.Add(id, Math.Min(max, count * perWord), DetectionSource.Keywords);
     }
-
-    private static bool IsWordStart(char c) => char.IsLetter(c) || c == '_';
-    private static bool IsWordPart(char c) => char.IsLetterOrDigit(c) || c == '_';
 
     private static HashSet<string> Words(params string[] values) =>
         new(values, StringComparer.OrdinalIgnoreCase);

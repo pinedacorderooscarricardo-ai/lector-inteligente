@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lector.Integration.Support</RootNamespace>
+    <AssemblyName>Lector.Integration.Support</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Lector.Core\Lector.Core.csproj" />
+    <ProjectReference Include="..\..\src\Lector.Shared\Lector.Shared.csproj" />
+  </ItemGroup>
+</Project>

@@ -42,8 +42,14 @@ public sealed record LanguageDetection(
     public bool IsKnown => LanguageId is not ("text" or "unknown");
 
     /// <summary>
-    /// Umbral usado por la integración para decidir si un contenido en modo automático
-    /// debe pasar por el analizador de código en lugar del procesador de texto.
+    /// Confianza suficiente para tratar el contenido como código en modo
+    /// automático. Es el umbral que permite NO clasificar: por debajo de la
+    /// evidencia mínima el detector devuelve <see cref="Unknown"/> («text»,
+    /// <see cref="IsKnown"/> = false) y entre 0.12 y 0.5 puede nombrar un
+    /// lenguaje sin que la integración lo dé por código. Una detección
+    /// ambigua (<see cref="IsAmbiguous"/>) aun así puede ser «code-like»:
+    /// se lee como el candidato principal, pero queda marcada como dudosa
+    /// con su segundo candidato en <see cref="RunnerUpLanguageId"/>.
     /// </summary>
     public bool IsCodeLike => IsKnown && Confidence >= 0.5;
 }

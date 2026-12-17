@@ -16,8 +16,12 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 {
     private readonly ITextToSpeech _textToSpeech;
     private readonly IPlatformAudioSynthesizer? _native;
-    private readonly object _fallbackStopSync = new();
-    private CancellationTokenSource _fallbackStopCts = new();
+    // Rotación del token de parada del fallback con lease por operación: ver
+    // RotatingStopTokenSource. Antes Stop() liberaba la fuente anterior mientras
+    // una lectura directa podía capturar su token, y esta fallaba con
+    // ObjectDisposedException en vez de cancelarse.
+    private readonly RotatingStopTokenSource _fallbackStop = new();
+    private int _disposed;
     private readonly Dictionary<string, Locale> _locales = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _localesGate = new(1, 1);
     private volatile bool _localesLoaded;
@@ -49,6 +53,7 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 
     public async Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (_native is not null)
             return await _native.GetAvailableVoicesAsync(ct).ConfigureAwait(false);
 
@@ -75,18 +80,23 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 
     public async Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
     {
-        await EnsureLocalesAsync(ct).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (_native is not null)
         {
-            // Solo se fija el estado propio cuando el nativo acepta la voz:
-            // antes quedaba seleccionado un id que el nativo había rechazado.
+            // El adaptador nativo valida contra sus propias voces: no se consulta la
+            // API de MAUI, que en Windows sin voces OneCore lanza 0x800455A0 y antes
+            // hacía fallar en bucle cada intento de seleccionar/restaurar voz.
             await _native.SelectVoiceAsync(voiceId, ct).ConfigureAwait(false);
         }
-        else if (!_locales.ContainsKey(voiceId))
+        else
         {
-            // Sin adaptador nativo no hay validación posterior: un id
-            // inexistente se aceptaba y persistía como voz por defecto.
-            throw new InvalidOperationException($"La voz '{voiceId}' no está disponible en este dispositivo.");
+            await EnsureLocalesAsync(ct).ConfigureAwait(false);
+            if (!_locales.ContainsKey(voiceId))
+            {
+                // Sin adaptador nativo no hay validación posterior: un id
+                // inexistente se aceptaba y persistía como voz por defecto.
+                throw new InvalidOperationException($"La voz '{voiceId}' no está disponible en este dispositivo.");
+            }
         }
 
         _voiceId = voiceId;
@@ -98,6 +108,7 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     /// </summary>
     public async Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (_native is null)
             throw new PlatformNotSupportedException(
                 "Este dispositivo no dispone de un adaptador de síntesis con búfer de audio. " +
@@ -120,6 +131,7 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 
     public async Task SpeakAsync(SpeechRequest request, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (_native is not null)
         {
             try
@@ -147,37 +159,34 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             Rate = (float)Math.Clamp(request.Rate, 0.1f, 5f)
         };
         // ITextToSpeech no expone Cancel(): la cancelación se controla con el token.
-        CancellationTokenSource? linked = null;
-        try
-        {
-            linked = CancellationTokenSource.CreateLinkedTokenSource(ct, FallbackStopToken);
-            await _textToSpeech.SpeakAsync(request.Text, options, linked.Token).ConfigureAwait(false);
-        }
-        finally
-        {
-            linked?.Dispose();
-        }
-    }
-
-    private CancellationToken FallbackStopToken
-    {
-        get { lock (_fallbackStopSync) return _fallbackStopCts.Token; }
+        // La lease captura el token de parada y mantiene viva su fuente hasta que
+        // esta lectura termina: un Stop() concurrente cancela en vez de liberar
+        // la fuente bajo la creación del token enlazado.
+        using var lease = _fallbackStop.Acquire();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, lease.Token);
+        await _textToSpeech.SpeakAsync(request.Text, options, linked.Token).ConfigureAwait(false);
     }
 
     public void SetRate(double rate)
     {
+        if (!double.IsFinite(rate))
+            return;
         _rate = Math.Clamp(rate, 0.1, 5.0);
         _native?.SetRate(_rate);
     }
 
     public void SetVolume(double volume)
     {
+        if (!double.IsFinite(volume))
+            return;
         _volume = Math.Clamp(volume, 0.0, 1.0);
         _native?.SetVolume(_volume);
     }
 
     public void SetPitch(double pitch)
     {
+        if (!double.IsFinite(pitch))
+            return;
         _pitch = Math.Clamp(pitch, 0.0, 2.0);
         _native?.SetPitch(_pitch);
     }
@@ -194,15 +203,10 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             ReportError("No se pudo detener la voz nativa.", ex);
         }
 
-        CancellationTokenSource previous;
-        lock (_fallbackStopSync)
-        {
-            previous = _fallbackStopCts;
-            _fallbackStopCts = new CancellationTokenSource();
-        }
-        try { previous.Cancel(); }
-        catch (ObjectDisposedException) { }
-        finally { previous.Dispose(); }
+        // Rota el token del fallback sin liberar la fuente de las lecturas en
+        // curso (ver RotatingStopTokenSource): el dueño de cada fuente retirada
+        // es la última lease que la capturó.
+        _fallbackStop.Stop();
     }
 
     public SpeechEngineState CaptureState()
@@ -218,24 +222,37 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     public async Task RestoreStateAsync(SpeechEngineState state, CancellationToken ct = default)
     {
         if (_native is ISpeechEngineStateKeeper nativeKeeper)
+        {
+            // El adaptador ya seleccionó la voz (o conservó la suya si la pedida
+            // ya no existe, como hace Android): repetir la selección aquí la
+            // volvía a validar con otra política y lanzaba sobre una voz que el
+            // propio adaptador había aceptado ignorar, dejando la restauración
+            // a medias. La voz real tras restaurar es la del adaptador.
             await nativeKeeper.RestoreStateAsync(state, ct).ConfigureAwait(false);
-
-        if (!string.IsNullOrWhiteSpace(state.VoiceId))
+            _voiceId = _native.CurrentVoiceId;
+        }
+        else if (!string.IsNullOrWhiteSpace(state.VoiceId))
         {
             await SelectVoiceAsync(state.VoiceId, ct).ConfigureAwait(false);
         }
         else
         {
             _voiceId = null;
-            await EnsureLocalesAsync(ct).ConfigureAwait(false);
+            if (_native is null)
+                await EnsureLocalesAsync(ct).ConfigureAwait(false);
         }
 
         // Estos valores deben restaurarse también cuando había voz: el retorno
         // anticipado anterior dejaba velocidad/volumen/tono del usuario sin restaurar.
-        _rate = Math.Clamp(state.Rate, 0.1, 5.0);
-        _volume = Math.Clamp(state.Volume, 0.0, 1.0);
-        _pitch = Math.Clamp(state.Pitch, 0.0, 2.0);
+        // Los no finitos (NaN/infinito) vuelven al neutro del contrato en vez de
+        // quedar almacenados y propagarse al motor nativo.
+        _rate = Sanitize(state.Rate, 0.1, 5.0);
+        _volume = Sanitize(state.Volume, 0.0, 1.0);
+        _pitch = Sanitize(state.Pitch, 0.0, 2.0);
     }
+
+    private static double Sanitize(double value, double min, double max) =>
+        double.IsFinite(value) ? Math.Clamp(value, min, max) : 1.0;
 
     // El progreso con posición lo publica ISpeechPlaybackEngine y la API de MAUI no
     // expone ninguno: se conserva el contrato sin emisión para no fingir progreso.
@@ -299,13 +316,17 @@ public sealed class MauiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 
     public ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return ValueTask.CompletedTask;
+
         Stop();
 
         // El adaptador nativo se inyecta y está registrado como singleton del
         // contenedor: lo libera el composition root, no este motor (evita el doble
-        // Dispose). Aquí solo se libera lo propio.
-        lock (_fallbackStopSync)
-            _fallbackStopCts.Dispose();
+        // Dispose). Aquí solo se libera lo propio. La fuente del fallback en uso
+        // se libera cuando termina su última lectura; un Stop() posterior ya no
+        // resucita una fuente nueva.
+        _fallbackStop.Dispose();
         return ValueTask.CompletedTask;
     }
 }

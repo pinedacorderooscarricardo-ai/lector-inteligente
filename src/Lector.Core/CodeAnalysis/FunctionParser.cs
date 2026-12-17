@@ -11,6 +11,7 @@ internal static class FunctionParser
         parameters = Array.Empty<string>();
         returnType = null;
         bodyTokens = Array.Empty<CodeToken>();
+        if (tokens.Count == 0) return false;
 
         // def nombre(...) / function nombre(...)
         var defIndex = TokenSpan.FindIndex(tokens, t => t.IsWord("def") || t.IsWord("function"));
@@ -55,8 +56,7 @@ internal static class FunctionParser
             if (open >= 0)
             {
                 var close = TokenSpan.Matching(tokens, open, "(", ")");
-                var assignBefore = TokenSpan.FindLastIndex(tokens, open,
-                    t => t.Kind == CodeTokenKind.Operator && CodeVocabulary.AssignmentOperators.Contains(t.Text));
+                var assignBefore = TokenSpan.FindLastIndex(tokens, open, TokenSpan.IsAssignmentOperator);
                 if (close > open && close < arrow && (open == 0 || assignBefore >= 0))
                 {
                     var declared = assignBefore > 0
@@ -70,8 +70,7 @@ internal static class FunctionParser
             }
             else if (TokenSpan.DepthAt(tokens, arrow) == 0 && tokens[arrow - 1].Kind == CodeTokenKind.Identifier)
             {
-                var assign = TokenSpan.FindLastIndex(tokens, arrow,
-                    t => t.Kind == CodeTokenKind.Operator && CodeVocabulary.AssignmentOperators.Contains(t.Text));
+                var assign = TokenSpan.FindLastIndex(tokens, arrow, TokenSpan.IsAssignmentOperator);
                 var declared = assign > 0 ? TokenSpan.LastIdentifier(TokenSpan.Slice(tokens, 0, assign)) : null;
                 name = declared ?? "anónima";
                 parameters = [tokens[arrow - 1].Text];
@@ -94,8 +93,7 @@ internal static class FunctionParser
             (tokens[functionNameIndex - 1].Is(".") || tokens[functionNameIndex - 1].Is("->")))
             return false;
 
-        var assignBeforeParen = TokenSpan.FindIndex(tokens,
-            t => t.Kind == CodeTokenKind.Operator && CodeVocabulary.AssignmentOperators.Contains(t.Text));
+        var assignBeforeParen = TokenSpan.FindIndex(tokens, TokenSpan.IsAssignmentOperator);
         if (assignBeforeParen >= 0 && assignBeforeParen < firstParen) return false;
 
         var typeStart = TypeSyntax.SkipPrefix(tokens, 0);
@@ -170,7 +168,7 @@ internal static class FunctionParser
         return true;
     }
 
-    private static IReadOnlyList<string> ParameterNames(IReadOnlyList<CodeToken> inside)
+    private static List<string> ParameterNames(IReadOnlyList<CodeToken> inside)
     {
         // angleAware: 'M(Dictionary<string, int> mapa)' tiene dos parámetros,
         // no tres; la coma del genérico no separa.

@@ -136,3 +136,44 @@ restauraba velocidad/tono/volumen y la caché se envenenaba al sustituir un moto
 | Pruebas | +20 pruebas de voz en infraestructura y nuevas pruebas de `AudioProbe` en núcleo, con motores simulados. |
 
 Detalle completo en [`docs/informes/sistema-voces-implementacion.md`](informes/sistema-voces-implementacion.md).
+
+## PROMPTS 2–4 (2026-12-15) — Refactorización profunda de Presentation, audio y analizador
+
+Tres frentes ejecutados con cinco agentes en paralelo (propiedad exclusiva de
+archivos por agente) y una integración final del coordinador. Sin reescrituras
+desde cero, sin eliminar pruebas y conservando bindings XAML, contratos públicos
+y compatibilidad Android/Windows.
+
+| Área | Cambio |
+|---|---|
+| Presentation (Prompt 2) | Los 5 coordinadores existentes se completaron (no se recrearon): criterio único de estado de reproducción y de rangos de clamp, cancelación propagada desde `Dispose` hasta Core, anti-reentrada de comandos, guardados de preferencias serializados sin orden invertido, resultados obsoletos (paste, voz, importación) descartados por secuencia. `MainViewModel` 935 → 997 líneas solo por guardas documentadas; XAML y DI sin cambios. |
+| Audio Core/CLI (Prompt 3) | `PlaybackSessionHandle` como identidad única de sesión (generación + CTS + reserva del coordinador, liberación exactamente una vez con intercambio atómico); pipeline sin tareas abandonadas; eventos tardíos contenidos por la máquina de estados; reintentos acotados con permanentes sin reintentar y cancelación en backoff en silencio. Búfer acotado verificado por señal (prefetch+1). |
+| Audio plataformas (Prompt 3) | Primitivas compartidas `PlatformGate`/`SpeechStreamCopier`/`RotatingStopTokenSource` en `Lector.App/Speech`; corregida una carrera de cancelación en `MauiSpeechEngine`; `SapiSpeechEngine` con liberación segura y espera acotada; `VoiceManager` sin cambios de coordinación salvo `SelectDefaultAsync` no bloqueante. Pipeline de Android no fusionado a propósito (verificación en dispositivo pendiente). |
+| Analizador (Prompt 4) | `StatementNarrator` por manejadores (`Narrate` 459 → 54 líneas) y `ExpressionNarrator` por grupos internos, con pronunciación única en `CodeVocabulary`; `KeywordTable` única para lexer y detector. Correcciones demostradas: alias de idioma roto en el lexer y `TryAssignment` cuadrático (140 s → 12 ms). Fluidez fijada por caracterización previa a la refactorización. |
+| Integración | `PlaybackStatus.SessionGeneration` aditivo en ambos motores y filtrado en la CLI; contrato `ISpeechEngine` documentado; la CLI aflora el fallo retenido al detener/salir; `RestoreStateAsync` (Windows) asigna bajo la compuerta. `SynthesisRetryTests.cs` restaurado desde `HEAD` tras quedar corrupto a NULs, con sus 3 pruebas recreadas. |
+| Pruebas | 755 → **894** (566 Core + 166 Infrastructure + 28 CLI + 134 App), sin eliminar ninguna. Restore bloqueado ×9, builds `-warnaserror` incl. App Windows y App Android, y `comprobar-capas.ps1` en verde (2026-12-15). |
+
+Detalle completo en [`informes/refactor-mainviewmodel.md`](informes/refactor-mainviewmodel.md),
+[`informes/refactor-motor-audio.md`](informes/refactor-motor-audio.md) y
+[`informes/refactor-analizador-codigo.md`](informes/refactor-analizador-codigo.md)
+(los parciales `refactor-motor-audio-plataformas.md` y
+`refactor-analizador-lexer-parsers.md` quedan como anexo de autor).
+
+## PROMPT 16 (2026-12-17) — Persistencia e integridad de datos
+
+Auditoría y endurecimiento de toda la persistencia sobre SQLite y archivos.
+Sin reescritura del almacén existente y sin eliminar pruebas.
+
+| Área | Cambio |
+|---|---|
+| Apertura | `quick_check` al abrir; corrupción detectada por integridad, no solo por excepción; solo `SQLITE_CORRUPT`/`SQLITE_NOTADB` provoca cuarentena (un bloqueo ya no mueve la base). |
+| Migraciones | Esquema versionado v1→v3 con un paso por versión en su propia transacción junto a `user_version`; idempotentes y aditivas; una versión futura no se degrada. |
+| Copias | `VACUUM INTO` antes de migrar y como máximo una diaria; rotación a las 3 últimas; copia inválida descartada al restaurar. |
+| Recuperación | Base corrupta → cuarentena (nunca se borra) → restauración validada de la copia más reciente → base vacía si no hay ninguna válida. |
+| Concurrencia | `BEGIN IMMEDIATE` en todas las escrituras: corrige el `database is locked` que ya fallaba en la línea base. |
+| Validación | JSON corrupto se degrada con diagnóstico de la clave (nunca del valor); filas con tipos inesperados se descartan; perfiles validados antes de guardar. |
+| Ciclo de vida | `Dispose` idempotente; tras liberar, cualquier operación lanza `ObjectDisposedException`. |
+| CLI | `--save` usa `AtomicFile` (temporal + rename con reintentos): nunca deja el destino truncado. |
+| Pruebas | +9 de persistencia en infraestructura y +6 de escritura atómica en núcleo. Total 977 → **992** (635 Core + 178 Infrastructure + 34 CLI + 145 App), todas en verde. |
+
+Detalle completo en [`informes/auditoria-persistencia-2026-12-17.md`](informes/auditoria-persistencia-2026-12-17.md).

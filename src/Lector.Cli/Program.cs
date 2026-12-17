@@ -4,6 +4,7 @@ using System.Text;
 using Lector.Core.Abstractions;
 using Lector.Core.CodeAnalysis;
 using Lector.Core.Configuration;
+using Lector.Core.IO;
 using Lector.Core.Reading;
 using Lector.Core.Speech;
 using Lector.Core.TextProcessing;
@@ -31,6 +32,7 @@ internal static class Program
     private static IVoiceCatalog _voiceCatalog = null!;
     private static IDocumentImportService _documentImportService = null!;
     private static readonly CliPlaybackCoordinator PlaybackCoordinator = new();
+    private static readonly IDiagnosticsSink _diagnostics = new ConsoleDiagnosticsSink();
     // Preferencias que se conservan entre comandos (voz, velocidad y volumen).
     private static readonly CliState PersistentState = new();
     // Estado del comando en curso; se recrea en cada DispatchAsync.
@@ -69,19 +71,88 @@ internal static class Program
         }
         finally
         {
-            if (_playback is not null)
+            await CleanupAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Libera todos los recursos del proceso aunque falle uno de los pasos. Un
+    /// error de limpieza se registra en stderr/diagnóstico, pero nunca se propaga
+    /// desde el finally (ocultaría el error original de Main) ni impide liberar
+    /// el resto de recursos.
+    /// </summary>
+    private static async Task CleanupAsync()
+    {
+        await RunCleanupStepsAsync(new (string Message, Func<Task> Step)[]
+        {
+            ("No se pudo detener la reproducción en curso.", async () =>
             {
-                if (PlaybackCoordinator.IsBusy)
+                if (_playback is not null && PlaybackCoordinator.IsBusy)
                     await PlaybackCoordinator.StopAsync(() => _playback.StopAsync()).ConfigureAwait(false);
-                await _playback.DisposeAsync().ConfigureAwait(false);
-            }
+            }),
+            ("No se pudo liberar el reproductor.", async () =>
+            {
+                if (_playback is not null)
+                    await _playback.DisposeAsync().ConfigureAwait(false);
+            }),
             // El reproductor ya no libera sus dependencias inyectadas: el composition
             // root de la CLI es el único dueño del motor SAPI y lo libera al final.
-            if (_engine is not null)
-                await _engine.DisposeAsync().ConfigureAwait(false);
+            ("No se pudo liberar el motor de voz.", async () =>
+            {
+                if (_engine is not null)
+                    await _engine.DisposeAsync().ConfigureAwait(false);
+            }),
             // LectorServices posee el almacén SQLite y su cola de escritura.
-            _services?.Dispose();
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            ("No se pudieron liberar los servicios de la CLI.", () =>
+            {
+                _services?.Dispose();
+                return Task.CompletedTask;
+            }),
+            ("No se pudieron limpiar los pools de SQLite.", () =>
+            {
+                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+                return Task.CompletedTask;
+            })
+        }, ReportCleanupError).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Ejecuta todos los pasos de limpieza aunque alguno falle y reporta cada
+    /// error sin propagarlo: un fallo de cierre no puede ocultar la causa
+    /// original ni impedir liberar los recursos restantes. Es interno para que
+    /// las pruebas puedan verificar la secuencia sin depender del proceso real.
+    /// </summary>
+    internal static async Task RunCleanupStepsAsync(
+        IEnumerable<(string Message, Func<Task> Step)> steps,
+        Action<string, Exception> report)
+    {
+        ArgumentNullException.ThrowIfNull(steps);
+        ArgumentNullException.ThrowIfNull(report);
+
+        foreach (var (message, step) in steps)
+        {
+            try { await step().ConfigureAwait(false); }
+            catch (Exception ex) { report(message, ex); }
+        }
+    }
+
+    private static void ReportCleanupError(string message, Exception ex)
+    {
+        var detail = $"{message} {UserFacingErrors.Describe(ex)}";
+        try
+        {
+            _diagnostics.Log(DiagnosticLevel.Error, nameof(Program), detail, ex);
+        }
+        catch (Exception logError)
+        {
+            try
+            {
+                Console.Error.WriteLine($"{detail} (además falló el diagnóstico: {logError.Message})");
+            }
+            catch (Exception)
+            {
+                // El cierre del proceso no puede fallar por informar del fallo.
+            }
         }
     }
 
@@ -98,13 +169,17 @@ internal static class Program
     private static void Initialize()
     {
         _engine = new SapiSpeechEngine();
-        _playback = new DirectSpeechPlaybackEngine(_engine);
+        // El reproductor y el catálogo comparten la reserva por motor: la consola
+        // tampoco puede probar o cambiar la voz mientras está leyendo.
+        var engineCoordinator = new SpeechEngineCoordinator();
+        _playback = new DirectSpeechPlaybackEngine(_engine, coordinator: engineCoordinator,
+            diagnostics: _diagnostics);
         _playback.ErrorOccurred += (_, error) =>
             Console.Error.WriteLine($"[aviso de {error.EngineId}] {error.Message}");
 
         var dbPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Lector", "lector.db");
-        _services = LectorComposition.Create(dbPath, _engine, _playback);
+        _services = LectorComposition.Create(dbPath, _engine, _playback, engineCoordinator, _diagnostics);
         _voiceCatalog = _services.VoiceCatalog;
         _documentImportService = _services.Documents;
         _coordinator = _services.Reading;
@@ -339,7 +414,9 @@ internal static class Program
 
         if (!string.IsNullOrWhiteSpace(State.SavePath))
         {
-            await File.WriteAllTextAsync(State.SavePath, prepared.SpokenText, Encoding.UTF8).ConfigureAwait(false);
+            // Atómico: un corte a mitad nunca deja el archivo de destino truncado.
+            await AtomicFile.WriteAllTextAsync(State.SavePath, prepared.SpokenText, Encoding.UTF8)
+                .ConfigureAwait(false);
             Console.WriteLine($"Texto guardado en: {State.SavePath}");
         }
 
@@ -387,8 +464,15 @@ internal static class Program
         }
     }
 
-    private static Task StopPlaybackAsync() =>
-        PlaybackCoordinator.StopAsync(() => _playback.StopAsync());
+    private static async Task StopPlaybackAsync()
+    {
+        await PlaybackCoordinator.StopAsync(() => _playback.StopAsync()).ConfigureAwait(false);
+        // Si la lectura en segundo plano falló, aflorar su excepción real (la
+        // tarea fallida que retiene el coordinador) en vez de salir o detener en
+        // silencio como si hubiera terminado bien. InteractiveAsync y Main ya
+        // traducen la excepción con UserFacingErrors al mostrarla.
+        await PlaybackCoordinator.WaitAsync().ConfigureAwait(false);
+    }
 
     private static PlaybackRequest CreatePlaybackRequest(string spokenText) =>
         new(

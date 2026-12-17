@@ -18,6 +18,9 @@ public sealed class WindowsAudioOutput : IAudioOutput
     private TaskCompletionSource? _ended;
     private MemoryStream? _ownedBuffer;
     private MediaSource? _currentSource;
+    // Versión de parada: StopAsync la incrementa antes de Complete() para que
+    // un PlayAsync que aún no instaló su TCS no pierda el aviso de parada.
+    private int _stopVersion;
     private int _disposed;
     private bool _pausedByUs;
     private long _prepareTicks;
@@ -78,9 +81,18 @@ public sealed class WindowsAudioOutput : IAudioOutput
     public async Task PlayAsync(Stream audio, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        // Se captura antes de esperar la compuerta: si un StopAsync llega
+        // mientras tanto, este Play no debe arrancar después.
+        var stopVersion = Volatile.Read(ref _stopVersion);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (Volatile.Read(ref _stopVersion) != stopVersion)
+            {
+                StopInternal();
+                return;
+            }
+
             StopInternal();
             _pausedByUs = false;
 
@@ -90,8 +102,14 @@ public sealed class WindowsAudioOutput : IAudioOutput
             var memory = audio as MemoryStream;
             if (memory is null)
             {
-                memory = await CopyAsync(audio, ct).ConfigureAwait(false);
+                memory = await SpeechStreamCopier.CopyToMemoryAsync(audio, ct).ConfigureAwait(false);
                 _ownedBuffer = memory;
+            }
+
+            if (Volatile.Read(ref _stopVersion) != stopVersion)
+            {
+                StopInternal();
+                return;
             }
             memory.Position = 0;
 
@@ -100,6 +118,14 @@ public sealed class WindowsAudioOutput : IAudioOutput
             // por StopInternal) y su error se perdía, colgando PlayAsync.
             Interlocked.Exchange(ref _ended,
                 new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
+            if (Volatile.Read(ref _stopVersion) != stopVersion)
+            {
+                // StopAsync llegó antes de instalar este TCS: Complete() no lo
+                // vio. Se limpia aquí sin arrancar la fuente.
+                StopInternal();
+                return;
+            }
 
             var prepareClock = Stopwatch.StartNew();
             var source = MediaSource.CreateFromStream(memory.AsRandomAccessStream(), "audio/wav");
@@ -114,9 +140,16 @@ public sealed class WindowsAudioOutput : IAudioOutput
             Interlocked.Exchange(ref _startTicks, startClock.ElapsedTicks);
             await _ended.Task.WaitAsync(ct).ConfigureAwait(false);
         }
+        catch
+        {
+            // Ningún fallo (cancelación, MediaFailed...) deja fuente o búfer
+            // propio retenidos hasta la próxima llamada.
+            StopInternal();
+            throw;
+        }
         finally
         {
-            ReleaseGateSafe();
+            PlatformGate.ReleaseQuietly(_gate);
         }
     }
 
@@ -165,6 +198,8 @@ public sealed class WindowsAudioOutput : IAudioOutput
     {
         // Igual que en Android: se libera la espera antes de tomar el gate para
         // evitar un bloqueo mutuo con un PlayAsync esperando el final del fragmento.
+        // La versión cubre la ventana en que PlayAsync aún no instaló su TCS.
+        Interlocked.Increment(ref _stopVersion);
         Complete();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -173,28 +208,29 @@ public sealed class WindowsAudioOutput : IAudioOutput
         }
         finally
         {
-            ReleaseGateSafe();
+            PlatformGate.ReleaseQuietly(_gate);
         }
-    }
-
-    private void ReleaseGateSafe()
-    {
-        try { _gate.Release(); }
-        catch (ObjectDisposedException) { /* Dispose ya liberó la compuerta */ }
     }
 
     private void StopInternal()
     {
         _pausedByUs = false;
         // MediaPlayer no expone Stop(): se pausa y se libera la fuente, que además
-        // es la que mantiene vivo el stream de audio del fragmento.
-        if (_player.PlaybackSession.PlaybackState != MediaPlaybackState.None)
-            _player.Pause();
-        _player.Source = null;
-        Complete();
-        var source = Interlocked.Exchange(ref _currentSource, null);
-        source?.Dispose();
-        ReleaseOwnedBuffer();
+        // es la que mantiene vivo el stream de audio del fragmento. La limpieza de
+        // fuente/búfer va en finally para ejecutarse aunque la llamada WinRT falle.
+        try
+        {
+            if (_player.PlaybackSession.PlaybackState != MediaPlaybackState.None)
+                _player.Pause();
+            _player.Source = null;
+        }
+        finally
+        {
+            Complete();
+            var source = Interlocked.Exchange(ref _currentSource, null);
+            source?.Dispose();
+            ReleaseOwnedBuffer();
+        }
     }
 
     private void ReleaseOwnedBuffer()
@@ -215,31 +251,20 @@ public sealed class WindowsAudioOutput : IAudioOutput
         pending?.TrySetException(error);
     }
 
-    private static async Task<MemoryStream> CopyAsync(Stream source, CancellationToken ct)
-    {
-        var memory = new MemoryStream();
-        try
-        {
-            await source.CopyToAsync(memory, ct).ConfigureAwait(false);
-            return memory;
-        }
-        catch
-        {
-            // Una copia cancelada o fallida no se queda asignada en _ownedBuffer:
-            // sin esto, cada fragmento cancelado fugaba su MemoryStream.
-            memory.Dispose();
-            throw;
-        }
-    }
-
     public async ValueTask DisposeAsync()
     {
         // Idempotente y atómico: dos llamadas concurrentes no deben detener ni
         // liberar el reproductor dos veces.
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        await StopAsync(CancellationToken.None).ConfigureAwait(false);
-        _player.Dispose();
-        _gate.Dispose();
+        try
+        {
+            await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { _player.Dispose(); }
+            finally { _gate.Dispose(); }
+        }
     }
 }
 #endif

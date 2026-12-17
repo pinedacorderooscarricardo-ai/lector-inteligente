@@ -102,15 +102,17 @@ public class MainViewModelPlaybackTests
         harness.Playback.RaiseStatus(
             new PlaybackStatus(PlaybackState.Playing, 0, 2, 0.5, "fragmento uno"));
 
-        Assert.Equal("Playing — fragmento 1 de 2", vm.Status);
+        Assert.Equal("Reproduciendo — fragmento 1 de 2", vm.Status);
         Assert.Equal(0.5, vm.Progress);
         Assert.Equal("fragmento uno", vm.CurrentText);
         Assert.Equal("❚❚", vm.PlayButtonGlyph);
         Assert.Equal("Pausar lectura", vm.PlayButtonLabel);
+        Assert.Equal("❚❚  Pausar", vm.PlayButtonText);
         Assert.Equal("pause.svg", vm.PlayButtonIcon);
         Assert.Contains("Progress", changed);
         Assert.Contains("PlayButtonGlyph", changed);
         Assert.Contains("PlayButtonLabel", changed);
+        Assert.Contains("PlayButtonText", changed);
     }
 
     [Fact]
@@ -123,6 +125,7 @@ public class MainViewModelPlaybackTests
 
         Assert.Equal("▶", vm.PlayButtonGlyph);
         Assert.Equal("Reanudar lectura", vm.PlayButtonLabel);
+        Assert.Equal("▶  Reanudar", vm.PlayButtonText);
         Assert.Equal("play.svg", vm.PlayButtonIcon);
     }
 
@@ -134,9 +137,10 @@ public class MainViewModelPlaybackTests
 
         harness.Playback.RaiseStatus(new PlaybackStatus(PlaybackState.Idle, 0, 0, 0, null));
 
-        Assert.Equal("Idle", vm.Status);
+        Assert.Equal("Listo", vm.Status);
         Assert.Equal("▶", vm.PlayButtonGlyph);
         Assert.Equal("Leer en voz alta", vm.PlayButtonLabel);
+        Assert.Equal("▶  Reproducir", vm.PlayButtonText);
     }
 
     [Fact]
@@ -246,5 +250,43 @@ public class MainViewModelPlaybackTests
         Assert.Equal(SymbolMode.Interpret, codeOptions.SymbolMode);
         Assert.Equal(ProcessingCulture.Spanish, codeOptions.Culture);
         Assert.Null(codeOptions.FileName);
+    }
+
+    [Fact]
+    public void PauseCommand_CanExecuteDuringInitializing()
+    {
+        var harness = new Harness();
+        var vm = harness.Create();
+        harness.Playback.State = PlaybackState.Initializing;
+
+        Assert.True(vm.PauseCommand.CanExecute(null));
+        Assert.False(vm.ResumeCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void PauseAndResumeCommands_RefreshPlaybackUiWithoutStatusEvent()
+    {
+        var harness = new Harness();
+        var vm = harness.Create();
+        harness.Playback.State = PlaybackState.Playing;
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        // El fake no emite StatusChanged: el propio comando debe refrescar los
+        // glifos/etiquetas al terminar, incluso si la operación falla después.
+        vm.PauseCommand.Execute(null);
+
+        Assert.Contains("PlayButtonGlyph", changed);
+        Assert.Contains("PlayButtonLabel", changed);
+        Assert.Equal("▶", vm.PlayButtonGlyph);
+        Assert.Equal("Reanudar lectura", vm.PlayButtonLabel);
+        Assert.True(vm.ResumeCommand.CanExecute(null));
+
+        changed.Clear();
+        vm.ResumeCommand.Execute(null);
+
+        Assert.Contains("PlayButtonGlyph", changed);
+        Assert.Equal("❚❚", vm.PlayButtonGlyph);
+        Assert.True(vm.PauseCommand.CanExecute(null));
     }
 }

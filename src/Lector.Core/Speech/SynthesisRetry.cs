@@ -28,7 +28,7 @@ internal sealed class SynthesisRetry
             token => _engine.SynthesizeAsync(request, token),
             (attempt, ex) => _reportError(new SpeechError(_engine.Id,
                 $"Error al sintetizar el fragmento {fragment + 1}: {UserFacingErrors.Describe(ex)}",
-                attempt < _maxRetries, ex)),
+                attempt < _maxRetries && !RetryPolicy.IsPermanent(ex), ex)),
             ct).ConfigureAwait(false);
 
         return ok ? audio : null;

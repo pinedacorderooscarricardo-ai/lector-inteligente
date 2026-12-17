@@ -1,4 +1,4 @@
-using Lector.App.ViewModels;
+using Lector.Presentation.ViewModels;
 using Lector.Shared.Enums;
 using Lector.Shared.Models;
 using Xunit;

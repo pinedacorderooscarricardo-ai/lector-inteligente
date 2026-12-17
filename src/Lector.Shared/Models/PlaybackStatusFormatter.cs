@@ -1,3 +1,5 @@
+using Lector.Shared.Enums;
+
 namespace Lector.Shared.Models;
 
 /// <summary>
@@ -20,8 +22,28 @@ public static class PlaybackStatusFormatter
     public static string Compact(PlaybackStatus status)
     {
         ArgumentNullException.ThrowIfNull(status);
+        var label = StateLabel(status.State);
         return status.TotalFragments == 0
-            ? status.State.ToString()
-            : $"{status.State} — fragmento {status.CurrentFragment + 1} de {status.TotalFragments}";
+            ? label
+            : $"{label} — fragmento {status.CurrentFragment + 1} de {status.TotalFragments}";
     }
+
+    /// <summary>
+    /// La interfaz está en español; la CLI conserva los nombres técnicos del enum
+    /// en <see cref="Full"/> para no romper su contrato.
+    /// </summary>
+    private static string StateLabel(PlaybackState state) => state switch
+    {
+        PlaybackState.Idle => "Listo",
+        PlaybackState.Initializing => "Inicializando…",
+        PlaybackState.Preparing => "Preparando…",
+        PlaybackState.Playing => "Reproduciendo",
+        PlaybackState.Paused => "En pausa",
+        PlaybackState.Buffering => "Cargando…",
+        PlaybackState.Stopping => "Deteniendo…",
+        PlaybackState.Stopped => "Detenido",
+        PlaybackState.Completed => "Lectura completada",
+        PlaybackState.Failed or PlaybackState.Error => "Error",
+        _ => state.ToString()
+    };
 }

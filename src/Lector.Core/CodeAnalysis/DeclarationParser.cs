@@ -10,6 +10,7 @@ internal static class DeclarationParser
     internal static ParsedStatement? TryProperty(CodeStatementSpan span,
         IReadOnlyList<CodeToken> tokens, string? language, bool inTypeBody)
     {
+        if (tokens.Count == 0) return null;
         // Miembros tipados de una interfaz o clase TypeScript/Python.
         if (inTypeBody && language is "typescript" or "javascript" or "python")
         {
@@ -24,9 +25,9 @@ internal static class DeclarationParser
                 if (optional) nameIndex--;
                 if (nameIndex >= start && tokens[nameIndex].Kind == CodeTokenKind.Identifier)
                 {
-                    var typeTokens = TokenSpan.Slice(tokens, colon + 1, tokens.Count)
-                        .TakeWhile(t => !t.Is(";") && !t.Is(",")).ToArray();
-                    if (typeTokens.Length > 0 && TypeSyntax.TypeLike(typeTokens))
+                    var typeTokens = TokenSpan.TakeUntil(
+                        TokenSpan.Slice(tokens, colon + 1, tokens.Count), ";", ",");
+                    if (typeTokens.Count > 0 && TypeSyntax.TypeLike(typeTokens))
                     {
                         return new ParsedStatement(span.Line, span.Text, "property", tokens,
                             Name: tokens[nameIndex].Text, TypeName: TypeSyntax.TypeText(typeTokens),
@@ -55,8 +56,7 @@ internal static class DeclarationParser
                         if (!accessors.Contains(accessor)) accessors.Add(accessor);
                     }
 
-                    var assign = TokenSpan.FindIndex(tokens,
-                        t => t.Kind == CodeTokenKind.Operator && CodeVocabulary.AssignmentOperators.Contains(t.Text));
+                    var assign = TokenSpan.FindIndex(tokens, TokenSpan.IsAssignmentOperator);
                     if (accessors.Count > 0 && (assign < 0 || assign > closeBrace))
                     {
                         var nameIndex = TokenSpan.FindLastIndex(tokens, openBrace,
@@ -71,8 +71,8 @@ internal static class DeclarationParser
                                     Name: tokens[nameIndex].Text, TypeName: TypeSyntax.TypeText(typeTokens),
                                     Accessors: string.Join(",", accessors),
                                     ValueTokens: assign > closeBrace
-                                        ? TokenSpan.Slice(tokens, assign + 1, tokens.Count)
-                                            .TakeWhile(t => !t.Is(";")).ToArray()
+                                        ? TokenSpan.TakeUntil(
+                                            TokenSpan.Slice(tokens, assign + 1, tokens.Count), ";")
                                         : null);
                             }
                         }
@@ -99,8 +99,8 @@ internal static class DeclarationParser
                     return new ParsedStatement(span.Line, span.Text, "property", tokens,
                         Name: tokens[nameIndex].Text, TypeName: TypeSyntax.TypeText(typeTokens),
                         Accessors: "get",
-                        ValueTokens: TokenSpan.Slice(tokens, arrow + 1, tokens.Count)
-                            .TakeWhile(t => !t.Is(";")).ToArray());
+                        ValueTokens: TokenSpan.TakeUntil(
+                            TokenSpan.Slice(tokens, arrow + 1, tokens.Count), ";"));
                 }
             }
         }
@@ -114,6 +114,7 @@ internal static class DeclarationParser
         kind = string.Empty;
         name = string.Empty;
         bases = null;
+        if (tokens.Count == 0) return false;
         var index = TokenSpan.FindIndex(tokens, t => t.IsWord("class") || t.IsWord("interface") ||
             t.IsWord("struct") || t.IsWord("enum") || t.IsWord("record"));
         if (index < 0 || index + 1 >= tokens.Count) return false;
@@ -161,16 +162,23 @@ internal static class DeclarationParser
     internal static ParsedStatement? TryAssignment(CodeStatementSpan span,
         IReadOnlyList<CodeToken> tokens, bool inTypeBody)
     {
+        if (tokens.Count == 0) return null;
         // Solo una asignación de nivel superior: 'foo(x = 5)' no asigna 'foo(x'.
+        // Una sola pasada llevando la profundidad (antes: DepthAt(i) por cada
+        // candidato, O(n²) con muchas asignaciones anidadas: 'f(x=1, x=1, …)').
+        // `depth` al entrar en i equivale exactamente a DepthAt(tokens, i).
         var assignIndex = -1;
+        var depth = 0;
         for (var i = 0; i < tokens.Count; i++)
         {
-            if (tokens[i].Kind == CodeTokenKind.Operator &&
-                CodeVocabulary.AssignmentOperators.Contains(tokens[i].Text) && TokenSpan.DepthAt(tokens, i) == 0)
+            if (depth == 0 && TokenSpan.IsAssignmentOperator(tokens[i]))
             {
                 assignIndex = i;
                 break;
             }
+            if (tokens[i].Is("(") || tokens[i].Is("[") || tokens[i].Is("{")) depth++;
+            else if (tokens[i].Is(")") || tokens[i].Is("]") || tokens[i].Is("}"))
+                depth = Math.Max(0, depth - 1);
         }
         if (assignIndex <= 0)
             return null;
@@ -196,6 +204,7 @@ internal static class DeclarationParser
     internal static ParsedStatement? TryIncrement(CodeStatementSpan span,
         IReadOnlyList<CodeToken> tokens)
     {
+        if (tokens.Count == 0) return null;
         var index = TokenSpan.FindIndex(tokens, t => t.Is("++") || t.Is("--"));
         if (index < 0) return null;
 
@@ -220,6 +229,7 @@ internal static class DeclarationParser
     internal static ParsedStatement? TryDeclaration(CodeStatementSpan span,
         IReadOnlyList<CodeToken> tokens, string? language, bool inTypeBody)
     {
+        if (tokens.Count == 0) return null;
         var end = tokens.Count;
         while (end > 0 && tokens[end - 1].Is(";")) end--;
         var slice = TokenSpan.Slice(tokens, 0, end);

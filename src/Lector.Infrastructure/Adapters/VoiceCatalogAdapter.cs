@@ -29,10 +29,9 @@ public sealed class VoiceCatalogAdapter : IVoiceCatalog, IVoiceProfileStore
     public Task<IReadOnlyList<VoiceAvailability>> GetVoicesAsync(CancellationToken ct = default) =>
         _manager.GetVoicesAsync(ct);
 
-    // El contrato sitúa 'persist' antes de ct; el método concreto lo añade al final.
     public Task SelectAvailableAsync(VoiceAvailability voice, bool requireVerified, bool persist,
         CancellationToken ct = default) =>
-        _manager.SelectAvailableAsync(voice, requireVerified, ct, persist);
+        _manager.SelectAvailableAsync(voice, requireVerified, persist, ct);
 
     public void InvalidateVerification() => _manager.InvalidateVerification();
 

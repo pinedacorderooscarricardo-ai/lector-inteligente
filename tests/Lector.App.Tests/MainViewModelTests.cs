@@ -4,9 +4,9 @@ using Xunit;
 namespace Lector.App.Tests;
 
 /// <summary>
-/// MainViewModel se prueba compilando su fuente contra los paquetes MAUI net10.0
-/// (ver Lector.App.Tests.csproj): sin emulador, sin hilo de UI y con fakes para
-/// todas las dependencias de plataforma.
+/// MainViewModel se prueba a través del ensamblado real Lector.Presentation
+/// (net10.0): sin emulador, sin hilo de UI y con fakes para todas las
+/// dependencias de plataforma.
 /// </summary>
 public class MainViewModelTests
 {
@@ -365,7 +365,7 @@ public class MainViewModelTests
     {
         var harness = new Harness();
         var dispatched = new List<Action>();
-        var vm = new Lector.App.ViewModels.MainViewModel(
+        var vm = new Lector.Presentation.ViewModels.MainViewModel(
             harness.CreateCoordinator(), harness.Playback, harness.Catalog,
             harness.Preferences, harness.Documents, harness.Profiles,
             pasteText: () => Task.FromResult<string?>(null),

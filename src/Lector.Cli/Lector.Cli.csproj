@@ -8,8 +8,9 @@
     <RootNamespace>Lector.Cli</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <!-- SAPI local de Windows: síntesis sin conexión, sin servicios remotos. -->
-    <PackageReference Include="System.Speech" Version="8.0.0" />
+    <!-- SAPI local de Windows: síntesis sin conexión, sin servicios remotos.
+         Misma versión que Lector.App para no arrastrar dos ensamblados distintos. -->
+    <PackageReference Include="System.Speech" Version="10.0.15" />
     <!-- Program cierra el pool de SQLite al terminar; antes llegaba de forma transitiva. -->
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
   </ItemGroup>
@@ -18,5 +19,11 @@
     <ProjectReference Include="..\Lector.Infrastructure\Lector.Infrastructure.csproj" />
     <!-- La CLI usa enums, modelos y errores de Shared directamente. -->
     <ProjectReference Include="..\Lector.Shared\Lector.Shared.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Pruebas de la secuencia de limpieza del proceso. -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>Lector.Cli.Tests</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 </Project>

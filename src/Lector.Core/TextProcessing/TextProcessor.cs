@@ -133,7 +133,7 @@ public sealed class TextProcessor : ITextProcessor
     }
 
     private static string ApplyCustomPronunciations(string text, TextProcessingOptions options,
-        ICollection<ProcessingNote> notes)
+        List<ProcessingNote> notes)
     {
         var working = text;
         foreach (var (key, value) in options.CustomPronunciations)

@@ -60,18 +60,6 @@ public class InfrastructureTests
     }
 
     [Fact]
-    public void GetSettingKeys_TreatsPrefixLiterally()
-    {
-        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
-        store.SetSetting("a_%uno", 1);
-        store.SetSetting("abXuno", 2);
-        store.SetSetting("abcuno", 3);
-
-        var keys = store.GetSettingKeys("a_%");
-        Assert.Equal(new[] { "a_%uno" }, keys);
-    }
-
-    [Fact]
     public void SetSettings_IsAtomicWhenOneWriteFails()
     {
         using var store = new LocalStore(TempFile(".db"));
@@ -108,7 +96,6 @@ public class InfrastructureTests
             {
                 store.SetSetting($"clave-{worker}", i);
                 Assert.Equal(i, store.GetSetting<int>($"clave-{worker}"));
-                _ = store.GetDocuments();
             }
         }));
 
@@ -141,17 +128,6 @@ public class InfrastructureTests
         target.AppendLine(value);
 
         Assert.Equal(0, budget.RemainingChars);
-    }
-
-    [Fact]
-    public void Documents_AreSavedAndListed()
-    {
-        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
-        store.SaveDocument("C:/docs/ejemplo.txt", "ejemplo.txt", 42);
-        var documents = store.GetDocuments();
-        var found = Assert.Single(documents);
-        Assert.Equal("ejemplo.txt", found.Title);
-        Assert.Equal(42, found.LastPosition);
     }
 
     [Fact]
@@ -1208,7 +1184,7 @@ public class InfrastructureTests
                 connection.Open();
                 using var command = connection.CreateCommand();
                 command.CommandText = "PRAGMA user_version;";
-                Assert.Equal(1, Convert.ToInt32(command.ExecuteScalar()));
+                Assert.Equal(LocalStore.CurrentSchemaVersion, Convert.ToInt32(command.ExecuteScalar()));
             }
 
             // Reabrir ejecuta el versionado otra vez: debe ser idempotente.
@@ -1245,10 +1221,13 @@ public class InfrastructureTests
                 command.ExecuteNonQuery();
             }
 
-            using var reopened = new LocalStore(path);
+            var sink = new RecordingSink();
+            using var reopened = new LocalStore(path, sink);
             var profiles = reopened.GetProfiles();
             Assert.Single(profiles);
             Assert.Equal("p1", profiles[0].Id);
+            Assert.Contains(sink.Entries,
+                e => e.Level == DiagnosticLevel.Warning && e.Message.Contains("descartada"));
         }
         finally
         {
@@ -1797,6 +1776,16 @@ public class InfrastructureTests
     private sealed class CyclicSetting
     {
         public CyclicSetting Self => this;
+    }
+
+    private sealed class RecordingSink : IDiagnosticsSink
+    {
+        public List<(DiagnosticLevel Level, string Category, string Message)> Entries { get; } = new();
+
+        public void Log(DiagnosticLevel level, string category, string message, Exception? exception = null)
+        {
+            lock (Entries) Entries.Add((level, category, message));
+        }
     }
 
     private sealed class FakeTimeProvider : TimeProvider

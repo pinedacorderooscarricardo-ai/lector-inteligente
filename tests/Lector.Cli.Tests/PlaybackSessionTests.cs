@@ -77,6 +77,55 @@ public class PlaybackSessionTests
     }
 
     [Fact]
+    public async Task PlayAsync_BufferingCountsAsStarted_AndCompletedIsAccepted()
+    {
+        // Un motor con síntesis lenta puede mostrar Buffering antes que
+        // Playing: ese arranque real debe contar, no descartar el Completed
+        // siguiente hasta el timeout.
+        var playback = new FakePlayback();
+        playback.OnPlay = (_, _) =>
+        {
+            playback.Raise(new PlaybackStatus(PlaybackState.Stopped, 0, 0, 0, null));
+            playback.Raise(new PlaybackStatus(PlaybackState.Buffering, 0, 2, 0, null));
+            playback.Raise(new PlaybackStatus(PlaybackState.Completed, 2, 2, 1, "hola"));
+            return Task.CompletedTask;
+        };
+        var output = new StringWriter();
+        var session = new PlaybackSession(playback, output, TimeSpan.FromSeconds(5));
+
+        var result = await session.PlayAsync(new PlaybackRequest("hola"));
+
+        Assert.Equal(PlaybackState.Completed, result);
+        Assert.Contains("[lectura terminada]", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, playback.StatusSubscribers);
+    }
+
+    [Fact]
+    public async Task PlayAsync_StaleGenerationTerminal_IsIgnored()
+    {
+        // Un terminal tardío de la sesión anterior llega ya empezada la nueva
+        // (started=true): su generación menor debe descartarlo, no cerrar esta
+        // sesión con el resultado viejo. El Failed es de la generación 1; el
+        // Completed de la 2 es el real.
+        var playback = new FakePlayback();
+        playback.OnPlay = (_, _) =>
+        {
+            playback.Raise(new PlaybackStatus(PlaybackState.Playing, 0, 2, 0, "hola", SessionGeneration: 2));
+            playback.Raise(new PlaybackStatus(PlaybackState.Failed, 0, 2, 0, null, "error viejo", SessionGeneration: 1));
+            playback.Raise(new PlaybackStatus(PlaybackState.Completed, 2, 2, 1, "hola", SessionGeneration: 2));
+            return Task.CompletedTask;
+        };
+        var output = new StringWriter();
+        var session = new PlaybackSession(playback, output, TimeSpan.FromSeconds(5));
+
+        var result = await session.PlayAsync(new PlaybackRequest("hola"));
+
+        Assert.Equal(PlaybackState.Completed, result);
+        Assert.Contains("[lectura terminada]", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, playback.StatusSubscribers);
+    }
+
+    [Fact]
     public async Task PlayAsync_WithEmptyText_ReturnsIdleWithoutWaitingForTimeout()
     {
         // Sin fragmentos el motor solo publica Idle y no arranca nada: la

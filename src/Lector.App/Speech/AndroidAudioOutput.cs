@@ -24,8 +24,15 @@ public sealed class AndroidAudioOutput : IAudioOutput
 
     private MediaPlayer? _player;
     private TempAudioFileStream? _fallbackBuffer;
+    // MediaDataSource instalado en el reproductor: el adaptador conserva su
+    // propiedad y lo cierra tras Reset/Release (el MediaPlayer no garantiza
+    // llamar a Close por sí mismo, y el lector puede poseer una copia en memoria).
+    private StreamMediaDataSource? _dataSource;
     private TaskCompletionSource? _prepared;
     private TaskCompletionSource? _ended;
+    // Versión de parada: un StopAsync incrementa antes de Complete() para que
+    // un PlayAsync que aún no había instalado sus TCS no pierda el aviso.
+    private int _stopVersion;
     private double _volume = 1.0;
     private int _disposed;
     private bool _pausedByUs;
@@ -104,9 +111,18 @@ public sealed class AndroidAudioOutput : IAudioOutput
     public async Task PlayAsync(Stream audio, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        // Se captura antes de esperar la compuerta: si un StopAsync se completa
+        // (o queda esperando) mientras tanto, este Play no debe arrancar después.
+        var stopVersion = Volatile.Read(ref _stopVersion);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (Volatile.Read(ref _stopVersion) != stopVersion)
+            {
+                StopInternal();
+                return;
+            }
+
             // Reutiliza el reproductor: Stop + Reset conserva el objeto nativo y evita
             // el coste de Create/Release en cada cambio de fragmento.
             StopInternal();
@@ -128,19 +144,8 @@ public sealed class AndroidAudioOutput : IAudioOutput
                 var ownsStream = false;
                 if (!audio.CanSeek)
                 {
-                    var copy = new MemoryStream();
-                    try
-                    {
-                        await audio.CopyToAsync(copy, ct).ConfigureAwait(false);
-                        copy.Position = 0;
-                        streamToWrap = copy;
-                        ownsStream = true;
-                    }
-                    catch
-                    {
-                        copy.Dispose();
-                        throw;
-                    }
+                    streamToWrap = await SpeechStreamCopier.CopyToMemoryAsync(audio, ct).ConfigureAwait(false);
+                    ownsStream = true;
                 }
 
                 var dataSource = new StreamMediaDataSource(streamToWrap, ownsStream,
@@ -154,6 +159,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
                     dataSource.Close();
                     throw;
                 }
+                _dataSource = dataSource;
             }
             else
             {
@@ -192,8 +198,19 @@ public sealed class AndroidAudioOutput : IAudioOutput
 
             var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _prepared = prepared;
-            _ended = completed;
+            // Intercambio atómico como en la salida de Windows: los listeners
+            // nativos leen estos campos desde hilos propios con Interlocked y
+            // una asignación simple competía con ellos sin sincronización.
+            Interlocked.Exchange(ref _prepared, prepared)?.TrySetResult();
+            Interlocked.Exchange(ref _ended, completed)?.TrySetResult();
+
+            if (Volatile.Read(ref _stopVersion) != stopVersion)
+            {
+                // El StopAsync llegó entre la compuerta y la instalación de los
+                // TCS: su Complete() no vio estas tareas, así que se limpia aquí.
+                StopInternal();
+                return;
+            }
 
             using var registration = ct.Register(Complete);
             var prepareClock = Stopwatch.StartNew();
@@ -204,8 +221,12 @@ public sealed class AndroidAudioOutput : IAudioOutput
 
             // Si se detuvo mientras se preparaba, Complete() ya señalizó 'completed':
             // no se inicia un fragmento que el usuario canceló.
-            if (ct.IsCancellationRequested || completed.Task.IsCompleted)
+            if (ct.IsCancellationRequested || completed.Task.IsCompleted ||
+                Volatile.Read(ref _stopVersion) != stopVersion)
+            {
+                StopInternal();
                 return;
+            }
 
             var startClock = Stopwatch.StartNew();
             player.Start();
@@ -213,9 +234,16 @@ public sealed class AndroidAudioOutput : IAudioOutput
             Interlocked.Exchange(ref _startTicks, startClock.ElapsedTicks);
             await completed.Task.WaitAsync(ct).ConfigureAwait(false);
         }
+        catch
+        {
+            // Ningún fallo (cancelación, error nativo, SetDataSource...) deja el
+            // reproductor con una fuente o temporal vivos hasta la próxima llamada.
+            StopInternal();
+            throw;
+        }
         finally
         {
-            ReleaseGateSafe();
+            PlatformGate.ReleaseQuietly(_gate);
         }
     }
 
@@ -261,9 +289,10 @@ public sealed class AndroidAudioOutput : IAudioOutput
 
     public async Task StopAsync(CancellationToken ct = default)
     {
-        // Se despierta primero a la reproducción en curso: si esta espera a que
-        // termine el fragmento, solo puede liberar el semáforo si se le señaliza
-        // antes de intentar tomarlo aquí.
+        // Incrementar la versión y despertar a la reproducción en curso antes de
+        // tomar la compuerta: si PlayAsync aún no había instalado sus TCS, la
+        // versión le indica que no debe arrancar (antes ese aviso se perdía).
+        Interlocked.Increment(ref _stopVersion);
         Complete();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -272,34 +301,44 @@ public sealed class AndroidAudioOutput : IAudioOutput
         }
         finally
         {
-            ReleaseGateSafe();
+            PlatformGate.ReleaseQuietly(_gate);
         }
-    }
-
-    private void ReleaseGateSafe()
-    {
-        try { _gate.Release(); }
-        catch (ObjectDisposedException) { /* Dispose ya liberó la compuerta */ }
     }
 
     private void StopInternal()
     {
         _pausedByUs = false;
         Complete();
-        Interlocked.Exchange(ref _fallbackBuffer, null)?.Dispose();
-        var player = _player;
-        if (player is null) return;
-
         try
         {
-            if (player.IsPlaying)
-                player.Stop();
-            player.Reset();
+            var player = _player;
+            if (player is null) return;
+
+            try
+            {
+                if (player.IsPlaying)
+                    player.Stop();
+                player.Reset();
+            }
+            catch (Java.Lang.IllegalStateException)
+            {
+                ReleasePlayer(player);
+            }
         }
-        catch (Java.Lang.IllegalStateException)
+        finally
         {
-            ReleasePlayer(player);
+            // Reset/Release ya no usan la fuente: recién entonces se cierra el
+            // MediaDataSource (y su copia en memoria si la poseía) y el temporal
+            // de respaldo. Ambos en finally: un fallo nativo no deja fugas.
+            Interlocked.Exchange(ref _fallbackBuffer, null)?.Dispose();
+            ReleaseDataSource();
         }
+    }
+
+    private void ReleaseDataSource()
+    {
+        var dataSource = Interlocked.Exchange(ref _dataSource, null);
+        dataSource?.Close();
     }
 
     private void ReleasePlayer(MediaPlayer player)
@@ -334,16 +373,40 @@ public sealed class AndroidAudioOutput : IAudioOutput
         // Idempotente y atómico: dos llamadas concurrentes no deben liberar el
         // reproductor ni los listeners dos veces.
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        await StopAsync(CancellationToken.None).ConfigureAwait(false);
-
-        var player = _player;
-        if (player is not null)
-            ReleasePlayer(player);
-
-        _preparedListener.Dispose();
-        _completionListener.Dispose();
-        _errorListener.Dispose();
-        _gate.Dispose();
+        try
+        {
+            await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                var player = _player;
+                if (player is not null)
+                    ReleasePlayer(player);
+            }
+            finally
+            {
+                try
+                {
+                    Interlocked.Exchange(ref _fallbackBuffer, null)?.Dispose();
+                    ReleaseDataSource();
+                }
+                finally
+                {
+                    try
+                    {
+                        _preparedListener.Dispose();
+                        _completionListener.Dispose();
+                        _errorListener.Dispose();
+                    }
+                    finally
+                    {
+                        _gate.Dispose();
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>

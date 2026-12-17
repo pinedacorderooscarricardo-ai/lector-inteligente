@@ -8,9 +8,27 @@ namespace Lector.Core.CodeAnalysis;
 /// <summary>
 /// Convierte estructuras reconocidas en frases habladas. No inventa intenciones ni
 /// significados: solo nombra la construcción y su contenido literal.
+///
+/// Punto de entrada único (<see cref="Narrate"/>): prepara el contexto ya
+/// narrado (nombre, tipo y valor como expresión) y despacha por
+/// responsabilidad —declaraciones, definiciones de función y anotaciones,
+/// control de flujo, asignaciones/llamadas/retornos y marcado/datos—
+/// sin una clase por construcción. Las palabras de pronunciación (tipos,
+/// «void», atributos HTML) no viven aquí: son la tabla única de
+/// <see cref="CodeVocabulary"/>, compartida con <see cref="ExpressionNarrator"/>.
 /// </summary>
 internal static class StatementNarrator
 {
+    /// <summary>Datos ya narrados de una instrucción, compartidos por los manejadores.</summary>
+    private sealed record NarrationContext(
+        ParsedStatement Statement,
+        CodeReadingOptions Options,
+        bool Spanish,
+        NarrationPolicy Policy,
+        string Name,
+        string Type,
+        string Value);
+
     public static CodeStatement Narrate(ParsedStatement statement, CodeReadingOptions options)
     {
         var es = options.Culture == ProcessingCulture.Spanish;
@@ -20,26 +38,75 @@ internal static class StatementNarrator
 
         var policy = NarrationPolicy.FromOptions(options);
 
-        var expression = ExpressionNarrator.NarrateTokens(statement.ValueTokens ?? Array.Empty<CodeToken>(),
-            options.Culture, policy);
-        var name = Pronounce(statement.Name, options);
-        var type = TypeName(statement.TypeName, es,
-            options.IdentifierStyle == IdentifierPronunciation.Natural);
-        var value = expression;
+        var context = new NarrationContext(
+            statement,
+            options,
+            es,
+            policy,
+            Name: Pronounce(statement.Name, options),
+            Type: TypeName(statement.TypeName, es,
+                options.IdentifierStyle == IdentifierPronunciation.Natural),
+            Value: ExpressionNarrator.NarrateTokens(statement.ValueTokens ?? Array.Empty<CodeToken>(),
+                options.Culture, policy));
+
+        var (natural, explanation) = statement.Kind switch
+        {
+            "comment" => NarrateComment(context),
+            "import" or "class" or "interface" or "struct" or "enum" or "record"
+                or "namespace" or "variable" or "field" or "property" or "type"
+                => NarrateDeclaration(context),
+            "function" or "decorator" or "attribute" => NarrateDefinition(context),
+            "if" or "elseif" or "else" or "for" or "foreach" or "while" or "do"
+                or "switch" or "case" or "try" or "catch" or "finally" or "with"
+                or "jump" or "end"
+                => NarrateControlFlow(context),
+            "new" or "throw" or "return" or "assignment" or "call" or "await" or "increment"
+                => NarrateAssignmentCallOrReturn(context),
+            "css-declaration" or "preprocessor" or "doctype" or "text" or "html"
+                or "at-rule" or "selector" or "json" or "shebang" or "php" or "sql"
+                => NarrateMarkupOrData(context),
+            _ => NarrateFallback(context)
+        };
+
+        if (options.ReadComments && !string.IsNullOrWhiteSpace(statement.CommentTail))
+        {
+            var tail = es ? $" Comentario: {statement.CommentTail}." : $" Comment: {statement.CommentTail}.";
+            natural += tail;
+            explanation += tail;
+        }
+
+        return new CodeStatement(statement.Line, statement.Original, natural, explanation,
+            statement.Kind, statement.WasFallback, statement.Depth, statement.CommentTail);
+    }
+
+    // ------------------------------------------------------------------
+    // Comentarios
+    // ------------------------------------------------------------------
+
+    private static (string Natural, string Explanation) NarrateComment(NarrationContext context)
+    {
+        var es = context.Spanish;
+        // Sin punto final propio: la plantilla lo añade y un comentario
+        // terminado en '.' produciría doble punto hablado.
+        var comment = (context.Statement.Value ?? string.Empty).TrimEnd().TrimEnd('.');
+        var text = es ? $"Comentario: {comment}." : $"Comment: {comment}.";
+        return (text, text);
+    }
+
+    // ------------------------------------------------------------------
+    // Declaraciones: importación, tipos definidos, namespace, variables,
+    // campos, propiedades y alias de tipo
+    // ------------------------------------------------------------------
+
+    private static (string Natural, string Explanation) NarrateDeclaration(NarrationContext context)
+    {
+        var (statement, options, es, _, name, type, value) = context;
 
         var natural = string.Empty;
         var explanation = string.Empty;
 
         switch (statement.Kind)
         {
-            case "comment":
-                // Sin punto final propio: la plantilla lo añade y un comentario
-                // terminado en '.' produciría doble punto hablado.
-                var comment = (statement.Value ?? string.Empty).TrimEnd().TrimEnd('.');
-                natural = es ? $"Comentario: {comment}." : $"Comment: {comment}.";
-                explanation = es ? $"Comentario: {comment}." : $"Comment: {comment}.";
-                break;
-
             case "import":
                 var module = statement.Value ?? string.Empty;
                 natural = es ? $"Importa {module}." : $"Imports {module}.";
@@ -69,6 +136,86 @@ internal static class StatementNarrator
                     : $"The {statement.Kind} {name}{bases} is defined.";
                 break;
 
+            case "namespace":
+                natural = es ? $"Espacio de nombres {name}." : $"Namespace {name}.";
+                explanation = es ? $"Se declara el espacio de nombres {name}."
+                    : $"The namespace {name} is declared.";
+                break;
+
+            case "variable":
+            case "field":
+                var typeText = TypeSuffix(type, es);
+                var kindWord = statement.Kind == "field"
+                    ? (es ? "Campo" : "Field")
+                    : (es ? "Variable" : "Variable");
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    natural = $"{kindWord} {name}{typeText}.";
+                    explanation = es
+                        ? $"Se declara {(statement.Kind == "field" ? "el campo" : "la variable")} {name}{typeText}."
+                        : $"The {kindWord.ToLowerInvariant()} {name}{typeText} is declared.";
+                    break;
+                }
+                natural = es
+                    ? $"{kindWord} {name}{typeText}, con valor {value}."
+                    : $"{kindWord} {name}{typeText}, with value {value}.";
+                explanation = es
+                    ? $"Se declara {(statement.Kind == "field" ? "el campo" : "la variable")} {name}{typeText} con el valor {value}."
+                    : $"The {kindWord.ToLowerInvariant()} {name}{typeText} is declared with the value {value}.";
+                break;
+
+            case "property":
+                var propertyType = TypeSuffix(type, es);
+                var optional = statement.IsOptional ? (es ? " opcional" : " optional") : string.Empty;
+                var accesses = AccessorText(statement.Accessors, es);
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    natural = es
+                        ? $"Propiedad {name}{optional}{propertyType}, que devuelve {value}."
+                        : $"Property {name}{optional}{propertyType}, returning {value}.";
+                    explanation = es
+                        ? $"La propiedad {name}{optional}{propertyType} calcula su valor como {value}."
+                        : $"The property {name}{optional}{propertyType} computes its value as {value}.";
+                }
+                else
+                {
+                    var accessText = accesses.Length > 0
+                        ? (es ? $", con {accesses}" : $", with {accesses}")
+                        : string.Empty;
+                    natural = es
+                        ? $"Propiedad {name}{optional}{propertyType}{accessText}."
+                        : $"Property {name}{optional}{propertyType}{accessText}.";
+                    explanation = es
+                        ? $"Se declara la propiedad {name}{optional}{propertyType}{accessText}."
+                        : $"The property {name}{optional}{propertyType}{accessText} is declared.";
+                }
+                break;
+
+            case "type":
+                var aliasValue = string.IsNullOrWhiteSpace(value) ? string.Empty : value;
+                natural = aliasValue.Length > 0
+                    ? (es ? $"Tipo {name}, equivalente a {aliasValue}." : $"Type {name}, equivalent to {aliasValue}.")
+                    : (es ? $"Tipo {name}." : $"Type {name}.");
+                explanation = es ? $"Se define el tipo {name}." : $"The type {name} is defined.";
+                break;
+        }
+
+        return (natural, explanation);
+    }
+
+    // ------------------------------------------------------------------
+    // Definiciones: funciones y las anotaciones que las preceden
+    // ------------------------------------------------------------------
+
+    private static (string Natural, string Explanation) NarrateDefinition(NarrationContext context)
+    {
+        var (statement, options, es, _, name, type, value) = context;
+
+        var natural = string.Empty;
+        var explanation = string.Empty;
+
+        switch (statement.Kind)
+        {
             case "function":
                 var parameters = FormatParameters(statement.Parameters, es, options);
                 var returns = !string.IsNullOrWhiteSpace(value)
@@ -82,6 +229,37 @@ internal static class StatementNarrator
                     : $"The function {name}{parameters}{returns} is defined.";
                 break;
 
+            case "decorator":
+                var decoratorArgs = WithArguments(value, es);
+                natural = es ? $"Decorador {name}{decoratorArgs}." : $"Decorator {name}{decoratorArgs}.";
+                explanation = es ? $"Se aplica el decorador {name}{decoratorArgs} a la definición siguiente."
+                    : $"The decorator {name}{decoratorArgs} is applied to the next definition.";
+                break;
+
+            case "attribute":
+                var attributeArgs = WithArguments(value, es);
+                natural = es ? $"Atributo {name}{attributeArgs}." : $"Attribute {name}{attributeArgs}.";
+                explanation = es ? $"Se aplica el atributo {name}{attributeArgs}."
+                    : $"The attribute {name}{attributeArgs} is applied.";
+                break;
+        }
+
+        return (natural, explanation);
+    }
+
+    // ------------------------------------------------------------------
+    // Control de flujo: condiciones, bucles, selección, excepciones y saltos
+    // ------------------------------------------------------------------
+
+    private static (string Natural, string Explanation) NarrateControlFlow(NarrationContext context)
+    {
+        var (statement, options, es, policy, name, _, value) = context;
+
+        var natural = string.Empty;
+        var explanation = string.Empty;
+
+        switch (statement.Kind)
+        {
             case "if":
                 natural = es ? $"Si {value}, entonces." : $"If {value}, then.";
                 explanation = es ? $"Se evalúa la condición {value} y, si es cierta, se ejecuta el bloque."
@@ -187,18 +365,46 @@ internal static class StatementNarrator
                     : "This block runs regardless of the previous result.";
                 break;
 
-            case "namespace":
-                natural = es ? $"Espacio de nombres {name}." : $"Namespace {name}.";
-                explanation = es ? $"Se declara el espacio de nombres {name}."
-                    : $"The namespace {name} is declared.";
-                break;
-
             case "with":
                 natural = es ? $"Con {value}." : $"With {value}.";
                 explanation = es ? $"Se abre un bloque con el contexto {value}."
                     : $"A block is opened with the context {value}.";
                 break;
 
+            case "jump":
+                var jump = (statement.Name ?? string.Empty).ToLowerInvariant();
+                natural = jump switch
+                {
+                    "continue" => es ? "Continúa con la siguiente iteración." : "Continues with the next iteration.",
+                    "pass" => es ? "Continúa sin hacer nada." : "Continues without doing anything.",
+                    _ => es ? "Sale del bloque actual." : "Exits the current block."
+                };
+                explanation = natural;
+                break;
+
+            case "end":
+                natural = es ? "Fin del bloque." : "End of block.";
+                explanation = es ? "Termina el bloque de control iniciado antes."
+                    : "The previously opened control block ends.";
+                break;
+        }
+
+        return (natural, explanation);
+    }
+
+    // ------------------------------------------------------------------
+    // Asignaciones, llamadas, esperas, incrementos, creación y retornos
+    // ------------------------------------------------------------------
+
+    private static (string Natural, string Explanation) NarrateAssignmentCallOrReturn(NarrationContext context)
+    {
+        var (statement, options, es, _, name, _, value) = context;
+
+        var natural = string.Empty;
+        var explanation = string.Empty;
+
+        switch (statement.Kind)
+        {
             case "new":
                 if (string.IsNullOrWhiteSpace(name))
                 {
@@ -207,19 +413,11 @@ internal static class StatementNarrator
                 }
                 else
                 {
-                    var newArgs = string.IsNullOrWhiteSpace(value)
-                        ? string.Empty
-                        : (es ? " con " + value : " with " + value);
+                    var newArgs = WithValue(value, es);
                     natural = es ? $"Crea una instancia de {name}{newArgs}." : $"Creates an instance of {name}{newArgs}.";
                     explanation = es ? $"Se construye un objeto {name}."
                         : $"An object of {name} is constructed.";
                 }
-                break;
-
-            case "css-declaration":
-                natural = es ? $"Declaración {name}: {value}." : $"Declaration {name}: {value}.";
-                explanation = es ? $"Se aplica la propiedad {name} con el valor {value}."
-                    : $"The property {name} is applied with the value {value}.";
                 break;
 
             case "throw":
@@ -237,30 +435,6 @@ internal static class StatementNarrator
                         : $"The function ends and returns {value}.");
                 break;
 
-            case "variable":
-            case "field":
-                var typeText = string.IsNullOrEmpty(type)
-                    ? string.Empty
-                    : (es ? $" de tipo {type}" : $" of type {type}");
-                var kindWord = statement.Kind == "field"
-                    ? (es ? "Campo" : "Field")
-                    : (es ? "Variable" : "Variable");
-                if (string.IsNullOrWhiteSpace(value))
-                {
-                    natural = $"{kindWord} {name}{typeText}.";
-                    explanation = es
-                        ? $"Se declara {(statement.Kind == "field" ? "el campo" : "la variable")} {name}{typeText}."
-                        : $"The {kindWord.ToLowerInvariant()} {name}{typeText} is declared.";
-                    break;
-                }
-                natural = es
-                    ? $"{kindWord} {name}{typeText}, con valor {value}."
-                    : $"{kindWord} {name}{typeText}, with value {value}.";
-                explanation = es
-                    ? $"Se declara {(statement.Kind == "field" ? "el campo" : "la variable")} {name}{typeText} con el valor {value}."
-                    : $"The {kindWord.ToLowerInvariant()} {name}{typeText} is declared with the value {value}.";
-                break;
-
             case "assignment":
                 var target = Pronounce(statement.Target, options);
                 var op = SymbolWord(statement, options);
@@ -270,9 +444,7 @@ internal static class StatementNarrator
                 break;
 
             case "call":
-                var args = string.IsNullOrWhiteSpace(value)
-                    ? string.Empty
-                    : (es ? " con " + value : " with " + value);
+                var args = WithValue(value, es);
                 natural = es ? $"Llama a {name}{args}." : $"Calls {name}{args}.";
                 explanation = es ? $"Se invoca {name} para realizar su operación."
                     : $"{name} is invoked to perform its operation.";
@@ -287,9 +459,7 @@ internal static class StatementNarrator
                         : "The result of the asynchronous operation is awaited.";
                     break;
                 }
-                var awaitedArgs = string.IsNullOrWhiteSpace(value)
-                    ? string.Empty
-                    : (es ? " con " + value : " with " + value);
+                var awaitedArgs = WithValue(value, es);
                 natural = es ? $"Espera la llamada a {name}{awaitedArgs}." : $"Awaits the call to {name}{awaitedArgs}.";
                 explanation = es ? $"Se inicia {name} y se espera su resultado."
                     : $"{name} is started and its result is awaited.";
@@ -311,23 +481,28 @@ internal static class StatementNarrator
                     ? $"Se {(increments ? "suma" : "resta")} uno a {name}."
                     : $"One is {(increments ? "added to" : "subtracted from")} {name}.";
                 break;
+        }
 
-            case "decorator":
-                var decoratorArgs = string.IsNullOrWhiteSpace(value)
-                    ? string.Empty
-                    : (es ? " con argumentos " + value : " with arguments " + value);
-                natural = es ? $"Decorador {name}{decoratorArgs}." : $"Decorator {name}{decoratorArgs}.";
-                explanation = es ? $"Se aplica el decorador {name}{decoratorArgs} a la definición siguiente."
-                    : $"The decorator {name}{decoratorArgs} is applied to the next definition.";
-                break;
+        return (natural, explanation);
+    }
 
-            case "attribute":
-                var attributeArgs = string.IsNullOrWhiteSpace(value)
-                    ? string.Empty
-                    : (es ? " con argumentos " + value : " with arguments " + value);
-                natural = es ? $"Atributo {name}{attributeArgs}." : $"Attribute {name}{attributeArgs}.";
-                explanation = es ? $"Se aplica el atributo {name}{attributeArgs}."
-                    : $"The attribute {name}{attributeArgs} is applied.";
+    // ------------------------------------------------------------------
+    // Marcado y datos: CSS, HTML, directivas, texto, JSON, SQL y afines
+    // ------------------------------------------------------------------
+
+    private static (string Natural, string Explanation) NarrateMarkupOrData(NarrationContext context)
+    {
+        var (statement, options, es, _, name, _, value) = context;
+
+        var natural = string.Empty;
+        var explanation = string.Empty;
+
+        switch (statement.Kind)
+        {
+            case "css-declaration":
+                natural = es ? $"Declaración {name}: {value}." : $"Declaration {name}: {value}.";
+                explanation = es ? $"Se aplica la propiedad {name} con el valor {value}."
+                    : $"The property {name} is applied with the value {value}.";
                 break;
 
             case "preprocessor":
@@ -351,59 +526,11 @@ internal static class StatementNarrator
                     : $"The text content is read: {contentText}.";
                 break;
 
-            case "jump":
-                var jump = (statement.Name ?? string.Empty).ToLowerInvariant();
-                natural = jump switch
-                {
-                    "continue" => es ? "Continúa con la siguiente iteración." : "Continues with the next iteration.",
-                    "pass" => es ? "Continúa sin hacer nada." : "Continues without doing anything.",
-                    _ => es ? "Sale del bloque actual." : "Exits the current block."
-                };
-                explanation = natural;
-                break;
-
-            case "property":
-                var propertyType = string.IsNullOrEmpty(type)
-                    ? string.Empty
-                    : (es ? $" de tipo {type}" : $" of type {type}");
-                var optional = statement.IsOptional ? (es ? " opcional" : " optional") : string.Empty;
-                var accesses = AccessorText(statement.Accessors, es);
-                if (!string.IsNullOrWhiteSpace(value))
-                {
-                    natural = es
-                        ? $"Propiedad {name}{optional}{propertyType}, que devuelve {value}."
-                        : $"Property {name}{optional}{propertyType}, returning {value}.";
-                    explanation = es
-                        ? $"La propiedad {name}{optional}{propertyType} calcula su valor como {value}."
-                        : $"The property {name}{optional}{propertyType} computes its value as {value}.";
-                }
-                else
-                {
-                    var accessText = accesses.Length > 0
-                        ? (es ? $", con {accesses}" : $", with {accesses}")
-                        : string.Empty;
-                    natural = es
-                        ? $"Propiedad {name}{optional}{propertyType}{accessText}."
-                        : $"Property {name}{optional}{propertyType}{accessText}.";
-                    explanation = es
-                        ? $"Se declara la propiedad {name}{optional}{propertyType}{accessText}."
-                        : $"The property {name}{optional}{propertyType}{accessText} is declared.";
-                }
-                break;
-
             case "html":
                 natural = NarrateHtml(statement, options, es);
                 explanation = es
                     ? $"Se {(statement.IsClosingTag ? "cierra" : "abre")} el elemento {statement.Tag}."
                     : $"The {statement.Tag} element is {(statement.IsClosingTag ? "closed" : "opened")}.";
-                break;
-
-            case "type":
-                var aliasValue = string.IsNullOrWhiteSpace(value) ? string.Empty : value;
-                natural = aliasValue.Length > 0
-                    ? (es ? $"Tipo {name}, equivalente a {aliasValue}." : $"Type {name}, equivalent to {aliasValue}.")
-                    : (es ? $"Tipo {name}." : $"Type {name}.");
-                explanation = es ? $"Se define el tipo {name}." : $"The type {name} is defined.";
                 break;
 
             case "at-rule":
@@ -439,36 +566,27 @@ internal static class StatementNarrator
                 explanation = es ? "Comienza un bloque de código PHP." : "A PHP code block begins.";
                 break;
 
-            case "end":
-                natural = es ? "Fin del bloque." : "End of block.";
-                explanation = es ? "Termina el bloque de control iniciado antes."
-                    : "The previously opened control block ends.";
-                break;
-
             case "sql":
                 var sql = SqlText(statement, options);
                 natural = $"{sql}.";
                 explanation = es ? $"Se ejecuta la sentencia: {sql}." : $"The statement is executed: {sql}.";
                 break;
-
-            default:
-                var literal = ExpressionNarrator.NarrateTokens(statement.Tokens, options.Culture, policy);
-                natural = es ? $"Código: {literal}." : $"Code: {literal}.";
-                explanation = es ? $"Instrucción no interpretada: {literal}."
-                    : $"Uninterpreted statement: {literal}.";
-                break;
         }
 
-        if (options.ReadComments && !string.IsNullOrWhiteSpace(statement.CommentTail))
-        {
-            var tail = statement.CommentTail;
-            natural += es ? $" Comentario: {tail}." : $" Comment: {tail}.";
-            explanation += es ? $" Comentario: {tail}." : $" Comment: {tail}.";
-        }
-
-        return new CodeStatement(statement.Line, statement.Original, natural, explanation,
-            statement.Kind, statement.WasFallback, statement.Depth, statement.CommentTail);
+        return (natural, explanation);
     }
+
+    private static (string Natural, string Explanation) NarrateFallback(NarrationContext context)
+    {
+        var literal = ExpressionNarrator.NarrateTokens(context.Statement.Tokens, context.Options.Culture, context.Policy);
+        return context.Spanish
+            ? ($"Código: {literal}.", $"Instrucción no interpretada: {literal}.")
+            : ($"Code: {literal}.", $"Uninterpreted statement: {literal}.");
+    }
+
+    // ------------------------------------------------------------------
+    // Ayudantes compartidos
+    // ------------------------------------------------------------------
 
     private static string SymbolWord(ParsedStatement statement, CodeReadingOptions options)
     {
@@ -492,6 +610,24 @@ internal static class StatementNarrator
             ? ExpressionNarrator.PronounceIdentifier(value, options.Culture)
             : value;
     }
+
+    /// <summary>Sufijo « con …»/« with …» para el valor narrado, vacío si no hay valor.</summary>
+    private static string WithValue(string value, bool spanish) =>
+        string.IsNullOrWhiteSpace(value)
+            ? string.Empty
+            : spanish ? " con " + value : " with " + value;
+
+    /// <summary>Sufijo « con argumentos …»/« with arguments …» de decoradores y atributos.</summary>
+    private static string WithArguments(string value, bool spanish) =>
+        string.IsNullOrWhiteSpace(value)
+            ? string.Empty
+            : spanish ? " con argumentos " + value : " with arguments " + value;
+
+    /// <summary>Sufijo « de tipo …»/« of type …», vacío si el tipo ya venido vacío.</summary>
+    private static string TypeSuffix(string type, bool spanish) =>
+        string.IsNullOrEmpty(type)
+            ? string.Empty
+            : spanish ? $" de tipo {type}" : $" of type {type}";
 
     private static string FormatParameters(IReadOnlyList<string>? parameters, bool spanish,
         CodeReadingOptions? options = null)
@@ -534,7 +670,7 @@ internal static class StatementNarrator
     {
         if (string.IsNullOrWhiteSpace(type)) return false;
         var lower = type.ToLowerInvariant().TrimEnd('*').Trim();
-        return lower is not ("void" or "vacío" or "vacía" or "ninguno" or "none");
+        return !CodeVocabulary.VoidTypeWords.Contains(lower);
     }
 
     private static string AccessorText(string? accessors, bool spanish)
@@ -598,20 +734,12 @@ internal static class StatementNarrator
         // Formas nominales (no adjetivos): se usan tras «de tipo» y tras
         // «devuelve», donde «entera» sonaba a adjetivo suelto («devuelve
         // entera») y «entero» nombra el tipo («devuelve un entero» se lee
-        // bien en los dos contextos con la fórmula actual).
+        // bien en los dos contextos con la fórmula actual). La tabla de
+        // formas nominales es única: CodeVocabulary.SpanishTypeWords.
         if (!spanish) return Spoken(trimmed.Replace("::", " ")) + pointerSuffix;
-        var result = lower switch
-        {
-            "int" or "integer" or "long" or "short" => "entero",
-            // «texto», no «de texto»: la plantilla antepone «de tipo» y el
-            // resultado era «de tipo de texto».
-            "string" => "texto",
-            "char" => "carácter",
-            "bool" or "boolean" => "booleano",
-            "float" or "double" or "decimal" => "decimal",
-            "void" => "vacío",
-            _ => Spoken(trimmed.Replace("::", " "))
-        };
+        var result = CodeVocabulary.SpanishTypeWords.TryGetValue(lower, out var spokenType)
+            ? spokenType
+            : Spoken(trimmed.Replace("::", " "));
         return result + pointerSuffix;
     }
 
@@ -669,13 +797,8 @@ internal static class StatementNarrator
             }
 
             var name = token.Text;
-            var spokenName = spanish
-                ? name.ToLowerInvariant() switch
-                {
-                    "class" => "clase",
-                    "id" => "identificador",
-                    _ => ExpressionNarrator.PronounceIdentifier(name, culture)
-                }
+            var spokenName = spanish && CodeVocabulary.SpanishHtmlAttributeWords.TryGetValue(name, out var attributeWord)
+                ? attributeWord
                 : ExpressionNarrator.PronounceIdentifier(name, culture);
 
             i++;

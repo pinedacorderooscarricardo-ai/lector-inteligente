@@ -36,7 +36,7 @@
     <Style x:Key="Card" TargetType="Border">
         <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource Surface}, Dark={StaticResource SurfaceDark}}" />
         <Setter Property="Stroke" Value="{AppThemeBinding Light={StaticResource BorderColor}, Dark={StaticResource BorderColorDark}}" />
-        <Setter Property="StrokeShape" Value="RoundRectangle 16" />
+        <Setter Property="StrokeShape" Value="RoundRectangle 12" />
         <Setter Property="StrokeThickness" Value="1" />
         <Setter Property="Padding" Value="16" />
     </Style>
@@ -84,8 +84,7 @@
     <Style x:Key="PastelSlider" TargetType="Slider">
         <Setter Property="MinimumTrackColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryStrongDark}}" />
         <Setter Property="MaximumTrackColor" Value="{AppThemeBinding Light={StaticResource PrimaryPastel}, Dark={StaticResource PrimaryPastelDark}}" />
-        <!-- Perilla dorada sobre la pista roja, como en la imagen de referencia. -->
-        <Setter Property="ThumbColor" Value="{AppThemeBinding Light={StaticResource GoldAccent}, Dark={StaticResource GoldAccentDark}}" />
+        <Setter Property="ThumbColor" Value="{AppThemeBinding Light={StaticResource White}, Dark={StaticResource PrimaryStrongDark}}" />
         <Setter Property="MinimumHeightRequest">
             <OnPlatform x:TypeArguments="x:Double">
                 <On Platform="Default" Value="44" />
@@ -148,7 +147,7 @@
                 <On Platform="WinUI" Value="44" />
             </OnPlatform>
         </Setter>
-        <Setter Property="CornerRadius" Value="24" />
+        <Setter Property="CornerRadius" Value="12" />
     </Style>
 
     <Style x:Key="SecondaryButton" TargetType="Button" BasedOn="{StaticResource FocusableButton}">
@@ -186,8 +185,6 @@
 
     <Style x:Key="PlayerButton" TargetType="Button" BasedOn="{StaticResource FocusableButton}">
         <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryFillDark}}" />
-        <Setter Property="BorderColor" Value="{AppThemeBinding Light={StaticResource GoldAccent}, Dark={StaticResource GoldAccentDark}}" />
-        <Setter Property="BorderWidth" Value="3" />
         <Setter Property="TextColor" Value="{StaticResource White}" />
         <Setter Property="FontSize" Value="26" />
         <Setter Property="Padding" Value="0" />
@@ -205,7 +202,7 @@
         <Setter Property="Padding" Value="0" />
         <Setter Property="WidthRequest" Value="48" />
         <Setter Property="HeightRequest" Value="48" />
-        <Setter Property="CornerRadius" Value="24" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="HorizontalOptions" Value="Center" />
         <Setter Property="VerticalOptions" Value="Center" />
     </Style>
@@ -234,8 +231,8 @@
     </Style>
 
     <Style x:Key="SidebarNavButtonActive" TargetType="Button" BasedOn="{StaticResource SidebarNavButton}">
-        <Setter Property="BackgroundColor" Value="{StaticResource GoldBright}" />
-        <Setter Property="TextColor" Value="{StaticResource GoldPillText}" />
+        <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryFillDark}}" />
+        <Setter Property="TextColor" Value="{StaticResource White}" />
         <Setter Property="FontAttributes" Value="Bold" />
     </Style>
 

@@ -44,6 +44,7 @@ jobs:
             'src/Lector.Shared/Lector.Shared.csproj',
             'src/Lector.Core/Lector.Core.csproj',
             'src/Lector.Infrastructure/Lector.Infrastructure.csproj',
+            'src/Lector.Presentation/Lector.Presentation.csproj',
             'src/Lector.Cli/Lector.Cli.csproj',
             'tests/Lector.Core.Tests/Lector.Core.Tests.csproj',
             'tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj',
@@ -60,6 +61,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $projects = @(
+            'src/Lector.Presentation/Lector.Presentation.csproj',
             'tests/Lector.Core.Tests/Lector.Core.Tests.csproj',
             'tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj',
             'tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj',

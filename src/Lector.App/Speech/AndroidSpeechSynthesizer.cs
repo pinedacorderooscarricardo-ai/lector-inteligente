@@ -217,7 +217,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         }
         finally
         {
-            ReleaseGateSafe();
+            PlatformGate.ReleaseQuietly(_gate);
         }
     }
 
@@ -273,7 +273,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         }
         finally
         {
-            ReleaseGateSafe();
+            PlatformGate.ReleaseQuietly(_gate);
         }
     }
 
@@ -313,7 +313,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         }
         finally
         {
-            ReleaseGateSafe();
+            PlatformGate.ReleaseQuietly(_gate);
         }
     }
 
@@ -336,7 +336,7 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         }
         finally
         {
-            ReleaseGateSafe();
+            PlatformGate.ReleaseQuietly(_gate);
         }
     }
 
@@ -345,14 +345,25 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
 
     public async Task RestoreStateAsync(SpeechEngineState state, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(state);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ct.ThrowIfCancellationRequested();
+        // Valores saneados antes de tomar la compuerta: los no finitos vuelven al
+        // neutro del contrato (1.0) y Math.Clamp no deja pasar NaN a los nativos.
+        var rate = Sanitize(state.Rate, 0.1, 5.0);
+        var pitch = Sanitize(state.Pitch, 0.0, 2.0);
+        var volume = Sanitize(state.Volume, 0.0, 1.0);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            _rate = Math.Clamp(state.Rate, 0.1, 5.0);
-            _pitch = Math.Clamp(state.Pitch, 0.0, 2.0);
-            ApplyVolume(state.Volume);
-            if (Volatile.Read(ref _disposed) != 0)
-                return;
+            // Revalidación dentro de la sección crítica: una espera que despierta
+            // justo cuando el motor se libera o la cancelación llega no debe tocar
+            // un TTS ya liberado ni aplicar un estado parcial.
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            ct.ThrowIfCancellationRequested();
+            _rate = rate;
+            _pitch = pitch;
+            _volume = volume;
 
             var tts = await EnsureInitializedAsync(ct).ConfigureAwait(false);
             var selected = FindVoice(tts, state.VoiceId, null);
@@ -366,13 +377,23 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         }
         finally
         {
-            ReleaseGateSafe();
+            PlatformGate.ReleaseQuietly(_gate);
         }
     }
 
-    public void SetRate(double rate) => _rate = Math.Clamp(rate, 0.1, 5.0);
+    public void SetRate(double rate)
+    {
+        if (double.IsFinite(rate))
+            _rate = Math.Clamp(rate, 0.1, 5.0);
+    }
+
     public void SetVolume(double volume) => ApplyVolume(volume);
-    public void SetPitch(double pitch) => _pitch = Math.Clamp(pitch, 0.0, 2.0);
+
+    public void SetPitch(double pitch)
+    {
+        if (double.IsFinite(pitch))
+            _pitch = Math.Clamp(pitch, 0.0, 2.0);
+    }
 
     public void Stop()
     {
@@ -384,7 +405,15 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
         catch (ObjectDisposedException) { }
     }
 
-    private void ApplyVolume(double volume) => _volume = Math.Clamp(volume, 0.0, 1.0);
+    private void ApplyVolume(double volume)
+    {
+        if (double.IsFinite(volume))
+            _volume = Math.Clamp(volume, 0.0, 1.0);
+    }
+
+    /// <summary>Valor finito acotado al rango del contrato; no finito → neutro (1.0).</summary>
+    private static double Sanitize(double value, double min, double max) =>
+        double.IsFinite(value) ? Math.Clamp(value, min, max) : 1.0;
 
     private static void TryStop(TextToSpeech tts)
     {
@@ -465,16 +494,6 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
             if (success) tcs.TrySetResult(true);
             else tcs.TrySetException(new InvalidOperationException("Falló la síntesis de voz en Android."));
         }
-    }
-
-    /// <summary>
-    /// Libera el semáforo sin que un DisposeAsync concurrente (que lo dispone)
-    /// enmascare el resultado de la operación con ObjectDisposedException.
-    /// </summary>
-    private void ReleaseGateSafe()
-    {
-        try { _gate.Release(); }
-        catch (ObjectDisposedException) { /* DisposeAsync ya cerró la sesión */ }
     }
 
     private static void TryDelete(string path)

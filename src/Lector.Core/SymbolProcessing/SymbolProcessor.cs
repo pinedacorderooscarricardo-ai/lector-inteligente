@@ -79,7 +79,7 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
         return !char.IsWhiteSpace(builder[^1]);
     }
 
-    private string Transform(Token token, SymbolProcessingOptions options)
+    private static string Transform(Token token, SymbolProcessingOptions options)
     {
         // Algunos símbolos del catálogo son letras Unicode (p. ej. π) y el tokenizer
         // los clasifica como palabra. Se tratan como símbolos cuando son un solo
@@ -161,7 +161,7 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
 
     private sealed record Token(TokenKind Kind, string Value, Token? Previous = null, Token? Next = null);
 
-    private static IEnumerable<Token> Tokenize(string text)
+    private static List<Token> Tokenize(string text)
     {
         var tokens = new List<Token>();
         foreach (Match match in TokenPattern().Matches(text))

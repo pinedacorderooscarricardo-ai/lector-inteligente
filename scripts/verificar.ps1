@@ -35,12 +35,13 @@ function Invoke-VerificationStep {
     }
 }
 
-# DOC-2: los ocho proyectos con packages.lock.json se restauran en modo bloqueado.
+# DOC-2: los nueve proyectos con packages.lock.json se restauran en modo bloqueado.
 # Lector.App no tiene lock file (RestorePackagesWithLockFile se anula en Directory.Build.props).
 $projectsWithLock = @(
     'src\Lector.Shared\Lector.Shared.csproj',
     'src\Lector.Core\Lector.Core.csproj',
     'src\Lector.Infrastructure\Lector.Infrastructure.csproj',
+    'src\Lector.Presentation\Lector.Presentation.csproj',
     'src\Lector.Cli\Lector.Cli.csproj',
     'tests\Lector.Core.Tests\Lector.Core.Tests.csproj',
     'tests\Lector.Infrastructure.Tests\Lector.Infrastructure.Tests.csproj',
@@ -52,7 +53,7 @@ $projectsWithLock = @(
 # se corrigio haciendo que LocalStore.SetSetting acepte object? sin suprimir con '!'.
 $warningArgs = @('-warnaserror')
 # --locked-mode solo es valido en `dotnet restore`; la restauracion bloqueada ya
-# se ejecuta arriba para los ocho proyectos con lock file.
+# se ejecuta arriba para los nueve proyectos con lock file.
 $buildArgs = @('-v', 'minimal', '--no-restore') + $warningArgs
 
 Invoke-VerificationStep 'Version de .NET' @('--version')
@@ -70,6 +71,9 @@ Invoke-VerificationStep 'Compilacion del nucleo' $coreBuildArgs
 
 $infraBuildArgs = @('build', (Join-Path $root 'src\Lector.Infrastructure\Lector.Infrastructure.csproj')) + $buildArgs
 Invoke-VerificationStep 'Compilacion de infraestructura' $infraBuildArgs
+
+$presentationBuildArgs = @('build', (Join-Path $root 'src\Lector.Presentation\Lector.Presentation.csproj')) + $buildArgs
+Invoke-VerificationStep 'Compilacion de la capa de presentacion' $presentationBuildArgs
 
 $cliBuildArgs = @('build', (Join-Path $root 'src\Lector.Cli\Lector.Cli.csproj')) + $buildArgs
 Invoke-VerificationStep 'Compilacion de la consola (CLI)' $cliBuildArgs

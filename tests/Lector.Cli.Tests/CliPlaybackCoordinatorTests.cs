@@ -121,6 +121,36 @@ public class CliPlaybackCoordinatorTests
         await coordinator.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task FaultedOperation_IsRetainedForWaitAsyncAndCoordinatorAcceptsNewWork()
+    {
+        var coordinator = new CliPlaybackCoordinator();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Assert.True(coordinator.TryStart(async () =>
+        {
+            started.TrySetResult();
+            await release.Task.ConfigureAwait(false);
+            throw new InvalidOperationException("fallo simulado de reproducción");
+        }));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // La referencia a la tarea se captura antes de que falle: al liberar,
+        // la operación termina en fallo y WaitAsync debe propagarlo, no
+        // devolver una tarea completada en silencio.
+        var pending = coordinator.WaitAsync();
+        release.TrySetResult();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(coordinator.IsBusy);
+
+        // Y el coordinador acepta trabajo nuevo tras el fallo retenido.
+        Assert.True(coordinator.TryStart(() => Task.CompletedTask));
+        await coordinator.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);

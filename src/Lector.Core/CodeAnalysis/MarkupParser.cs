@@ -10,6 +10,7 @@ internal static class MarkupParser
     internal static ParsedStatement? TryHtml(CodeStatementSpan span, IReadOnlyList<CodeToken> tokens,
         string? language)
     {
+        if (tokens.Count == 0) return null;
         var first = tokens[0];
         if (first.Is("<") && tokens.Count > 1 &&
             (tokens[1].Kind == CodeTokenKind.Identifier || (tokens[1].Is("/") && tokens.Count > 2)))

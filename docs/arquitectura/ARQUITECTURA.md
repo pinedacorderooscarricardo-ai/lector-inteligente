@@ -1,6 +1,6 @@
 # Arquitectura de Lector Inteligente
 
-**Actualizado:** 2026-12-09
+**Actualizado:** 2026-12-14
 **Fuente de verdad:** los `.csproj` de la solución y los ADR de `docs/arquitectura/`.
 Este documento describe lo implementado, no lo deseado.
 
@@ -10,10 +10,11 @@ Este documento describe lo implementado, no lo deseado.
 |---|---|---|
 | `Lector.Shared` | `net10.0` | Modelos y enums compartidos entre capas (voz, reproducción, documentos, errores), formateadores y `UserFacingErrors`. Solo BCL. |
 | `Lector.Core` | `net10.0` | Lógica pura: procesamiento de texto/números/símbolos/emojis, análisis de código, motores de reproducción y **contratos de aplicación** (`IVoiceCatalog`, `IPreferencesStore`, `IDocumentImportService`, `IVoiceProfileStore`). Referencia solo a Shared. |
-| `Lector.Infrastructure` | `net10.0` | Adaptadores: SQLite (`LocalStore`), voces (`VoiceManager`), documentos (TXT/DOCX/EPUB/RTF/PDF) y adaptadores de contratos. Implementa los contratos de Core. |
-| `Lector.App` | `net10.0-android`, `net10.0-windows10.0.19041.0` | UI MAUI + ViewModel, adaptadores nativos de voz/audio (`Speech/`, tras `#if ANDROID`/`#if WINDOWS`) y raíz de composición (`MauiProgram.cs`). |
+| `Lector.Presentation` | `net10.0` | Presentación MVVM: `MainViewModel` y coordinadores de presentación (`Coordination/`). Solo depende de contratos de Core y modelos de Shared; **sin paquetes ni tipos MAUI**. Portapapeles, selector de archivos y despacho de hilo entran por `IClipboardService`, `IFilePickerService` y `IUiDispatcher` (`Platform/`); los comandos usan un `ICommand` propio (`Input/ViewModelCommand`). |
+| `Lector.Infrastructure` | `net10.0` | Adaptadores: SQLite (`LocalStore`), voces (`VoiceManager` con `VoiceEngineRegistry`, `VoiceVerificationService`, `VoiceCatalogReader` y `VoicePersistence`), documentos (TXT/DOCX/EPUB/RTF/PDF) y adaptadores de contratos. Implementa los contratos de Core. |
+| `Lector.App` | `net10.0-android`, `net10.0-windows10.0.19041.0` | UI MAUI (Views), adaptadores nativos de voz/audio (`Speech/`, tras `#if ANDROID`/`#if WINDOWS`) y raíz de composición (`MauiProgram.cs`). |
 | `Lector.Cli` | `net10.0` (requiere Windows en ejecución: SAPI 5) | Consola offline: parseo de comandos, sesión de reproducción y motor SAPI. |
-| `tests/*` | `net10.0` | Core, Infrastructure, CLI y App (ViewModel de la app sobre fakes; ver §10). |
+| `tests/*` | `net10.0` | Core, Infrastructure, CLI y presentación (ViewModel real sobre fakes; ver §10). |
 
 ## 2. Grafo de dependencias real
 
@@ -21,14 +22,20 @@ Este documento describe lo implementado, no lo deseado.
 flowchart TB
     APP["Lector.App<br/>MAUI Android/Windows"] --> CORE["Lector.Core"]
     APP --> INF["Lector.Infrastructure"]
+    APP --> PRES["Lector.Presentation"]
     APP --> MAUI["Microsoft.Maui.Controls"]
+    APP -- "implementa puertos de plataforma" --> PRES
+
+    PRES --> CORE
+    PRES --> SHARED["Lector.Shared"]
+    PRES --> PORTS["Puertos de plataforma (sin MAUI)<br/>IClipboardService · IFilePickerService · IUiDispatcher"]
 
     CLI["Lector.Cli"] --> CORE
     CLI --> INF
     CLI --> SPEECH["System.Speech"]
 
     INF --> CORE
-    INF --> SHARED["Lector.Shared"]
+    INF --> SHARED
     INF --> SQLITE["Microsoft.Data.Sqlite"]
 
     CORE --> SHARED
@@ -36,20 +43,26 @@ flowchart TB
     CT["Core.Tests"] --> CORE
     IT["Infrastructure.Tests"] --> INF
     CLIT["Cli.Tests"] --> CLI
+    AT["App.Tests"] --> PRES
 ```
 
 El grafo es un DAG hacia `Lector.Shared`: no hay ciclos ni inversiones de capa
-(`Shared ← Core ← Infrastructure ← {App, Cli}`).
+(`Shared ← Core ← {Presentation, Infrastructure} ← {App, Cli}`).
 
 ## 3. Reglas de dependencia
 
 1. `Lector.Core` **no** referencia Infrastructure, MAUI, Android, Windows ni `System.Speech`.
 2. `Lector.Shared` no referencia ningún ensamblado `Lector.*`.
-3. `Lector.Infrastructure` implementa los contratos definidos en Core y no referencia App ni CLI.
-4. La UI solo toca Infrastructure en su raíz de composición (`MauiProgram.cs`). El guard de
-   `scripts/verificar.ps1` lo comprueba por código fuente.
-5. La CLI solo construye concretos de Infrastructure dentro de `Initialize()`.
-6. Los detalles de plataforma quedan tras interfaces comunes (`ISpeechEngine`,
+3. `Lector.Presentation` solo referencia Core y Shared: no conoce adaptadores, hosts ni
+   APIs de plataforma ni declara paquetes MAUI. Las implementaciones nativas de
+   `IClipboardService`, `IFilePickerService` y `IUiDispatcher` viven en `Lector.App/Platform`
+   y se cablean en `MauiProgram`.
+4. `Lector.Infrastructure` implementa los contratos definidos en Core y no referencia App ni CLI.
+5. La UI solo toca Infrastructure en su raíz de composición (`MauiProgram.cs`). El guard de
+   `scripts/comprobar-capas.ps1` lo comprueba por código fuente, también en Presentation, y
+   rechaza cualquier paquete o `using Microsoft.Maui` en esa capa.
+6. La CLI solo construye concretos de Infrastructure dentro de `Initialize()`.
+7. Los detalles de plataforma quedan tras interfaces comunes (`ISpeechEngine`,
    `IAudioOutput`, `IPlatformAudioSynthesizer`) o en `Platforms/`.
 
 Estas reglas se verifican con `tests/*/LayerBoundariesTests.cs` y con los guards de
@@ -59,8 +72,12 @@ Estas reglas se verifican con `tests/*/LayerBoundariesTests.cs` y con los guards
 
 - **App (`MauiProgram.cs`):** registra adaptadores nativos por plataforma, el motor de voz
   MAUI, el reproductor, `LocalStore`, preferencias, documentos, catálogo/perfiles de voz,
-  `ReadingCoordinator` y el ViewModel. `IVoiceCatalog` e `IVoiceProfileStore` son dos
-  alias de la **misma** instancia de `VoiceCatalogAdapter`.
+  `ReadingCoordinator`, los servicios de plataforma (`MauiClipboardService`,
+  `MauiFilePickerService`, `MauiUiDispatcher`) y el ViewModel mediante una factoría explícita
+  que le entrega esos puertos (de `Lector.Presentation`). `IVoiceCatalog` e
+  `IVoiceProfileStore` son dos alias de la **misma** instancia de `VoiceCatalogAdapter`.
+  `App` recibe una factoría `Func<AppShell>`: el shell se crea al abrir la ventana, cuando
+  los recursos de `App.xaml` ya están cargados, sin un localizador de servicios.
 - **CLI (`Program.Initialize` + `LectorComposition.Create`):** construye el grafo manualmente
   (sin contenedor) y reutiliza la composición compartida de Infrastructure.
 
@@ -70,6 +87,9 @@ Estas reglas se verifican con `tests/*/LayerBoundariesTests.cs` y con los guards
 - Modelos de datos transportados entre capas: `Lector.Shared.Models`.
 - Contratos exclusivos de la app: `Lector.App.Speech` (p. ej. `IPlatformAudioSynthesizer`),
   porque solo los consumen adaptadores nativos de la app.
+- Puertos de plataforma de la presentación: `Lector.Presentation.Platform`
+  (`IClipboardService`, `IFilePickerService`, `IUiDispatcher`). La capa net10.0 define el
+  contrato; `Lector.App.Platform` aporta la implementación MAUI.
 
 ## 6. Aislamiento multiplataforma
 
@@ -101,12 +121,42 @@ Regla: **el composition root es el único dueño de los servicios inyectados**.
 - En la CLI (sin contenedor), `Program` posee y libera explícitamente en orden inverso:
   reproductor → motor SAPI → `LectorServices` (almacén SQLite y cola de escritura).
 
+### Actualización (2026-12-15)
+
+La refactorización profunda de Presentation, audio y analizador no altera las
+reglas de propiedad anteriores; solo añade piezas internas a los mismos dueños:
+
+- **Sesiones con identidad propia**: cada reproducción en Core es un
+  `PlaybackSessionHandle` (generación + token enlazado + reserva del coordinador,
+  liberación exactamente una vez). Su generación se publica en
+  `PlaybackStatus.SessionGeneration` para que UI/CLI descarten eventos de
+  sesiones superadas. Ver ADR-0003 (enmienda 2026-12-15).
+- **Coordinadores de presentación completados**: el criterio de «sonando» y los
+  rangos de lectura tienen una única definición cada uno en su coordinador;
+  `MainViewModel` no toca el motor para pausa/reanudar/detener. La cancelación
+  de pantalla (`Dispose`) se propaga a las operaciones en vuelo de los
+  coordinadores.
+- **Primitivas de plataforma por ensamblado**: liberación segura de compuertas,
+  copia de streams y rotación del token de parada viven en `Lector.App/Speech`
+  (y su copia local equivalente en el `SapiSpeechEngine` de la CLI), sin API
+  pública nueva en Core.
+- **Analizador**: `CodeVocabulary` es la política única de pronunciación de los
+  narradores y `KeywordTable` la única tabla de palabras reservadas de lexer y
+  detector; los parsers comparten utilidades de `TokenSpan`. Contratos
+  (`ParsedStatement`, interfaces) sin cambios.
+
+Detalle y evidencia: `docs/informes/refactor-mainviewmodel.md`,
+`docs/informes/refactor-motor-audio.md` y
+`docs/informes/refactor-analizador-codigo.md`.
+
 ## 8. Cómo añadir un servicio nuevo
 
 1. Define el contrato en `Lector.Core.Abstractions` (o en App si es exclusivo de plataforma).
 2. Implementa el adaptador en `Lector.Infrastructure` (o en `Lector.App.Speech` si es nativo).
-3. Regístralo en `MauiProgram` y, si la CLI lo necesita, en `LectorComposition`.
-4. Añade una prueba de límites si introduce una dependencia nueva entre capas.
+3. Si la lógica de interacción lo consume, expón el estado en `Lector.Presentation`; nunca
+   referencies el adaptador desde el ViewModel.
+4. Regístralo en `MauiProgram` y, si la CLI lo necesita, en `LectorComposition`.
+5. Añade una prueba de límites si introduce una dependencia nueva entre capas.
 
 ## 9. Cómo incorporar un proveedor TTS
 
@@ -124,8 +174,8 @@ Regla: **el composition root es el único dueño de los servicios inyectados**.
 | `Lector.Core.Tests` | Procesamiento, código, reproducción, contratos, límites de capas y grafo de `ProjectReference` |
 | `Lector.Infrastructure.Tests` | SQLite, voces, documentos, adaptadores, composición y límites |
 | `Lector.Cli.Tests` | Parseo de comandos, sesión de reproducción y coordinador |
-| `Lector.App.Tests` | ViewModel de la app (voz, perfiles, reproducción e importación) |
-| Guardas (`verificar.ps1`) | Capas de UI/CLI y grafo de proyectos |
+| `Lector.App.Tests` | `Lector.Presentation`: ViewModel (voz, perfiles, reproducción e importación) sobre fakes y pruebas directas de sus coordinadores |
+| Guardas (`scripts/comprobar-capas.ps1`) | Capas de UI, presentación (sin MAUI) y CLI, y grafo de proyectos |
 
 Las pruebas arquitectónicas compiladas (`tests/*/LayerBoundariesTests.cs`) se ejecutan con
 `dotnet test` y comprueban la dirección de las capas, las referencias de ensamblado y las
@@ -133,3 +183,16 @@ referencias declaradas en los `.csproj` (`ProjectReference`/`PackageReference`),
 depender de que MAUI pueda compilarse en el entorno.
 
 La prueba de audio real en dispositivo sigue pendiente (ver `docs/estado-de-etapas.md`).
+
+## 11. Diagnóstico
+
+`Lector.Core.Abstractions.IDiagnosticsSink` es el puerto único de diagnóstico del
+núcleo y la infraestructura, sin paquetes de logging en esas capas (por defecto,
+`NullDiagnosticsSink`). Cada host aporta su adaptador: `MauiDiagnosticsSink`
+(`Lector.App/Platform`, hacia el `ILoggerFactory` de MAUI) y
+`ConsoleDiagnosticsSink` (`Lector.Cli`, hacia `stderr`). Están cableados los
+embudos de error de los dos motores de reproducción y de `VoiceManager`
+(verificaciones de voz incluidas), los descartes y cuarentenas de `LocalStore`, y
+los fallos de importación de documentos (solo el nombre del archivo, nunca el
+contenido del usuario). Las raíces de composición (`MauiProgram`,
+`LectorComposition.Create`) reciben el destino como parámetro opcional.

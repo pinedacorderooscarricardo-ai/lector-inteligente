@@ -7,7 +7,7 @@ internal static class StyleSheetParser
     internal static ParsedStatement? TryCss(CodeStatementSpan span, IReadOnlyList<CodeToken> tokens,
         string? language)
     {
-        if (language != "css")
+        if (language != "css" || tokens.Count == 0)
             return null;
 
         var first = tokens[0];

@@ -18,35 +18,43 @@ if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 
 # DOC-2: ya no se mira solo ViewModels: se recorre todo src/Lector.App (Views/,
 # Speech/, Platforms/, etc.) salvo MauiProgram.cs, composition root legitimo.
+# Lector.Presentation tambien se comprueba: es una capa de aplicacion pura y no
+# puede depender de adaptadores ni de los hosts.
 function Assert-LayerBoundaries {
-    $appRoot = Join-Path $Root 'src\Lector.App'
-    if (-not (Test-Path $appRoot)) { return }
+    $sourceRoots = @(
+        @{ Path = 'src\Lector.App'; CompositionRoots = @('MauiProgram.cs'); Label = 'UI (Views, Speech y resto de Lector.App)' },
+        @{ Path = 'src\Lector.Presentation'; CompositionRoots = @(); Label = 'presentacion (ViewModels)' }
+    )
 
-    $compositionRoots = @('MauiProgram.cs')
+    foreach ($source in $sourceRoots) {
+        $projectRoot = Join-Path $Root $source.Path
+        if (-not (Test-Path $projectRoot)) { continue }
 
-    $violations = @()
-    foreach ($file in Get-ChildItem -Path $appRoot -Recurse -Filter '*.cs' -File) {
-        if ($compositionRoots -contains $file.Name) { continue }
+        $violations = @()
+        foreach ($file in Get-ChildItem -Path $projectRoot -Recurse -Filter '*.cs' -File |
+            Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' }) {
+            if ($source.CompositionRoots -contains $file.Name) { continue }
 
-        $relative = $file.FullName.Substring($appRoot.Length + 1)
-        $lineNumber = 0
-        foreach ($line in Get-Content -LiteralPath $file.FullName) {
-            $lineNumber++
-            $trimmed = $line.TrimStart()
-            if ($trimmed.StartsWith('//')) { continue }
-            if ($trimmed -match '^using\s+Lector\.Infrastructure' -or
-                $trimmed -match '\b(LocalStore|VoiceManager|DocumentImporter|DocumentImportAdapter|VoiceCatalogAdapter|PreferencesStoreAdapter)\b') {
-                $violations += "$($relative):$lineNumber - $trimmed"
+            $relative = $file.FullName.Substring($projectRoot.Length + 1)
+            $lineNumber = 0
+            foreach ($line in Get-Content -LiteralPath $file.FullName) {
+                $lineNumber++
+                $trimmed = $line.TrimStart()
+                if ($trimmed.StartsWith('//')) { continue }
+                if ($trimmed -match '^using\s+Lector\.Infrastructure' -or
+                    $trimmed -match '\b(LocalStore|VoiceManager|DocumentImporter|DocumentImportAdapter|VoiceCatalogAdapter|PreferencesStoreAdapter)\b') {
+                    $violations += "$($relative):$lineNumber - $trimmed"
+                }
             }
         }
-    }
 
-    if ($violations.Count -gt 0) {
-        Write-Host 'ERROR: la UI depende directamente de Infrastructure:' -ForegroundColor Red
-        foreach ($violation in $violations) { Write-Host "  $violation" -ForegroundColor Red }
-        exit 1
+        if ($violations.Count -gt 0) {
+            Write-Host "ERROR: la $($source.Label) depende directamente de Infrastructure:" -ForegroundColor Red
+            foreach ($violation in $violations) { Write-Host "  $violation" -ForegroundColor Red }
+            exit 1
+        }
+        Write-Host "Limites de capas de la $($source.Label): correctos"
     }
-    Write-Host 'Limites de capas de la UI (ViewModels, Views, Speech y resto de Lector.App): correctos'
 }
 
 # CLI-1: los concretos de Infrastructure solo se construyen en Initialize.
@@ -110,7 +118,8 @@ function Assert-CliCompositionRoot {
 function Assert-ProjectReferenceGraph {
     $projectFiles = @(
         'src\Lector.Core\Lector.Core.csproj',
-        'src\Lector.Shared\Lector.Shared.csproj'
+        'src\Lector.Shared\Lector.Shared.csproj',
+        'src\Lector.Presentation\Lector.Presentation.csproj'
     )
     $violations = @()
 
@@ -134,16 +143,63 @@ function Assert-ProjectReferenceGraph {
         foreach ($violation in $violations) { Write-Host "  $violation" -ForegroundColor Red }
         exit 1
     }
-    Write-Host 'Grafo de ProjectReference de Core y Shared: correcto'
+    Write-Host 'Grafo de ProjectReference de Core, Shared y Presentation: correcto'
+}
+
+# PRES-1: la capa de presentacion es net10.0 pura. No puede declarar paquetes
+# MAUI ni usar sus tipos: portapapeles, selector de archivos y despacho de hilo
+# entran por Lector.Presentation.Platform y se implementan en Lector.App.
+function Assert-PresentationPurity {
+    $presentationRoot = Join-Path $Root 'src\Lector.Presentation'
+    if (-not (Test-Path $presentationRoot)) { return }
+
+    $violations = @()
+    $projectFile = Join-Path $presentationRoot 'Lector.Presentation.csproj'
+    if (Test-Path $projectFile) {
+        $lineNumber = 0
+        foreach ($line in Get-Content -LiteralPath $projectFile) {
+            $lineNumber++
+            $trimmed = $line.Trim()
+            if ($trimmed.StartsWith('<!--')) { continue }
+            if ($trimmed -match '<PackageReference\s+Include="[^"]*Microsoft\.Maui') {
+                $violations += "Lector.Presentation.csproj:$lineNumber - $trimmed"
+            }
+        }
+    }
+
+    foreach ($file in Get-ChildItem -Path $presentationRoot -Recurse -File |
+        Where-Object { $_.Extension -in '.cs', '.xaml' -and $_.FullName -notmatch '\\(bin|obj)\\' }) {
+        $relative = $file.FullName.Substring($presentationRoot.Length + 1)
+        $lineNumber = 0
+        foreach ($line in Get-Content -LiteralPath $file.FullName) {
+            $lineNumber++
+            $trimmed = $line.TrimStart()
+            if ($trimmed.StartsWith('//')) { continue }
+            if ($trimmed -match '\busing\s+Microsoft\.Maui' -or
+                $trimmed -match '\bMicrosoft\.Maui\.') {
+                $violations += "$($relative):$lineNumber - $trimmed"
+            }
+        }
+    }
+
+    if ($violations.Count -gt 0) {
+        Write-Host 'ERROR: la presentacion depende directamente de MAUI:' -ForegroundColor Red
+        foreach ($violation in $violations) { Write-Host "  $violation" -ForegroundColor Red }
+        exit 1
+    }
+    Write-Host 'Pureza de la presentacion (sin paquetes ni tipos MAUI): correcta'
 }
 
 Write-Host '== Limites de capas de la UI =='
 Assert-LayerBoundaries
 
+Write-Host '== Pureza de la capa de presentacion =='
+Assert-PresentationPurity
+
 Write-Host '== Limites de capas de la CLI =='
 Assert-CliCompositionRoot
 
-Write-Host '== Grafo de ProjectReference (Core y Shared) =='
+Write-Host '== Grafo de ProjectReference (Core, Shared y Presentation) =='
 Assert-ProjectReferenceGraph
 
 Write-Host '== Comprobacion de capas completada =='

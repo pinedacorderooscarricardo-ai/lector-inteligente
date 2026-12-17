@@ -14,21 +14,12 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lector.Core\Lector.Core.csproj" />
-    <ProjectReference Include="..\..\src\Lector.Infrastructure\Lector.Infrastructure.csproj" />
+    <!-- Capa de presentación real (net10.0): ya no se enlaza el fuente del
+         ViewModel ni se duplican los paquetes MAUI en las pruebas. Tampoco se
+         referencia Infrastructure: las pruebas de presentación usan fakes de los
+         contratos y no deben poder construir adaptadores reales. -->
+    <ProjectReference Include="..\..\src\Lector.Presentation\Lector.Presentation.csproj" />
     <!-- Las pruebas usan modelos y enums de Shared directamente. -->
     <ProjectReference Include="..\..\src\Lector.Shared\Lector.Shared.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <!-- Puente de pruebas para la capa de aplicación:
-         Lector.App solo declara TFM de plataforma (net10.0-android / net10.0-windows),
-         así que un proyecto net10.0 no puede referenciarlo con ProjectReference.
-         Los paquetes MAUI 10.0.110 sí exponen activos net10.0 (Controls.Core y
-         Essentials), por lo que el ViewModel se compila enlazando su fuente y
-         referenciando esos mismos paquetes, sin workloads ni emulador. -->
-    <PackageReference Include="Microsoft.Maui.Controls.Core" Version="10.0.110" />
-    <PackageReference Include="Microsoft.Maui.Essentials" Version="10.0.110" />
-  </ItemGroup>
-  <ItemGroup>
-    <Compile Include="..\..\src\Lector.App\ViewModels\MainViewModel.cs" Link="App\MainViewModel.cs" />
   </ItemGroup>
 </Project>

@@ -1,4 +1,4 @@
-using Lector.App.ViewModels;
+using Lector.Presentation.ViewModels;
 using Lector.Core.Abstractions;
 using Lector.Core.CodeAnalysis;
 using Lector.Core.Configuration;
@@ -21,6 +21,10 @@ internal sealed class FakePreferences : IPreferencesStore
     public Exception? SetError { get; set; }
     public TaskCompletionSource? SetGate { get; set; }
 
+    /// <summary>Puertas por escritura en orden de llamada: permite retener la
+    /// primera escritura y liberar las demás en el orden que la prueba elija.</summary>
+    public Queue<TaskCompletionSource> SetGates { get; } = new();
+
     /// <summary>Última escritura solicitada: permite esperar su finalización real.</summary>
     public Task? LastWrite { get; private set; }
 
@@ -38,13 +42,14 @@ internal sealed class FakePreferences : IPreferencesStore
         // en el ViewModel y la prueba no debe esperar a una tarea desechada.
         Writes.Add((key, value));
         _values[key] = value;
-        LastWrite = CompleteWriteAsync(ct);
+        var gate = SetGate ?? (SetGates.Count > 0 ? SetGates.Dequeue() : null);
+        LastWrite = CompleteWriteAsync(gate, ct);
         return LastWrite;
     }
 
-    private async Task CompleteWriteAsync(CancellationToken ct)
+    private async Task CompleteWriteAsync(TaskCompletionSource? gate, CancellationToken ct)
     {
-        if (SetGate is not null) await SetGate.Task.WaitAsync(ct);
+        if (gate is not null) await gate.Task.WaitAsync(ct);
         if (SetError is not null) throw SetError;
     }
 
@@ -58,12 +63,15 @@ internal sealed class FakePlayback : ISpeechPlaybackEngine
         new(PlaybackState.Idle, 0, 0, 0, null);
 
     public List<PlaybackRequest> PlayRequests { get; } = new();
+    public List<int> SkipDeltas { get; } = new();
+    public List<int> ParagraphSkipDeltas { get; } = new();
     public int PauseCalls { get; private set; }
     public int ResumeCalls { get; private set; }
     public int StopCalls { get; private set; }
 
     public Exception? PlayError { get; set; }
     public TaskCompletionSource? PlayGate { get; set; }
+    public TaskCompletionSource? SkipGate { get; set; }
 
     public async Task PlayAsync(PlaybackRequest request, CancellationToken ct = default)
     {
@@ -94,13 +102,32 @@ internal sealed class FakePlayback : ISpeechPlaybackEngine
         return Task.CompletedTask;
     }
 
+    public async Task SkipAsync(int fragmentDelta, CancellationToken ct = default)
+    {
+        SkipDeltas.Add(fragmentDelta);
+        if (SkipGate is not null)
+            await SkipGate.Task.WaitAsync(ct);
+    }
+
+    public async Task SkipParagraphAsync(int paragraphDelta, CancellationToken ct = default)
+    {
+        ParagraphSkipDeltas.Add(paragraphDelta);
+        if (SkipGate is not null)
+            await SkipGate.Task.WaitAsync(ct);
+    }
+
     public event EventHandler<PlaybackStatus>? StatusChanged;
     public event EventHandler<SpeechError>? ErrorOccurred;
 
     public void RaiseStatus(PlaybackStatus status)
     {
-        CurrentStatus = status;
-        State = status.State;
+        // Un estado de una sesión anterior no cambia el estado vigente del motor
+        // simulado; el evento sí se entrega para probar el filtro de la interfaz.
+        if (status.SessionGeneration >= CurrentStatus.SessionGeneration)
+        {
+            CurrentStatus = status;
+            State = status.State;
+        }
         StatusChanged?.Invoke(this, status);
     }
 
@@ -238,6 +265,32 @@ internal sealed class FakeProfiles : IVoiceProfileStore
     }
 }
 
+internal sealed class FakeHistory : IReadingHistoryStore
+{
+    public List<ReadingHistoryEntry> Entries { get; } = new();
+    public int AddCalls { get; private set; }
+
+    public IReadOnlyList<ReadingHistoryEntry> GetRecent(int limit = 50) =>
+        Entries.OrderByDescending(e => e.AddedAtUtcTicks).Take(limit).ToArray();
+
+    public void Add(ReadingHistoryEntry entry)
+    {
+        AddCalls++;
+        Entries.RemoveAll(e => e.SourcePath == entry.SourcePath);
+        Entries.Add(entry);
+    }
+
+    public bool Delete(string entryId)
+    {
+        var index = Entries.FindIndex(e => e.Id == entryId);
+        if (index < 0) return false;
+        Entries.RemoveAt(index);
+        return true;
+    }
+
+    public void Clear() => Entries.Clear();
+}
+
 internal sealed class FakeTextProcessor : ITextProcessor
 {
     public List<TextProcessingOptions?> SeenOptions { get; } = new();
@@ -284,6 +337,7 @@ internal sealed class Harness
     public FakeCatalog Catalog { get; } = new();
     public FakeDocuments Documents { get; } = new();
     public FakeProfiles Profiles { get; } = new();
+    public FakeHistory History { get; } = new();
     public FakeTextProcessor TextProcessor { get; } = new();
     public FakeCodeEngine CodeEngine { get; } = new();
 
@@ -299,7 +353,8 @@ internal sealed class Harness
         pickFile: () => PickFile(),
         // Sin bucle de UI en las pruebas: todo se ejecuta en el hilo actual.
         dispatch: action => action(),
-        isMainThread: () => true);
+        isMainThread: () => true,
+        history: History);
 }
 
 internal static class VoiceFactory

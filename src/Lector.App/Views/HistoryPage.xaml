@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Página «Historial» (ruta Shell historial): documentos importados recientes.
+     Cada entrada guarda su ruta de origen; «Abrir» lo reimporta en el editor. -->
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:views="clr-namespace:Lector.App.Views"
+             xmlns:models="clr-namespace:Lector.Shared.Models;assembly=Lector.Shared"
+             x:Class="Lector.App.Views.HistoryPage"
+             Title="Historial"
+             BackgroundColor="{AppThemeBinding Light={StaticResource AppBackground}, Dark={StaticResource AppBackgroundDark}}">
+
+    <ContentPage.Resources>
+        <views:InverseBoolConverter x:Key="InverseBool" />
+        <views:HistoryDateConverter x:Key="HistoryDate" />
+    </ContentPage.Resources>
+
+    <Grid RowDefinitions="Auto,*">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Padding="16,12,16,8" ColumnSpacing="10">
+            <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
+                <Label Text="Documentos recientes" FontSize="17" FontAttributes="Bold"
+                       TextColor="{AppThemeBinding Light={StaticResource TextPrimary}, Dark={StaticResource TextPrimaryDark}}" />
+                <Label Text="{Binding HistoryStatus}" Style="{StaticResource HelperText}" />
+            </VerticalStackLayout>
+            <Button Grid.Column="1" Text="Limpiar todo" Style="{StaticResource GhostButton}"
+                    VerticalOptions="Center" IsVisible="{Binding HasHistory}"
+                    Clicked="OnClearHistoryClicked"
+                    AutomationProperties.Name="Limpiar todo el historial" />
+        </Grid>
+
+        <Label Grid.Row="1" Text="Aún no hay documentos en el historial. Los que importes aparecerán aquí."
+               Style="{StaticResource HelperText}" HorizontalTextAlignment="Center"
+               VerticalTextAlignment="Center" Padding="32,0"
+               IsVisible="{Binding HasHistory, Converter={StaticResource InverseBool}}" />
+
+        <CollectionView Grid.Row="1" ItemsSource="{Binding HistoryEntries}">
+            <CollectionView.ItemTemplate>
+                <DataTemplate x:DataType="models:ReadingHistoryEntry">
+                    <Border Style="{StaticResource Card}" Margin="16,4" Padding="14,10">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                            <VerticalStackLayout Grid.Column="0" Spacing="1" VerticalOptions="Center">
+                                <Label Text="{Binding Title}" FontAttributes="Bold"
+                                       TextColor="{AppThemeBinding Light={StaticResource TextPrimary}, Dark={StaticResource TextPrimaryDark}}"
+                                       LineBreakMode="TailTruncation" />
+                                <Label Text="{Binding SourcePath}" Style="{StaticResource HelperText}"
+                                       LineBreakMode="TailTruncation" />
+                                <Label Style="{StaticResource HelperText}">
+                                    <Label.FormattedText>
+                                        <FormattedString>
+                                            <Span Text="{Binding Format}" />
+                                            <Span Text=" · " />
+                                            <Span Text="{Binding AddedAtUtcTicks, Converter={StaticResource HistoryDate}}" />
+                                        </FormattedString>
+                                    </Label.FormattedText>
+                                </Label>
+                            </VerticalStackLayout>
+                            <Button Grid.Column="1" Text="Abrir" Style="{StaticResource SecondaryButton}"
+                                    Padding="14,8" VerticalOptions="Center"
+                                    Clicked="OnOpenClicked"
+                                    AutomationProperties.Name="Abrir este documento" />
+                            <Button Grid.Column="2" Text="Eliminar" Style="{StaticResource GhostButton}"
+                                    Padding="12,8" VerticalOptions="Center"
+                                    Clicked="OnDeleteClicked"
+                                    AutomationProperties.Name="Eliminar del historial" />
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+            </CollectionView.ItemTemplate>
+        </CollectionView>
+    </Grid>
+</ContentPage>

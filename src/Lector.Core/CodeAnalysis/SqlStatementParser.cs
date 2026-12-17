@@ -5,11 +5,13 @@ internal static class SqlStatementParser
 {
     /// <summary>
     /// Reconoce sentencias SQL. 'WITH' solo inicia SQL cuando va seguido de otra
-    /// sentencia SQL (WITH cte AS (...)); en Python abre un bloque.
+    /// sentencia SQL (WITH cte AS (...)); en Python abre un bloque. Es la ÚNICA
+    /// definición de esta decisión: ControlFlowParser delega aquí.
     /// </summary>
     internal static ParsedStatement? TrySql(CodeStatementSpan span, IReadOnlyList<CodeToken> tokens,
         string? language)
     {
+        if (tokens.Count == 0) return null;
         var first = tokens[0];
         if (first.IsWord("with"))
         {

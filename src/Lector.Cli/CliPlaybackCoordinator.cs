@@ -26,8 +26,21 @@ public sealed class CliPlaybackCoordinator
 
             var task = Task.Run(operation);
             _current = task;
+            // Al terminar sin fallo se limpia el campo. Si la operación FALLÓ, en
+            // cambio, la tarea se RETIENE en _current (con IsCompleted ya true,
+            // así IsBusy es false y puede arrancarse otra): quien llame después
+            // a WaitAsync recibe la excepción real en vez de un Task completado
+            // en silencio, y leer .Exception aquí evita además que la excepción
+            // quede sin observar si nadie llega a esperar. Antes Clear borraba
+            // también la tarea fallida y el fallo desaparecía.
             _ = task.ContinueWith(
-                completed => Clear(completed),
+                completed =>
+                {
+                    if (completed.IsFaulted)
+                        _ = completed.Exception;
+                    else
+                        Clear(completed);
+                },
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
@@ -35,6 +48,10 @@ public sealed class CliPlaybackCoordinator
         }
     }
 
+    /// <summary>
+    /// Espera a la operación en curso (o a la última fallida retenida, si aún no
+    /// se ha arrancado otra): si falló, la excepción se propaga al llamador.
+    /// </summary>
     public Task WaitAsync()
     {
         lock (_sync) return _current ?? Task.CompletedTask;

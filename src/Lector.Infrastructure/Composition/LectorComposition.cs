@@ -22,11 +22,15 @@ public static class LectorComposition
         return new ReadingCoordinator(new TextProcessor(), new CodeReadingEngine(), playback);
     }
 
-    public static VoiceCatalogAdapter CreateVoiceCatalog(LocalStore store, ISpeechEngine? engine = null)
+    public static VoiceCatalogAdapter CreateVoiceCatalog(LocalStore store, ISpeechEngine? engine = null,
+        ISpeechEngineCoordinator? coordinator = null, IDiagnosticsSink? diagnostics = null)
     {
         ArgumentNullException.ThrowIfNull(store);
 
-        var catalog = new VoiceCatalogAdapter(new VoiceManager(store));
+        // La misma instancia que usa el reproductor: sin compartirla, la compuerta
+        // del catálogo y la de la lectura serían independientes y no coordinarían.
+        var catalog = new VoiceCatalogAdapter(new VoiceManager(store, coordinator: coordinator,
+            diagnostics: diagnostics));
         if (engine is not null)
             catalog.RegisterEngines(new[] { engine });
         catalog.EnsureHasEngines();
@@ -35,18 +39,19 @@ public static class LectorComposition
 
     /// <summary>Grafo completo de la consola: almacén, voces, lectura e importación.</summary>
     public static LectorServices Create(string databasePath, ISpeechEngine engine,
-        ISpeechPlaybackEngine playback)
+        ISpeechPlaybackEngine playback, ISpeechEngineCoordinator? coordinator = null,
+        IDiagnosticsSink? diagnostics = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(playback);
 
-        var store = new LocalStore(databasePath);
+        var store = new LocalStore(databasePath, diagnostics);
         try
         {
-            var catalog = CreateVoiceCatalog(store, engine);
+            var catalog = CreateVoiceCatalog(store, engine, coordinator, diagnostics);
             return new LectorServices(store, catalog, CreateReadingCoordinator(playback),
-                new DocumentImportAdapter());
+                new DocumentImportAdapter(diagnostics));
         }
         catch
         {

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Página «Modo de código» (ruta Shell codigo): interruptores principales y
+     lectura inteligente avanzada. Comparte plantillas y ViewModel con Leer. -->
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             x:Class="Lector.App.Views.CodeModePage"
+             Title="Modo de código"
+             BackgroundColor="{AppThemeBinding Light={StaticResource AppBackground}, Dark={StaticResource AppBackgroundDark}}">
+    <ScrollView Padding="16">
+        <VerticalStackLayout Spacing="14" MaximumWidthRequest="900" HorizontalOptions="Center">
+            <ContentView x:Name="ModesSlot" />
+            <ContentView x:Name="AdvancedSlot" />
+        </VerticalStackLayout>
+    </ScrollView>
+</ContentPage>

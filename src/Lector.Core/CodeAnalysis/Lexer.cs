@@ -133,6 +133,74 @@ internal sealed class LexerProfile
     };
 }
 
+/// <summary>
+/// Única fuente de palabras reservadas del análisis: el lexer clasifica con
+/// <see cref="All"/> y el detector construye su evidencia por familia desde
+/// estos subconjuntos, sin repetir diccionarios. Las palabras de evidencia
+/// que NO son reservadas (p. ej. «cout» en C++ o «color» en CSS) viven solo
+/// en <see cref="LanguageDetector"/>: no son palabras clave de ningún lenguaje.
+/// </summary>
+internal static class KeywordTable
+{
+    private static HashSet<string> Words(params string[] values) =>
+        new(values, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Reservadas comunes a varias familias o atribuidas a ninguna en concreto.</summary>
+    internal static readonly HashSet<string> Generic = Words(
+        "if", "else", "for", "foreach", "while", "do", "switch", "case", "break", "continue",
+        "record", "try", "throw", "as", "in", "of", "is", "not", "and", "or",
+        "object", "auto", "null", "this", "super", "by");
+
+    internal static readonly HashSet<string> Python = Words(
+        "def", "class", "import", "from", "elif", "yield", "self", "None", "true", "false",
+        "async", "await", "with", "raise", "except");
+
+    internal static readonly HashSet<string> CSharp = Words(
+        "using", "namespace", "interface", "struct", "public", "private", "protected", "static",
+        "void", "var", "string", "int", "bool", "new", "readonly", "async", "await", "catch", "finally");
+
+    internal static readonly HashSet<string> Java = Words(
+        "public", "private", "protected", "interface", "static", "void", "final", "package",
+        "import", "extends", "implements", "new", "catch", "finally");
+
+    internal static readonly HashSet<string> JavaScript = Words(
+        "const", "let", "var", "function", "export", "default", "import", "class", "async",
+        "await", "new", "undefined");
+
+    internal static readonly HashSet<string> TypeScript = Words(
+        "interface", "type", "enum", "readonly", "implements", "extends", "private",
+        "protected", "namespace");
+
+    internal static readonly HashSet<string> CLike = Words(
+        "include", "int", "char", "void", "struct", "const", "typedef", "return", "double",
+        "float", "long");
+
+    internal static readonly HashSet<string> Cpp = Words(
+        "template", "class", "namespace", "string", "bool");
+
+    internal static readonly HashSet<string> Sql = Words(
+        "select", "from", "where", "insert", "values", "update", "set", "delete", "create",
+        "table", "join", "group", "order");
+
+    internal static readonly HashSet<string> Php = Words(
+        "echo", "function", "class", "public", "private", "protected", "namespace", "include",
+        "require");
+
+    internal static readonly HashSet<string> Bash = Words(
+        "echo", "export", "fi", "then", "done", "set");
+
+    /// <summary>Unión de todas las familias: conjunto que usa el lexer para marcar Keyword.</summary>
+    internal static readonly HashSet<string> All = BuildAll();
+
+    private static HashSet<string> BuildAll()
+    {
+        var all = new HashSet<string>(Generic, StringComparer.OrdinalIgnoreCase);
+        foreach (var family in new[] { Python, CSharp, Java, JavaScript, TypeScript, CLike, Cpp, Sql, Php, Bash })
+            all.UnionWith(family);
+        return all;
+    }
+}
+
 /// <summary>Instrucción lógica resultante de agrupar tokens por líneas y equilibrio de paréntesis.</summary>
 internal sealed record CodeStatementSpan(
     int Line,
@@ -147,20 +215,14 @@ internal sealed record CodeStatementSpan(
 /// </summary>
 internal static class SourceLexer
 {
-    private static readonly HashSet<string> ReservedWords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "if", "else", "elif", "for", "foreach", "while", "do", "switch", "case", "default",
-        "break", "continue", "return", "yield", "def", "class", "interface", "struct", "enum",
-        "record", "function",
-        "import", "from", "using", "include", "require", "package", "try", "catch", "except",
-        "finally", "throw", "raise", "with", "as", "in", "of", "is", "not", "and", "or", "new",
-        "delete", "public", "private", "protected", "static", "const", "let", "var", "final",
-        "void", "int", "string", "bool", "double", "float", "long", "char", "object", "auto",
-        "null", "None", "true", "false", "undefined", "async", "await", "this", "self", "super",
-        "extends", "implements", "namespace", "template", "typedef", "select", "insert", "update",
-        "set", "values", "create", "table", "where", "join", "group", "order", "by", "echo",
-        "then", "fi", "done", "export", "type", "readonly"
-    };
+    // Las palabras reservadas viven en KeywordTable (fuente única compartida
+    // con LanguageDetector). Aquí solo se consulta el conjunto completado.
+
+    /// <summary>Inicio de identificador/palabra: letra Unicode o '_'. Regla única del lexer y del detector.</summary>
+    internal static bool IsIdentifierStart(char c) => char.IsLetter(c) || c == '_';
+
+    /// <summary>Continuación de identificador/palabra: letra o dígito Unicode o '_'.</summary>
+    internal static bool IsIdentifierPart(char c) => char.IsLetterOrDigit(c) || c == '_';
 
     // Ordenado por longitud: el operador más largo gana siempre.
     private static readonly string[] Operators =
@@ -174,7 +236,13 @@ internal static class SourceLexer
 
     public static List<CodeToken> Tokenize(string source, string? languageId)
     {
-        var profile = LexerProfile.For(languageId);
+        ArgumentNullException.ThrowIfNull(source);
+        // Normalización ÚNICA al entrar: los perfiles y las comparaciones de
+        // abajo trabajan siempre con ids canónicos ('C#'/'cs' → 'csharp').
+        // Antes el identificador '@x' solo se reconocía con el literal
+        // "csharp" sin normalizar y se partía en '@' + nombre con alias.
+        var normalizedLanguage = LanguageDetector.NormalizeLanguageId(languageId);
+        var profile = LexerProfile.For(normalizedLanguage);
         var tokens = new List<CodeToken>();
         var line = 1;
         var i = 0;
@@ -227,10 +295,10 @@ internal static class SourceLexer
 
             // Variable de shell/PHP: $nombre se mantiene como un solo identificador.
             if (profile.DollarVariables && c == '$' && i + 1 < source.Length &&
-                (char.IsLetter(source[i + 1]) || source[i + 1] == '_'))
+                IsIdentifierStart(source[i + 1]))
             {
                 i += 2;
-                while (i < source.Length && (char.IsLetterOrDigit(source[i]) || source[i] == '_')) i++;
+                while (i < source.Length && IsIdentifierPart(source[i])) i++;
                 tokens.Add(new CodeToken(CodeTokenKind.Identifier, source[startToken..i], line, startToken, i));
                 continue;
             }
@@ -245,13 +313,13 @@ internal static class SourceLexer
                 continue;
             }
 
-            if (char.IsLetter(c) || c == '_' || (languageId == "csharp" && c == '@' && i + 1 < source.Length &&
-                (char.IsLetter(source[i + 1]) || source[i + 1] == '_')))
+            if (IsIdentifierStart(c) || (normalizedLanguage == "csharp" && c == '@' && i + 1 < source.Length &&
+                IsIdentifierStart(source[i + 1])))
             {
                 i++;
-                while (i < source.Length && (char.IsLetterOrDigit(source[i]) || source[i] == '_')) i++;
+                while (i < source.Length && IsIdentifierPart(source[i])) i++;
                 var word = source[startToken..i];
-                var kind = ReservedWords.Contains(word) ? CodeTokenKind.Keyword : CodeTokenKind.Identifier;
+                var kind = KeywordTable.All.Contains(word) ? CodeTokenKind.Keyword : CodeTokenKind.Identifier;
                 tokens.Add(new CodeToken(kind, word, line, startToken, i));
                 continue;
             }
@@ -383,12 +451,20 @@ internal static class SourceLexer
         return (source[start..i], i);
     }
 
-    private static bool IsPrefixedString(string source, int index, LexerProfile profile)
+    /// <summary>Longitud del prefijo de cadena (f, r, $, @…) en <paramref name="index"/>.</summary>
+    private static int StringPrefixLength(string source, int index)
     {
         var i = index;
-        while (i < source.Length && CodeVocabulary.StringPrefixCharacters.IndexOf(source[i]) >= 0) i++;
-        if (i == index || i >= source.Length) return false;
-        return IsQuote(source[i], profile.Quotes);
+        while (i < source.Length && CodeVocabulary.StringPrefixCharacters.Contains(source[i])) i++;
+        return i - index;
+    }
+
+    private static bool IsPrefixedString(string source, int index, LexerProfile profile)
+    {
+        var length = StringPrefixLength(source, index);
+        var quoteIndex = index + length;
+        if (length == 0 || quoteIndex >= source.Length) return false;
+        return IsQuote(source[quoteIndex], profile.Quotes);
     }
 
     // Tope de anidación de interpolaciones. Sin él, `${`${`${…` recurre
@@ -400,8 +476,7 @@ internal static class SourceLexer
         LexerProfile profile, int depth = 0)
     {
         var i = start;
-        var prefixEnd = i;
-        while (prefixEnd < source.Length && CodeVocabulary.StringPrefixCharacters.IndexOf(source[prefixEnd]) >= 0) prefixEnd++;
+        var prefixEnd = start + StringPrefixLength(source, start);
         var prefix = source[start..prefixEnd];
         // '@' (C#) y 'r' (Python) desactivan las secuencias de escape.
         var verbatim = prefix.Contains('@');

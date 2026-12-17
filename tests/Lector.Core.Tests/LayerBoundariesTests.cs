@@ -71,6 +71,39 @@ public class LayerBoundariesTests
     }
 
     [Fact]
+    public void Presentation_DeclaresNoPackagesAndDoesNotReferenceMaui()
+    {
+        var root = FindRepositoryRoot();
+        var projectDir = Path.Combine(root, "src", "Lector.Presentation");
+        var csproj = Path.Combine(projectDir, "Lector.Presentation.csproj");
+
+        Assert.Empty(ReadPackageReferences(csproj));
+
+        var violations = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(projectDir, "*.*", SearchOption.AllDirectories)
+            .Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            .Where(path => !path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                .Any(part => part is "bin" or "obj")))
+        {
+            var lineNumber = 0;
+            foreach (var line in File.ReadLines(file))
+            {
+                lineNumber++;
+                var trimmed = line.TrimStart();
+                if (trimmed.StartsWith("//", StringComparison.Ordinal)) continue;
+                if (trimmed.Contains("Microsoft.Maui", StringComparison.Ordinal) ||
+                    trimmed.Contains("using Microsoft.Maui", StringComparison.Ordinal))
+                    violations.Add($"{Path.GetRelativePath(root, file)}:{lineNumber}: {trimmed}");
+            }
+        }
+
+        Assert.True(violations.Count == 0,
+            "Lector.Presentation debe permanecer independiente de MAUI:\n" + string.Join('\n', violations));
+    }
+
+    [Fact]
     public void SourceProjects_FollowTheLayerDirection()
     {
         var root = FindRepositoryRoot();
@@ -80,10 +113,14 @@ public class LayerBoundariesTests
             ReadProjectReferences(Path.Combine(root, "src", "Lector.Core", "Lector.Core.csproj")));
         Assert.Equal(new[] { "Lector.Core", "Lector.Shared" },
             ReadProjectReferences(Path.Combine(root, "src", "Lector.Infrastructure", "Lector.Infrastructure.csproj")));
+        // Presentación depende solo de contratos/modelos; no conoce adaptadores ni hosts.
+        Assert.Equal(new[] { "Lector.Core", "Lector.Shared" },
+            ReadProjectReferences(Path.Combine(root, "src", "Lector.Presentation", "Lector.Presentation.csproj")));
 
         var app = ReadProjectReferences(Path.Combine(root, "src", "Lector.App", "Lector.App.csproj"));
         Assert.Contains("Lector.Core", app);
         Assert.Contains("Lector.Infrastructure", app);
+        Assert.Contains("Lector.Presentation", app);
         Assert.Contains("Lector.Shared", app);
         Assert.DoesNotContain("Lector.Cli", app);
 
@@ -92,6 +129,7 @@ public class LayerBoundariesTests
         Assert.Contains("Lector.Infrastructure", cli);
         Assert.Contains("Lector.Shared", cli);
         Assert.DoesNotContain("Lector.App", cli);
+        Assert.DoesNotContain("Lector.Presentation", cli);
     }
 
     [Fact]
@@ -117,8 +155,10 @@ public class LayerBoundariesTests
         var app = ReadProjectReferences(
             Path.Combine(root, "tests", "Lector.App.Tests", "Lector.App.Tests.csproj"));
         Assert.Contains("Lector.Core", app);
-        Assert.Contains("Lector.Infrastructure", app);
+        Assert.Contains("Lector.Presentation", app);
         Assert.Contains("Lector.Shared", app);
+        // Las pruebas de presentación no construyen adaptadores reales.
+        Assert.DoesNotContain("Lector.Infrastructure", app);
     }
 
     /// <summary>Sube desde el directorio de la suite hasta la solución.</summary>

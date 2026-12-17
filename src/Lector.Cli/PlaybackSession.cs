@@ -32,13 +32,26 @@ public sealed class PlaybackSession
         // Solo se acepta un estado terminal después de haber visto el arranque real.
         // Los eventos pueden llegar desde hilos distintos: 'started' se protege con candado.
         var started = false;
+        var seenGeneration = 0L;
         var stateGate = new object();
         EventHandler<PlaybackStatus>? handler = null;
         handler = (_, status) =>
         {
             lock (stateGate)
             {
-                if (status.State is PlaybackState.Initializing or PlaybackState.Preparing or PlaybackState.Playing)
+                // Un estado con generación menor que la máxima observada pertenece
+                // a una sesión anterior que terminó tarde: hay que ignorarlo sobre
+                // todo si ya empezó la sesión nueva (started no basta para eso).
+                if (status.SessionGeneration < seenGeneration)
+                    return;
+                if (status.SessionGeneration > seenGeneration)
+                    seenGeneration = status.SessionGeneration;
+                // Buffering/Paused también son arranque real de ESTA sesión: un
+                // motor que muestra Buffering antes del primer Playing (síntesis
+                // lenta) no debe dejar la sesión esperando un terminal que su
+                // guarda `started` descartaría hasta el timeout.
+                if (status.State is PlaybackState.Initializing or PlaybackState.Preparing
+                    or PlaybackState.Buffering or PlaybackState.Playing or PlaybackState.Paused)
                     started = true;
                 // Failed y Error son el mismo error terminal (ver PlaybackStateMachine.IsFailure).
                 if (!started || !(status.State is PlaybackState.Completed or PlaybackState.Stopped
@@ -85,7 +98,9 @@ public sealed class PlaybackSession
         catch (TimeoutException)
         {
             // No dejar audio sonando mientras el prompt vuelve a aceptar comandos.
-            await _playback.StopAsync().ConfigureAwait(false);
+            // La detención no debe heredar la cancelación del llamador: es la
+            // limpieza del timeout y tiene que completarse aunque ct esté cancelado.
+            await _playback.StopAsync(CancellationToken.None).ConfigureAwait(false);
             _output.WriteLine("[lectura detenida: se superó el tiempo máximo]");
             return PlaybackState.Stopped;
         }

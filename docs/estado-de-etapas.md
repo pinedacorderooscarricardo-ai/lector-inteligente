@@ -4,7 +4,7 @@
 Auditoría inicial: [`auditoria-tecnica-inicial.md`](auditoria-tecnica-inicial.md).
 Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 
-## Evidencia vigente (2026-12-08)
+## Evidencia base (2026-12-08)
 
 | Comando | Resultado |
 |---|---|
@@ -25,7 +25,8 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 
 Una ejecución aislada dio un fallo intermitente (257/258) que no se reprodujo en
 diez repeticiones; la verificación del 2026-12-08 pasó 441/441 (instantánea
-histórica: la tabla superior es el estado vigente). El detalle del estado de seguridad está en
+histórica: la tabla superior es la instantánea del 2026-12-08; las actualizaciones
+posteriores están debajo). El detalle del estado de seguridad está en
 [`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md); el de la revisión y las correcciones
 de 2026-11-28, en
 [`informes/revision-codigo-2026-11-28.md`](informes/revision-codigo-2026-11-28.md).
@@ -100,7 +101,7 @@ del informe integral):
 La UI de `Lector.App` se rehízo siguiendo la imagen `WhatsApp Image 2026-12-10 at
 6.18.58 PM.jpeg` (archivo sin versionar en la raíz): paleta roja granate/dorada/crema,
 barra lateral roja, cabecera del documento, paneles «Modos de lectura» y «Voz y
-reproducción» y reproductor inferior. En ventana ancha (≥900 px) se reproduce ese
+reproducción» y reproductor inferior. En ventana ancha (≥1120 px) se reproduce ese
 layout; en estrecha (móvil) las mismas secciones —plantillas `DataTemplate` compartidas
 con el mismo `BindingContext`— se apilan en columna desplazable. Nuevas propiedades del
 ViewModel: `DocumentHeaderTitle/Meta` (archivo importado sin editar, con tamaño y formato),
@@ -119,6 +120,126 @@ siguen siendo 465/151/25, total 727/727. La captura visual de la app en ejecuci�
 pendiente: este equipo no tiene registrado el Windows App Runtime 1.8 a nivel de máquina
 (`0x80040154` al arrancar; los MSIX por usuario se instalaron, pero el DDLM exige licencia
 de desarrollador/elevación), la misma limitación de ejecución ya documentada en el README.
+
+## Actualización de arquitectura (2026-12-13)
+
+Revisión de la estructura de proyectos, raíces de composición, contratos y guards.
+Informe completo: [`informes/auditoria-arquitectura-2026-12-13.md`](informes/auditoria-arquitectura-2026-12-13.md).
+
+| Área | Resultado |
+|---|---|
+| Presentación | Nueva `Lector.Presentation` (net10.0) con `MainViewModel`; `Lector.App` y `Lector.App.Tests` la referencian como ensamblado. Se eliminó el enlace de fuente y la duplicación de paquetes MAUI en las pruebas; las pruebas de presentación ya no referencian Infrastructure. |
+| Raíz de composición | `App` recibe `Func<AppShell>` en lugar de `IServiceProvider`: creación diferida sin localizador de servicios. |
+| Contratos | `VoiceManager.SelectAvailableAsync` usa el mismo orden (`requireVerified`, `persist`, `ct`) que `IVoiceCatalog`; el adaptador ya no reordena parámetros. |
+| Afinidad de hilo | `MainViewModel` ya no usa `ConfigureAwait(false)` en rutas que actualizan propiedades enlazadas. |
+| Dependencias | `Lector.Cli` usa `System.Speech` 10.0.15, la misma versión que la app. |
+| Guards y CI | `comprobar-capas.ps1` recorre también Presentation y su grafo; `verificar.ps1` y CI restauran/compilan el nuevo proyecto; `LayerBoundariesTests` valida sus referencias. |
+
+| Comprobación | Resultado |
+|---|---|
+| `dotnet build src/Lector.Presentation` con `-warnaserror` | ✅ 0 errores, 0 advertencias |
+| Compilación de CLI y de las cuatro suites con `-warnaserror` | ✅ 0 errores, 0 advertencias |
+| `dotnet test` (4 suites, `--no-build`) | ✅ **727/727** (465 Core + 151 Infrastructure + 25 CLI + 86 App) |
+| `Lector.App` Windows (`-warnaserror`) | ✅ 0 errores, 0 advertencias |
+| `Lector.App` Android (`-warnaserror`) | ⚠️ Reintento 2026-12-13 agotó 20 min en empaquetado sin errores; última compilación correcta registrada: 2026-12-11. |
+| `scripts/comprobar-capas.ps1` | ✅ UI, presentación, CLI y grafo de referencias |
+| Locks de los 9 proyectos (`--locked-mode`) | ✅ |
+
+## Actualización de deuda técnica (2026-12-14)
+
+Refactorización en 11 fases sobre la instantánea Git `132c9e4` (que conserva los cambios
+previos del árbol de trabajo). Informe completo con evidencia antes/después y deuda
+aceptada: [`informes/auditoria-deuda-tecnica-final.md`](informes/auditoria-deuda-tecnica-final.md).
+
+| Área | Resultado |
+|---|---|
+| `MainViewModel` | 1 161 → 935 líneas; lógica extraída a 5 coordinadores reales en `Lector.Presentation/Coordination`; 69 miembros públicos con nombres/firmas enlazables por XAML conservados (comandos vía `ICommand` propio). |
+| Presentación sin MAUI | `Lector.Presentation` sin `PackageReference` (antes 2 paquetes MAUI); lock 148 → 16 líneas; `App.Tests` sin paquetes MAUI (lock 246 → 114 líneas). Puertos `IClipboardService`, `IFilePickerService`, `IUiDispatcher`; implementaciones reales en `Lector.App/Platform` y factoría explícita en `MauiProgram`. |
+| `VoiceManager` | 646 → 222 líneas + 4 colaboradores (`VoiceEngineRegistry`, `VoiceVerificationService`, `VoiceCatalogReader`, `VoicePersistence`); fachada pública, caché de verificación y perfiles intactos. |
+| Pruebas y guards | 17 pruebas nuevas de coordinadores + 1 de pureza de presentación; guard `Assert-PresentationPurity` en `comprobar-capas.ps1`; total **755/755**. |
+| Analizadores | `.editorconfig` de estilo sin supresiones; pasada `AnalysisMode=Recommended` 30 → 16 en Shared/Core/Infrastructure/Presentation y 4 → 1 en CLI (17 corregidos, 17 restantes documentados). |
+
+| Comprobación | Resultado |
+|---|---|
+| `dotnet restore` bloqueado (9 proyectos con lock) | ✅ 9/9 sin NU1004 |
+| Builds Shared/Core/Infrastructure/Presentation/CLI y 4 suites con `-warnaserror` | ✅ 0 errores, 0 advertencias en los 9 |
+| `dotnet test` Core / Infrastructure / CLI / App | ✅ **466 + 161 + 25 + 103 = 755/755** |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 (incluye pureza de presentación sin MAUI) |
+| `Lector.App` Windows (`-warnaserror`) | ✅ 0 errores, 0 advertencias (2026-12-14) |
+| `Lector.App` Android (`-warnaserror`) | ⚠️ Reintento 2026-12-14: compiló hasta `Lector.App.dll` sin errores y se detuvo a los 5 min en el empaquetado; el intento 2026-12-13 agotó 20 min. Última compilación correcta registrada: 2026-12-11. |
+| Pruebas en dispositivo/emulador | ⚠️ Pendientes: sin dispositivo ni emulador; audio real y continuidad audible sin medir |
+
+## Actualización refactor profundo Prompts 2–4 (2026-12-15)
+
+Cinco agentes en paralelo con propiedad exclusiva de archivos e integración del
+coordinador. Informes: [`informes/refactor-mainviewmodel.md`](informes/refactor-mainviewmodel.md),
+[`informes/refactor-motor-audio.md`](informes/refactor-motor-audio.md) (incluye la mitad de
+plataformas) y [`informes/refactor-analizador-codigo.md`](informes/refactor-analizador-codigo.md)
+(incluye lexer/detector/parsers).
+
+| Área | Resultado |
+|---|---|
+| `MainViewModel` | 935 → 997 líneas (el crecimiento son guardas de concurrencia y cancelación documentadas; no entró lógica nueva al ViewModel). Los 5 coordinadores ya existían y se completaron, no se recrearon: criterio único de «sonando» en `PlaybackPresentationCoordinator`, rangos de clamp únicos en `ReaderSettingsCoordinator`, cancelación propagada desde `Dispose`, anti-reentrada en `ViewModelCommand`, guardados de preferencias serializados y resultados obsoletos descartados. Sin cambios en XAML ni en DI. |
+| Audio (Core/CLI) | Identidad de sesión única en `PlaybackSessionHandle` (generación + CTS + reserva con dueño único, liberación exactamente una vez); pipeline sin tareas abandonadas (`Task.WhenAny` + `WhenAll`); reintentos coherentes: permanentes (`ArgumentException`, `NotSupportedException`) sin reintentar y cancelación del llamador terminal también durante el backoff. Búfer verificado acotado: con el consumidor bloqueado la síntesis se estabiliza en `prefetch + 1 = 3` fragmentos. |
+| Audio (plataformas) | Primitivas `PlatformGate`, `SpeechStreamCopier` y `RotatingStopTokenSource` en `Lector.App/Speech`; carrera de `Stop()` en el fallback de `MauiSpeechEngine` corregida; `SapiSpeechEngine` con liberación segura y `DisposeAsync` acotado a 2 s. `VoiceManager` conserva su coordinación (sin segundo locking): solo `SelectDefaultAsync` deja de bloquear enumerando voces durante la lectura. |
+| Analizador (narradores) | `StatementNarrator.Narrate` 459 → 54 líneas (cinco manejadores por grupo: declaraciones, definiciones, flujo, asignaciones/llamadas/retornos, marcado); política única de pronunciación en `CodeVocabulary` (53/53 operadores y 32/32 palabras clave idénticos a `HEAD`). Comportamiento fijado palabra a palabra por caracterización previa (19/19) antes de refactorizar. |
+| Analizador (lexer/parsers) | Tabla única `KeywordTable` compartida por lexer y detector (equivalencia exacta sobre las 95 reservadas y la evidencia del detector). Dos correcciones demostradas con prueba: alias de idioma roto (`@miVariable` con `"C#"` producía `Other('@') + Identifier`) y `TryAssignment` cuadrático (140.759 ms → 12 ms con n=16000). `ParsedStatement` y la narración, intactos. |
+| Integración | `PlaybackStatus.SessionGeneration` aditivo emitido por ambos motores y filtrado en la CLI; contrato `ISpeechEngine` documentado (token honrado sobre la síntesis nativa, `Stop()` repetible); la CLI aflora el fallo retenido al detener/salir; `RestoreStateAsync` de Windows asigna ya bajo la compuerta. `SynthesisRetryTests.cs` quedó corrupto a NULs en el trabajo paralelo: restaurado desde `HEAD` y recreadas sus 3 pruebas del prompt de audio. |
+
+| Comprobación | Resultado |
+|---|---|
+| `dotnet restore` bloqueado (9 proyectos con lock) | ✅ 9/9 sin NU1004 |
+| Builds Shared/Core/Infrastructure/Presentation/CLI con `-warnaserror` | ✅ 0 errores, 0 advertencias |
+| `Lector.App` Windows (`-warnaserror`) | ✅ 0 errores, 0 advertencias (2026-12-15) |
+| `Lector.App` Android (`-warnaserror`) | ✅ 0 errores, 0 advertencias (2026-12-15; completa tras los intentos fallidos de 2026-12-13/14 anotados arriba) |
+| `dotnet test` Core / Infrastructure / CLI / App | ✅ **566 + 166 + 28 + 134 = 894/894** (antes 755; ninguna prueba eliminada) |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 (UI, pureza de presentación sin MAUI, CLI, grafo) |
+| Pruebas en dispositivo/emulador | ⚠️ Siguen pendientes: sin dispositivo; el audio real y los silencios entre fragmentos no se han medido |
+
+Nota de verificación: la primera corrida de `scripts/verificar.ps1` se detuvo en
+la suite del núcleo (565/566) por un timeout en una prueba nueva del integrador
+(el doble bloqueaba su primer `Speak` sin liberarlo); corregida la prueba, se
+reprobó en solitario (1/1) y se ejecutaron las cuatro suites completas y las
+guardas de capas con los resultados de la tabla. Como solo cambió código de
+prueba tras aquella corrida, los builds de producción se dan por válidos sin
+repetir los ~17 min de compilación MAUI (detalle en los informes).
+
+## Auditoría del motor de audio — PROMPT 09 (2026-12-16)
+
+Informe completo: [`informes/auditoria-motor-audio-2026-12-16.md`](informes/auditoria-motor-audio-2026-12-16.md).
+
+| Área | Resultado |
+|---|---|
+| SAPI (CLI) | Defaults neutros `1.0` (antes volumen/tono `0.0`), rechazo de `NaN`/infinito, `RestoreStateAsync` atómica bajo una sola compuerta y enumeración de voces serializada con selección/síntesis. |
+| Motor directo | Valida la petición antes de crear sesión o reservar el sintetizador; el texto vacío termina en `Idle` sin estados transitorios. |
+| Motor con búfer | Los fallos al liberar streams descartados del canal se reportan como `SpeechError` recuperable; el drenaje y la limpieza continúan. |
+| Adaptadores nativos | Android cierra su `MediaDataSource` en `finally`/error/liberación; Android y Windows cubren con `_stopVersion` la ventana entre la compuerta y las tareas de finalización; limpieza completa en `catch`/`DisposeAsync`. |
+| Limpieza CLI | `RunCleanupStepsAsync` ejecuta los cinco pasos aunque uno falle, reporta cada error y no sustituye el error original de `Main`. |
+| Pruebas nuevas | 9 en Core (validación del motor directo + reporte de liberación) y 6 en CLI (estado SAPI + secuencia de limpieza). |
+| `dotnet test` Core / Infrastructure / CLI / App | ✅ **580 + 169 + 34 + 141 = 924/924** (primera pasada, 2026-12-16; sin eliminar pruebas previas). |
+| Verificación posterior | ✅ **629 + 169 + 34 + 145 = 977/977** (segunda pasada tras PROMPT 11 y las 4 pruebas de retención; ver informe). |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 (UI, pureza de presentación, CLI y grafo). |
+| `Lector.App` Windows (`-warnaserror`) | ✅ 0 errores, 0 advertencias (2026-12-16). |
+| `Lector.App` Android (`-warnaserror`) | ✅ 0 errores, 0 advertencias (2026-12-16, primera y segunda pasada), tras limpiar artefactos Android corruptos por un reinicio del entorno; no fue un fallo de código. |
+| Pruebas en dispositivo/emulador | ⚠️ Siguen pendientes: sin `adb` ni dispositivo; audio real y silencios entre fragmentos sin medir. |
+
+## Pruebas de saltos y navegación de audio — PROMPT 11 (2026-12-16)
+
+Informe completo: [`informes/pruebas-saltos-navegacion-2026-12-16.md`](informes/pruebas-saltos-navegacion-2026-12-16.md).
+
+| Área | Resultado |
+|---|---|
+| Contrato de posición | `PlaybackStatus` expone párrafo, total de párrafos, rango de caracteres en `SpokenText` y tiempo dentro del fragmento; `LinguisticSegmenter` aporta párrafos comprimidos y `ParagraphNavigation` resuelve destinos con fallback seguro. |
+| Saltos por fragmento y párrafo | `SkipParagraphAsync` añadido a ambos motores; `SkipAsync` con recorte seguro en `long`; corregido `PlaybackCursor.Reset` que reiniciaba en el fragmento 0 tras un salto. |
+| Concurrencia y cola | Última solicitud válida gana; sesiones obsoletas no reproducen ni sobrescriben; cola antigua drenada/liberada; prefetch reinicia en destino; `Completed` sin duplicados ni pérdidas. |
+| Interfaz | `MainViewModel` filtra estados por `SessionGeneration`; botones de avance/retroceso, pausa, indicador y prueba de extremo a extremo con motor real y proveedores simulados. |
+| Corrección adicional | `SpeechPlaybackEngine` publica `Buffering` antes de arrancar productor/consumidor: con proveedor síncrono, `Buffering` sobrescribía `Playing` y la UI quedaba en «Cargando…». |
+| Pruebas nuevas | 49 (45 en Core: 19 navegación, 4 posición, 8 concurrencia, 4 cola, 10 límites; 4 en App de integración UI/motor), más kit determinista `SkipTestKit` y ajustes en fakes. |
+| `dotnet test` Core / App / CLI / Infrastructure | ✅ **625 + 145 + 34 + 169 = 973/973** (medido 2026-12-16; sin eliminar pruebas previas). |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 (UI, presentación, CLI y grafo). |
+| `Lector.App` Windows (`-warnaserror`) | ✅ 0 errores, 0 advertencias (2026-12-16; compilación correcta). |
+| `Lector.App` Android (`-warnaserror`) | ✅ 0 errores, 0 advertencias (2026-12-16; compilación correcta). |
+| Validación Android/Windows real | ⚠️ Pendiente: `adb devices` sin dispositivos y emulador Android no instalado; pruebas actuales simuladas (proveedores TTS/audio falsos), sin medición acústica ni ejecución con proveedores nativos reales. |
 
 ## Evidencia histórica (2026-11-28)
 

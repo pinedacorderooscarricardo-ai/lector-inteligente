@@ -17,6 +17,7 @@ public sealed class GenericCodeAnalyzer : ICodeAnalyzer
     public IReadOnlyList<CodeStatement> Analyze(string source, CodeReadingOptions options)
     {
         ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(options);
         var language = LanguageDetector.NormalizeLanguageId(options.Language)
             ?? LanguageDetector.Detect(source, options.FileName);
         var tokens = SourceLexer.Tokenize(source, language);

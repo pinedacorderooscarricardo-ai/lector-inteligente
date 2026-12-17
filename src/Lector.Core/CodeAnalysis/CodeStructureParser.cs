@@ -152,6 +152,12 @@ internal static class CodeStructureParser
                 IReadOnlyList<CodeToken> suiteTokens = inlineTokens;
                 while (true)
                 {
+                    // Cota defensiva: cada suite extraída consume al menos un
+                    // token (el cuerpo es un sufijo estrictamente menor), así
+                    // que jamás puede haber más suites que tokens. Si un
+                    // parser devolviera un cuerpo sin consumir, esto corta el
+                    // bucle en vez de ciclar para siempre con código malformado.
+                    if (inlineSuites.Count > codeTokens.Length) break;
                     ParsedStatement? suite;
                     if (indentation)
                     {
@@ -224,15 +230,7 @@ internal static class CodeStructureParser
         bodyTokens = Array.Empty<CodeToken>();
         if (!CodeVocabulary.BlockKinds.Contains(header.Kind) || codeTokens.Count == 0) return null;
 
-        var depth = 0;
-        var colon = -1;
-        for (var i = 0; i < codeTokens.Count; i++)
-        {
-            if (codeTokens[i].Is("(") || codeTokens[i].Is("[") || codeTokens[i].Is("{")) depth++;
-            else if (codeTokens[i].Is(")") || codeTokens[i].Is("]") || codeTokens[i].Is("}"))
-                depth = Math.Max(0, depth - 1);
-            else if (depth == 0 && codeTokens[i].Is(":")) { colon = i; break; }
-        }
+        var colon = TokenSpan.FirstTopLevelIndex(codeTokens, ":");
         if (colon <= 0 || colon >= codeTokens.Count - 1) return null;
 
         var inline = TokenSpan.Slice(codeTokens, colon + 1, codeTokens.Count);

@@ -29,8 +29,8 @@ internal static class ControlFlowParser
         {
             return new ParsedStatement(span.Line, span.Text, "foreach", tokens,
                 Name: TokenSpan.LastIdentifier(TokenSpan.Slice(tokens, 1, fallback)),
-                ValueTokens: TokenSpan.Slice(tokens, fallback + 1, tokens.Count)
-                    .TakeWhile(t => !t.Is(":")).ToArray());
+                ValueTokens: TokenSpan.TakeUntil(
+                    TokenSpan.Slice(tokens, fallback + 1, tokens.Count), ":"));
         }
 
         return new ParsedStatement(span.Line, span.Text, "fallback", tokens, WasFallback: true);
@@ -39,6 +39,7 @@ internal static class ControlFlowParser
     internal static ParsedStatement? TryControlFlow(CodeStatementSpan span,
         IReadOnlyList<CodeToken> tokens, string? language)
     {
+        if (tokens.Count == 0) return null;
         var first = tokens[0];
 
         // Condicionales (incluido 'else if': se comprueba antes que el 'else' simple).
@@ -91,7 +92,8 @@ internal static class ControlFlowParser
             if (inIndex > 1)
                 return new ParsedStatement(span.Line, span.Text, "foreach", tokens,
                     Name: TokenSpan.LastIdentifier(TokenSpan.Slice(tokens, 1, inIndex)),
-                    ValueTokens: TokenSpan.Slice(tokens, inIndex + 1, tokens.Count).TakeWhile(t => !t.Is(":")).ToArray());
+                    ValueTokens: TokenSpan.TakeUntil(
+                        TokenSpan.Slice(tokens, inIndex + 1, tokens.Count), ":"));
         }
 
         if (first.IsWord("while"))
@@ -103,15 +105,11 @@ internal static class ControlFlowParser
 
         if (first.IsWord("with"))
         {
-            // 'WITH cte AS (...) SELECT ...' es SQL (CTE), no el 'with' de Python:
-            // la evidencia SQL ('as' seguido de '(' o una sentencia directa) manda.
-            // Se comprueba aquí porque esta rama va antes que TrySql.
-            var asIndex = TokenSpan.FindIndex(tokens, t => t.IsWord("as"));
-            var isCte = asIndex > 1 && asIndex + 1 < tokens.Count && tokens[asIndex + 1].Is("(");
-            var directSql = tokens.Count > 1 && CodeVocabulary.SqlStarters.Contains(tokens[1].Text);
-            if (isCte || directSql)
-                return new ParsedStatement(span.Line, span.Text, "sql", tokens,
-                    SqlText: span.Text.Trim().TrimEnd(';'));
+            // 'WITH cte AS (...) SELECT ...' es SQL (CTE), no el 'with' de Python.
+            // La decisión vive SOLO en SqlStatementParser.TrySql (única fuente);
+            // esta rama va antes que TrySql en la clasificación, así que delega.
+            if (SqlStatementParser.TrySql(span, tokens, language) is { } sql)
+                return sql;
             return new ParsedStatement(span.Line, span.Text, "with", tokens,
                 ValueTokens: TokenSpan.ConditionTokens(tokens, 1));
         }
@@ -124,7 +122,7 @@ internal static class ControlFlowParser
             return new ParsedStatement(span.Line, span.Text, "try", tokens);
         if (first.IsWord("catch") || first.IsWord("except"))
             return new ParsedStatement(span.Line, span.Text, "catch", tokens,
-                ValueTokens: TokenSpan.Slice(tokens, 1, tokens.Count).TakeWhile(t => !t.Is("{") && !t.Is(":")).ToArray());
+                ValueTokens: TokenSpan.TakeUntil(TokenSpan.Slice(tokens, 1, tokens.Count), "{", ":"));
         if (first.IsWord("finally"))
             return new ParsedStatement(span.Line, span.Text, "finally", tokens);
         if (first.IsWord("throw") || first.IsWord("raise"))
@@ -134,7 +132,7 @@ internal static class ControlFlowParser
         // Retornos.
         if (first.IsWord("return") || first.IsWord("yield"))
             return new ParsedStatement(span.Line, span.Text, "return", tokens,
-                ValueTokens: TokenSpan.Slice(tokens, 1, tokens.Count).TakeWhile(t => !t.Is(";")).ToArray());
+                ValueTokens: TokenSpan.TakeUntil(TokenSpan.Slice(tokens, 1, tokens.Count), ";"));
 
         // Switch / case.
         if (first.IsWord("switch"))
@@ -142,7 +140,7 @@ internal static class ControlFlowParser
                 ValueTokens: TokenSpan.ConditionTokens(tokens, 1));
         if (first.IsWord("case"))
             return new ParsedStatement(span.Line, span.Text, "case", tokens,
-                ValueTokens: TokenSpan.Slice(tokens, 1, tokens.Count).TakeWhile(t => !t.Is(":")).ToArray());
+                ValueTokens: TokenSpan.TakeUntil(TokenSpan.Slice(tokens, 1, tokens.Count), ":"));
         if (first.IsWord("default") && tokens.Count > 1 && tokens[1].Is(":"))
             return new ParsedStatement(span.Line, span.Text, "case", tokens);
 

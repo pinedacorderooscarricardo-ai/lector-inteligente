@@ -24,6 +24,7 @@ LectorInteligente/
 │   │   ├── Speech/
 │   │   ├── Reading/
 │   │   └── Configuration/
+│   ├── Lector.Presentation/   ViewModels y coordinadores MVVM (net10.0, sin MAUI)
 │   ├── Lector.Infrastructure/ Adaptadores: SQLite, voces, documentos
 │   ├── Lector.Cli/            Consola sin conexión (SAPI de Windows)
 │   └── Lector.App/            Aplicación .NET MAUI (Android + Windows)
@@ -32,7 +33,7 @@ LectorInteligente/
 │   ├── Lector.Core.Tests/     Pruebas xUnit del núcleo
 │   ├── Lector.Infrastructure.Tests/  Pruebas de SQLite, voces y documentos
 │   ├── Lector.Cli.Tests/      Pruebas del parseo y del coordinator de consola
-│   └── Lector.App.Tests/      Pruebas del ViewModel de la app (fakes, sin UI real)
+│   └── Lector.App.Tests/      Pruebas de Lector.Presentation (fakes, sin UI real)
 └── docs/
     ├── arquitectura/          Decisiones arquitectónicas (ADR)
     └── entorno/               Análisis del entorno de desarrollo
@@ -40,7 +41,8 @@ LectorInteligente/
 
 ## Principios
 
-1. El núcleo no depende de la UI ni de la plataforma.
+1. El núcleo no depende de la UI ni de la plataforma; la presentación solo depende de
+   contratos y modelos, nunca de los adaptadores.
 2. El código del usuario nunca se ejecuta para narrarlo.
 3. Texto y código usan el mismo motor de reproducción.
 4. La segmentación no divide palabras ni introduce pausas artificiales.
@@ -56,17 +58,23 @@ JDK 17 y Android SDK 36 para compilar las aplicaciones.
 $env:PATH = "$env:LOCALAPPDATA\Microsoft\dotnet;$env:PATH"
 
 dotnet --version                 # 10.0.404 (verificado); TFM objetivo: net10.0
-dotnet build src/Lector.Core/Lector.Core.csproj          # ✅ verificado
-dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verificado
-dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado
-dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado
-dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Debug -warnaserror # ✅ verificado
-dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 465/465
-dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 151/151
-dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 25/25
-dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 86/86
-# Total: 727/727 (719 verificadas el 2026-12-10 + 8 de la interfaz de 2026-12-11;
-# ver docs/estado-de-etapas.md)
+dotnet restore src/Lector.Presentation/Lector.Presentation.csproj --locked-mode  # ✅ lock sin paquetes MAUI
+dotnet build src/Lector.Core/Lector.Core.csproj          # ✅ verificado 2026-12-15
+dotnet build src/Lector.Presentation/Lector.Presentation.csproj      # ✅ verificado 2026-12-15 (0 paquetes, sin MAUI)
+dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verificado 2026-12-15
+dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado 2026-12-15
+dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado 2026-12-16
+dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Debug -warnaserror # ✅ verificado 2026-12-16
+dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 635/635
+dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 178/178
+dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 34/34
+dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 145/145
+# Total: 992/992 (medido 2026-12-17 tras el endurecimiento de la persistencia;
+# sin eliminar ninguna prueba previa. Ver
+# docs/informes/auditoria-persistencia-2026-12-17.md,
+# docs/informes/pruebas-saltos-navegacion-2026-12-16.md,
+# docs/informes/auditoria-motor-audio-2026-12-16.md y los informes de las
+# refactorizaciones anteriores)
 ```
 
 Para Android, `scripts/verificar.ps1` configura automáticamente `JAVA_HOME`,
@@ -108,5 +116,8 @@ Las instrucciones de instalación del entorno están en
   Son requisitos de ejecución, no de compilación.
 
 El detalle de la auditoría vigente y sus correcciones está en
-[`SECURITY_AUDIT.md`](SECURITY_AUDIT.md); los informes fechados en
-[`docs/informes/`](docs/informes/) conservan el estado histórico de cada revisión.
+[`SECURITY_AUDIT.md`](SECURITY_AUDIT.md); el de la refactorización de deuda técnica
+(11 fases, evidencia antes/después y deuda aceptada) en
+[`docs/informes/auditoria-deuda-tecnica-final.md`](docs/informes/auditoria-deuda-tecnica-final.md);
+los informes fechados en [`docs/informes/`](docs/informes/) conservan el estado
+histórico de cada revisión.

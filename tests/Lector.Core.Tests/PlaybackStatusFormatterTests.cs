@@ -22,7 +22,7 @@ public class PlaybackStatusFormatterTests
         var idle = new PlaybackStatus(PlaybackState.Completed, 0, 0, 0, null);
         var playing = new PlaybackStatus(PlaybackState.Playing, 2, 5, 0.6, null);
 
-        Assert.Equal("Completed", PlaybackStatusFormatter.Compact(idle));
-        Assert.Equal("Playing — fragmento 3 de 5", PlaybackStatusFormatter.Compact(playing));
+        Assert.Equal("Lectura completada", PlaybackStatusFormatter.Compact(idle));
+        Assert.Equal("Reproduciendo — fragmento 3 de 5", PlaybackStatusFormatter.Compact(playing));
     }
 }

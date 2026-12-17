@@ -69,3 +69,23 @@ Notas posteriores que no cambian la decisión original (el documento vigente es
 - La base de datos también guarda perfiles de voz; `VoiceProfile` es un modelo de
   `Lector.Shared`.
 
+## Actualización (2026-12-13)
+
+- La presentación MVVM se separó de la app MAUI en `Lector.Presentation` (net10.0).
+  Depende solo de Core y Shared; `Lector.App` aporta Views y adaptadores nativos.
+  Las pruebas de presentación referencian el ensamblado real, no su fuente.
+- `Lector.App` recibe una factoría `Func<AppShell>` en lugar del contenedor de
+  servicios: la creación del shell sigue siendo diferida, sin localizador.
+
+## Actualización (2026-12-14)
+
+- `Lector.Presentation` deja de declarar paquetes MAUI: el portapapeles, el selector de
+  archivos y el despacho al hilo de UI entran por `IClipboardService`,
+  `IFilePickerService` e `IUiDispatcher` (implementados en `Lector.App/Platform`), y los
+  comandos usan un `ICommand` propio (`ViewModelCommand`).
+- `MainViewModel` delega en coordinadores de presentación (`Coordination/`) y
+  `VoiceManager` en colaboradores de registro, verificación, catálogo y persistencia.
+- Se añadió `.editorconfig` (solo sugerencias de estilo, sin supresiones) y una pasada de
+  análisis `Recommended` separada de `-warnaserror`; los hallazgos restantes quedan
+  documentados en [`../informes/auditoria-deuda-tecnica-final.md`](../informes/auditoria-deuda-tecnica-final.md).
+

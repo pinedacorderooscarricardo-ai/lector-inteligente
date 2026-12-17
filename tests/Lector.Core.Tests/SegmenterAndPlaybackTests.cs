@@ -169,6 +169,22 @@ public class SegmenterAndPlaybackTests
     }
 
     [Fact]
+    public async Task Playback_LogsSynthesisFailureToDiagnosticsSink()
+    {
+        var engine = new FakeSpeechEngine { FailuresRemaining = 3 };
+        var output = new FakeAudioOutput();
+        var sink = new RecordingSink();
+        var playback = new SpeechPlaybackEngine(engine, output, diagnostics: sink);
+
+        await playback.PlayAsync(new PlaybackRequest("uno dos tres", MaxFragmentLength: 60));
+        await WaitForStateAsync(playback, PlaybackState.Error);
+
+        Assert.Contains(sink.Entries,
+            e => e.Level == DiagnosticLevel.Error && e.Message.Contains("Error al sintetizar el fragmento"));
+        await playback.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Playback_StopCancelsPromptly()
     {
         var engine = new FakeSpeechEngine();
@@ -433,6 +449,16 @@ public class SegmenterAndPlaybackTests
         {
             cts.Token.ThrowIfCancellationRequested();
             await Task.Delay(10, cts.Token);
+        }
+    }
+
+    private sealed class RecordingSink : IDiagnosticsSink
+    {
+        public List<(DiagnosticLevel Level, string Category, string Message)> Entries { get; } = new();
+
+        public void Log(DiagnosticLevel level, string category, string message, Exception? exception = null)
+        {
+            lock (Entries) Entries.Add((level, category, message));
         }
     }
 

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Página «Voces» (ruta Shell voces): voz activa, reproducción y perfiles.
+     Reutiliza las plantillas compartidas de Templates.xaml con el mismo
+     MainViewModel singleton. Lo que el motor no ofrece (muestras de voz,
+     importar voces propias, tamaño por voz) no se dibuja: no hay API real. -->
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             x:Class="Lector.App.Views.VoicesPage"
+             Title="Voces"
+             BackgroundColor="{AppThemeBinding Light={StaticResource AppBackground}, Dark={StaticResource AppBackgroundDark}}">
+    <ScrollView Padding="16">
+        <VerticalStackLayout Spacing="14" MaximumWidthRequest="900" HorizontalOptions="Center">
+            <ContentView x:Name="VoiceSlot" />
+            <ContentView x:Name="ProfilesSlot" />
+        </VerticalStackLayout>
+    </ScrollView>
+</ContentPage>

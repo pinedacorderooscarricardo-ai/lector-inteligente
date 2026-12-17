@@ -94,12 +94,73 @@ public class SynthesisRetryTests
         Assert.False(caller.IsCancellationRequested);
     }
 
+    // Regresión (PROMPT 3): un fallo permanente no se reintenta — repetir la
+    // misma petición inválida no lo arregla y solo retrasa el error terminal.
+    [Fact]
+    public async Task PermanentArgumentErrorIsNotRetriedAndIsTerminal()
+    {
+        var engine = new CountingEngine
+        {
+            SynthesizeException = new ArgumentException("ritmo fuera de rango")
+        };
+        var errors = new List<SpeechError>();
+        var retry = new SynthesisRetry(engine, 3, errors.Add);
+
+        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0);
+
+        Assert.Null(audio);
+        Assert.Equal(1, engine.Attempts);
+        Assert.Single(errors);
+        Assert.False(errors[0].IsRecoverable);
+    }
+
+    [Fact]
+    public async Task PermanentPlatformNotSupportedIsNotRetriedAndIsTerminal()
+    {
+        var engine = new CountingEngine
+        {
+            SynthesizeException = new PlatformNotSupportedException("sin adaptador nativo")
+        };
+        var errors = new List<SpeechError>();
+        var retry = new SynthesisRetry(engine, 3, errors.Add);
+
+        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0);
+
+        Assert.Null(audio);
+        Assert.Equal(1, engine.Attempts);
+        Assert.Single(errors);
+        Assert.False(errors[0].IsRecoverable);
+    }
+
+    // Regresión (PROMPT 3): si el llamador cancela durante el backoff entre
+    // intentos, el resultado es el mismo contrato que cancelar en síntesis —
+    // null silencioso, sin más intentos — y no una OCE que escapa.
+    [Fact]
+    public async Task CallerCancellationDuringBackoffReturnsNullWithoutMoreAttempts()
+    {
+        using var caller = new System.Threading.CancellationTokenSource();
+        var engine = new CountingEngine
+        {
+            SynthesizeException = new InvalidOperationException("fallo transitorio"),
+            OnAttempt = () => caller.Cancel()
+        };
+        var errors = new List<SpeechError>();
+        var retry = new SynthesisRetry(engine, 3, errors.Add);
+
+        var audio = await retry.SynthesizeAsync(new SpeechRequest("hola"), 0, caller.Token);
+
+        Assert.Null(audio);
+        Assert.Equal(1, engine.Attempts);
+        Assert.Single(errors);
+    }
+
 #pragma warning disable CS0067 // eventos exigidos por ISpeechEngine y no consumidos
     private sealed class CountingEngine : Lector.Core.Abstractions.ISpeechEngine
     {
         public int Attempts;
         public int FailuresRemaining;
         public Exception? SynthesizeException;
+        public Action? OnAttempt;
         public string Id => "fake";
         public string DisplayName => "Motor de prueba";
         public string Platform => "Prueba";
@@ -114,6 +175,7 @@ public class SynthesisRetryTests
         {
             ct.ThrowIfCancellationRequested();
             Interlocked.Increment(ref Attempts);
+            OnAttempt?.Invoke();
             if (SynthesizeException is not null)
                 throw SynthesizeException;
             if (FailuresRemaining > 0)

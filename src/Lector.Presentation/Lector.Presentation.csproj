@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lector.Presentation</RootNamespace>
+    <AssemblyName>Lector.Presentation</AssemblyName>
+  </PropertyGroup>
+  <!-- Capa de presentación (MVVM): ViewModels y lógica de interacción pura.
+       No referencia Infrastructure, App, Cli ni MAUI: solo contratos de Core,
+       modelos de Shared y sus propias interfaces de plataforma. -->
+  <ItemGroup>
+    <ProjectReference Include="..\Lector.Core\Lector.Core.csproj" />
+    <ProjectReference Include="..\Lector.Shared\Lector.Shared.csproj" />
+  </ItemGroup>
+</Project>

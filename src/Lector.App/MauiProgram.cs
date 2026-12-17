@@ -1,11 +1,14 @@
+using Lector.App.Platform;
 using Lector.App.Speech;
-using Lector.App.ViewModels;
 using Lector.App.Views;
 using Lector.Core.Abstractions;
+using Lector.Core.Reading;
 using Lector.Core.Speech;
 using Lector.Infrastructure.Adapters;
 using Lector.Infrastructure.Composition;
 using Lector.Infrastructure.Storage;
+using Lector.Presentation.Platform;
+using Lector.Presentation.ViewModels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Maui.Media;
@@ -44,31 +47,78 @@ public static class MauiProgram
         builder.Services.AddSingleton<ISpeechEngine>(sp =>
             new MauiSpeechEngine(sp.GetRequiredService<ITextToSpeech>(),
                 sp.GetService<IPlatformAudioSynthesizer>()));
+        // Una sola coordinación por motor para el reproductor y el catálogo: las
+        // voces no se prueban ni cambian mientras una lectura usa el sintetizador.
+        builder.Services.AddSingleton<ISpeechEngineCoordinator, SpeechEngineCoordinator>();
 #if WINDOWS || ANDROID
-        builder.Services.AddSingleton<ISpeechPlaybackEngine, SpeechPlaybackEngine>();
+        builder.Services.AddSingleton<ISpeechPlaybackEngine>(sp =>
+            new SpeechPlaybackEngine(
+                sp.GetRequiredService<ISpeechEngine>(),
+                sp.GetRequiredService<IAudioOutput>(),
+                coordinator: sp.GetRequiredService<ISpeechEngineCoordinator>(),
+                diagnostics: sp.GetService<IDiagnosticsSink>()));
 #else
-        builder.Services.AddSingleton<ISpeechPlaybackEngine, DirectSpeechPlaybackEngine>();
+        builder.Services.AddSingleton<ISpeechPlaybackEngine>(sp =>
+            new DirectSpeechPlaybackEngine(
+                sp.GetRequiredService<ISpeechEngine>(),
+                coordinator: sp.GetRequiredService<ISpeechEngineCoordinator>(),
+                diagnostics: sp.GetService<IDiagnosticsSink>()));
 #endif
 
-        builder.Services.AddSingleton(_ => new LocalStore(Path.Combine(FileSystem.AppDataDirectory, "lector.db")));
+        // Diagnóstico del núcleo e infraestructura hacia el ILogger del host.
+        builder.Services.AddSingleton<IDiagnosticsSink>(sp =>
+            new MauiDiagnosticsSink(sp.GetService<ILoggerFactory>()));
+        builder.Services.AddSingleton(sp => new LocalStore(
+            Path.Combine(FileSystem.AppDataDirectory, "lector.db"), sp.GetService<IDiagnosticsSink>()));
         builder.Services.AddSingleton<IPreferencesStore, PreferencesStoreAdapter>();
-        builder.Services.AddSingleton<IDocumentImportService, DocumentImportAdapter>();
+        builder.Services.AddSingleton<IReadingHistoryStore>(
+            sp => new ReadingHistoryAdapter(sp.GetRequiredService<LocalStore>()));
+        builder.Services.AddSingleton<IDocumentImportService>(sp =>
+            new DocumentImportAdapter(sp.GetService<IDiagnosticsSink>()));
 
         // El gestor de voces recibe los motores compatibles en el momento de crearse.
         // 'EnsureHasEngines' falla en el arranque si no hay ninguno: VoiceManager nunca
         // queda mudo sin que la aplicación lo sepa.
         builder.Services.AddSingleton(sp =>
             LectorComposition.CreateVoiceCatalog(sp.GetRequiredService<LocalStore>(),
-                sp.GetService<ISpeechEngine>()));
+                sp.GetService<ISpeechEngine>(),
+                sp.GetRequiredService<ISpeechEngineCoordinator>(),
+                sp.GetService<IDiagnosticsSink>()));
         // Una sola instancia del adaptador para catálogo y perfiles: comparten el
         // mismo VoiceManager y su estado de verificación.
         builder.Services.AddSingleton<IVoiceCatalog>(sp => sp.GetRequiredService<VoiceCatalogAdapter>());
         builder.Services.AddSingleton<IVoiceProfileStore>(sp => sp.GetRequiredService<VoiceCatalogAdapter>());
         builder.Services.AddSingleton(sp =>
             LectorComposition.CreateReadingCoordinator(sp.GetRequiredService<ISpeechPlaybackEngine>()));
-        builder.Services.AddSingleton<MainViewModel>();
+
+        // Servicios de plataforma que la presentación consume por contrato: la capa
+        // net10.0 no referencia MAUI y las pruebas pueden sustituirlos.
+        builder.Services.AddSingleton<IClipboardService, MauiClipboardService>();
+        builder.Services.AddSingleton<IFilePickerService, MauiFilePickerService>();
+        builder.Services.AddSingleton<IUiDispatcher, MauiUiDispatcher>();
+
+        // Factoría explícita: los delegados de plataforma no se resuelven por tipo
+        // en todos los contenedores y aquí deben llegar siempre las implementaciones reales.
+        builder.Services.AddSingleton(sp => new MainViewModel(
+            sp.GetRequiredService<ReadingCoordinator>(),
+            sp.GetRequiredService<ISpeechPlaybackEngine>(),
+            sp.GetRequiredService<IVoiceCatalog>(),
+            sp.GetRequiredService<IPreferencesStore>(),
+            sp.GetRequiredService<IDocumentImportService>(),
+            sp.GetRequiredService<IVoiceProfileStore>(),
+            clipboard: sp.GetRequiredService<IClipboardService>(),
+            filePicker: sp.GetRequiredService<IFilePickerService>(),
+            uiDispatcher: sp.GetRequiredService<IUiDispatcher>(),
+            history: sp.GetRequiredService<IReadingHistoryStore>()));
         builder.Services.AddSingleton<MainPage>();
+        builder.Services.AddSingleton<VoicesPage>();
+        builder.Services.AddSingleton<CodeModePage>();
+        builder.Services.AddSingleton<SettingsPage>();
+        builder.Services.AddSingleton<HistoryPage>();
         builder.Services.AddSingleton<AppShell>();
+        // Dependencia explícita y diferida: App no resuelve servicios del contenedor,
+        // solo pide el shell cuando la ventana ya existe y los recursos están cargados.
+        builder.Services.AddSingleton<Func<AppShell>>(sp => () => sp.GetRequiredService<AppShell>());
 
 #if DEBUG
         builder.Logging.AddDebug();

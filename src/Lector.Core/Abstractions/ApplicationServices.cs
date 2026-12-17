@@ -43,6 +43,24 @@ public interface IVoiceCatalog
     void ClearDefaultVoice();
 }
 
+/// <summary>
+/// Historial de documentos importados (recientes). Registrar un documento ya
+/// presente (misma ruta) lo mueve al frente en vez de duplicarlo.
+/// </summary>
+public interface IReadingHistoryStore
+{
+    /// <summary>Entradas más recientes primero, como máximo <paramref name="limit"/>.</summary>
+    IReadOnlyList<ReadingHistoryEntry> GetRecent(int limit = 50);
+
+    /// <summary>Añade (o refresca por ruta) una entrada y descarta las más antiguas al pasar el tope.</summary>
+    void Add(ReadingHistoryEntry entry);
+
+    /// <summary>Elimina una entrada por Id; devuelve <c>false</c> si no existía.</summary>
+    bool Delete(string entryId);
+
+    void Clear();
+}
+
 /// <summary>Importación de documentos desde la capa de aplicación.</summary>
 public interface IDocumentImportService
 {

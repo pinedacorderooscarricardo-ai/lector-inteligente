@@ -64,7 +64,7 @@ internal static class DecoratorDirectiveParser
     internal static ParsedStatement? TryDecorator(CodeStatementSpan span,
         IReadOnlyList<CodeToken> tokens)
     {
-        if (!tokens[0].Is("@") || tokens.Count < 2) return null;
+        if (tokens.Count < 2 || !tokens[0].Is("@")) return null;
 
         var open = TokenSpan.FindIndex(tokens, 1, t => t.Is("("));
         var end = open > 0 ? open : tokens.Count;
@@ -87,7 +87,7 @@ internal static class DecoratorDirectiveParser
         IReadOnlyList<CodeToken> tokens, string? language)
     {
         if (language is not ("csharp" or "java" or "c" or "cpp")) return null;
-        if (!tokens[0].Is("[")) return null;
+        if (tokens.Count == 0 || !tokens[0].Is("[")) return null;
 
         var close = TokenSpan.Matching(tokens, 0, "[", "]");
         if (close < 0) return null;
@@ -118,7 +118,7 @@ internal static class DecoratorDirectiveParser
     internal static ParsedStatement? TryPreprocessor(CodeStatementSpan span,
         IReadOnlyList<CodeToken> tokens)
     {
-        if (!tokens[0].Is("#") || tokens.Count < 2) return null;
+        if (tokens.Count < 2 || !tokens[0].Is("#")) return null;
         return new ParsedStatement(span.Line, span.Text, "preprocessor", tokens,
             Name: tokens[1].Text, ValueTokens: TokenSpan.Slice(tokens, 2, tokens.Count));
     }

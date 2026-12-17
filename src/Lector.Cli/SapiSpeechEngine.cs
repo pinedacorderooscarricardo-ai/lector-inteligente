@@ -15,14 +15,20 @@ namespace Lector.Cli;
 [SupportedOSPlatform("windows")]
 public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 {
+    // Espera acotada al liberar: una síntesis SAPI colgada no eterniza el cierre
+    // (misma cota que los adaptadores de la app).
+    private static readonly TimeSpan DisposeGateTimeout = TimeSpan.FromSeconds(2);
     private readonly SpeechSynthesizer _synthesizer;
     // Candado compartido: selección de voz, síntesis y lectura no pueden solaparse.
     // Así verificar/cambiar una voz nunca altera una lectura en curso.
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _disposed;
+    // Valores neutros del contrato SpeechRequest: velocidad 1.0 (SAPI 0),
+    // volumen 1.0 (SAPI 100) y tono 1.0. Sin inicializarlos, CaptureState()
+    // devolvía volumen/tono 0.0 y restaurar tras verificar una voz silenciaba SAPI.
     private int _rate;
-    private double _volume;
-    private double _pitch;
+    private double _volume = 1.0;
+    private double _pitch = 1.0;
 
     public SapiSpeechEngine()
     {
@@ -42,36 +48,49 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     public event EventHandler<SpeechError>? ErrorOccurred;
 #pragma warning restore CS0067
 
-    public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
-        var voices = new List<SpeechVoice>();
-        foreach (var installed in _synthesizer.GetInstalledVoices())
+        // SpeechSynthesizer no es seguro para uso concurrente: enumerar voces
+        // comparte la misma compuerta que seleccionar/sintetizar.
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             ct.ThrowIfCancellationRequested();
-            if (!installed.Enabled)
-                continue;
+            var voices = new List<SpeechVoice>();
+            foreach (var installed in _synthesizer.GetInstalledVoices())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!installed.Enabled)
+                    continue;
 
-            var info = installed.VoiceInfo;
-            // SAPI distingue las voces "Online" (nube) de las locales. Solo las
-            // locales se presentan como compatibles con el modo sin conexión.
-            var requiresInternet = info.Name.Contains("Online", StringComparison.OrdinalIgnoreCase);
-            voices.Add(new SpeechVoice(
-                Id: info.Name,
-                Name: info.Name,
-                Culture: info.Culture?.Name ?? string.Empty,
-                DisplayName: $"{info.Name} ({info.Culture?.Name ?? "?"}) [{(requiresInternet ? "nube" : "local")}]",
-                IsOffline: !requiresInternet,
-                Gender: MapGender(info.Gender),
-                IsNeural: false,
-                EngineId: Id,
-                Language: info.Culture?.TwoLetterISOLanguageName,
-                Platform: Platform,
-                IsInstalled: true,
-                IsDownloaded: !requiresInternet,
-                RequiresInternet: requiresInternet));
+                var info = installed.VoiceInfo;
+                // SAPI distingue las voces "Online" (nube) de las locales. Solo las
+                // locales se presentan como compatibles con el modo sin conexión.
+                var requiresInternet = info.Name.Contains("Online", StringComparison.OrdinalIgnoreCase);
+                voices.Add(new SpeechVoice(
+                    Id: info.Name,
+                    Name: info.Name,
+                    Culture: info.Culture?.Name ?? string.Empty,
+                    DisplayName: $"{info.Name} ({info.Culture?.Name ?? "?"}) [{(requiresInternet ? "nube" : "local")}]",
+                    IsOffline: !requiresInternet,
+                    Gender: MapGender(info.Gender),
+                    IsNeural: false,
+                    EngineId: Id,
+                    Language: info.Culture?.TwoLetterISOLanguageName,
+                    Platform: Platform,
+                    IsInstalled: true,
+                    IsDownloaded: !requiresInternet,
+                    RequiresInternet: requiresInternet));
+            }
+            return voices;
         }
-        return Task.FromResult<IReadOnlyList<SpeechVoice>>(voices);
+        finally
+        {
+            ReleaseGateQuietly();
+        }
     }
 
     private static Lector.Shared.Enums.VoiceGender MapGender(System.Speech.Synthesis.VoiceGender gender) => gender switch
@@ -83,6 +102,7 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
 
     public async Task SelectVoiceAsync(string voiceId, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -92,13 +112,14 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateQuietly();
         }
     }
 
     public async Task<Stream> SynthesizeAsync(SpeechRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -115,7 +136,9 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
                     if (ct.IsCancellationRequested)
                         completed.TrySetCanceled(ct);
                     else
-                        completed.TrySetCanceled();
+                        // Cancelación ajena al token del llamador (p. ej. el motor
+                        // canceló por su cuenta): no se asocia un token cancelado.
+                        completed.TrySetCanceled(CancellationToken.None);
                 }
                 else if (e.Error is not null)
                     completed.TrySetException(e.Error);
@@ -142,21 +165,28 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             finally
             {
                 _synthesizer.SpeakCompleted -= OnDone;
-                _synthesizer.SetOutputToNull();
-                _synthesizer.SetOutputToDefaultAudioDevice();
+                // Si Dispose liberó el sintetizador en paralelo, restablecer la
+                // salida no debe sustituir el resultado ya obtenido.
+                try
+                {
+                    _synthesizer.SetOutputToNull();
+                    _synthesizer.SetOutputToDefaultAudioDevice();
+                }
+                catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { }
             }
 
             return new MemoryStream(buffer.ToArray(), writable: false);
         }
         finally
         {
-            _gate.Release();
+            ReleaseGateQuietly();
         }
     }
 
     public async Task SpeakAsync(SpeechRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
 
@@ -168,7 +198,10 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         void OnDone(object? sender, SpeakCompletedEventArgs e)
         {
             if (e.Cancelled)
-                tcs.TrySetCanceled();
+                // Se conserva exactamente la semántica anterior: la cancelación
+                // externa de ct se observa en el await/registro, no en el token
+                // expuesto por la tarea interna.
+                tcs.TrySetCanceled(CancellationToken.None);
             else if (e.Error is not null)
                 tcs.TrySetException(e.Error);
             else
@@ -202,42 +235,55 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             // veces cuando la cancelación llegó en la carrera anterior.
             _synthesizer.SpeakCompleted -= OnDone;
             registration.Dispose();
-            try { _gate.Release(); }
-            catch (ObjectDisposedException) { /* Dispose ya liberó la compuerta */ }
+            ReleaseGateQuietly();
         }
     }
 
     public void SetRate(double rate)
     {
-        if (rate is < 0.1 or > 5.0)
+        // La forma negada también rechaza NaN/infinito, que superarían en falso
+        // las comparaciones de rango y romperían la conversión a entero.
+        if (!double.IsFinite(rate) || rate is < 0.1 or > 5.0)
             return;
-        // PlaybackRequest usa 1.0 como velocidad normal; SAPI usa una escala -10..10.
-        _rate = Math.Clamp((int)Math.Round((rate - 1.0) * 10), -10, 10);
-        try { _synthesizer.Rate = _rate; }
-        catch (InvalidOperationException) { /* motor ocupado: se aplicará en el próximo fragmento */ }
+        ApplyRateCore(rate);
     }
 
     public void SetVolume(double volume)
     {
-        if (volume is < 0.0 or > 1.0)
+        if (!double.IsFinite(volume) || volume is < 0.0 or > 1.0)
             return;
-        _volume = volume;
-        try { _synthesizer.Volume = (int)Math.Round(volume * 100); }
-        catch (InvalidOperationException) { /* motor ocupado */ }
+        ApplyVolumeCore(volume);
     }
 
     public void SetPitch(double pitch)
     {
         // SAPI 5 no expone control de tono en SpeechSynthesizer: se conserva el valor
         // para no perderlo al capturar/restaurar el estado, pero no se aplica.
-        if (pitch is >= 0.0 and <= 2.0)
+        if (double.IsFinite(pitch) && pitch is >= 0.0 and <= 2.0)
             _pitch = pitch;
+    }
+
+    private void ApplyRateCore(double rate)
+    {
+        // PlaybackRequest usa 1.0 como velocidad normal; SAPI usa una escala -10..10.
+        _rate = Math.Clamp((int)Math.Round((rate - 1.0) * 10), -10, 10);
+        try { _synthesizer.Rate = _rate; }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        { /* motor ocupado o liberado: se aplicará en el próximo fragmento */ }
+    }
+
+    private void ApplyVolumeCore(double volume)
+    {
+        _volume = volume;
+        try { _synthesizer.Volume = (int)Math.Round(volume * 100); }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { /* motor ocupado o liberado */ }
     }
 
     public void Stop()
     {
         try { _synthesizer.SpeakAsyncCancelAll(); }
-        catch (InvalidOperationException) { /* no había síntesis en curso */ }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        { /* no había síntesis en curso o el motor ya se liberó */ }
     }
 
     public SpeechEngineState CaptureState() => new(CurrentVoiceId, NormalizedRate(), _volume, _pitch);
@@ -245,26 +291,76 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     public async Task RestoreStateAsync(SpeechEngineState state, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(state);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
 
-        if (!string.IsNullOrWhiteSpace(state.VoiceId))
-            await SelectVoiceAsync(state.VoiceId, ct).ConfigureAwait(false);
+        // Restauración atómica: voz y parámetros se aplican bajo una sola toma
+        // de la compuerta. Antes la voz se seleccionaba y soltaba la compuerta,
+        // y los parámetros se escribían después fuera de ella (una síntesis
+        // concurrente podía observar un estado a medias). Si la espera se
+        // cancela o el motor está liberado, no se modifica nada.
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            ct.ThrowIfCancellationRequested();
 
-        SetRate(Math.Clamp(state.Rate, 0.1, 5.0));
-        SetVolume(Math.Clamp(state.Volume, 0.0, 1.0));
-        SetPitch(Math.Clamp(state.Pitch, 0.0, 2.0));
+            if (!string.IsNullOrWhiteSpace(state.VoiceId))
+            {
+                _synthesizer.SelectVoice(state.VoiceId);
+                CurrentVoiceId = _synthesizer.Voice?.Name ?? state.VoiceId;
+            }
+
+            var rate = double.IsFinite(state.Rate) ? Math.Clamp(state.Rate, 0.1, 5.0) : 1.0;
+            var volume = double.IsFinite(state.Volume) ? Math.Clamp(state.Volume, 0.0, 1.0) : 1.0;
+            var pitch = double.IsFinite(state.Pitch) ? Math.Clamp(state.Pitch, 0.0, 2.0) : 1.0;
+            ApplyRateCore(rate);
+            ApplyVolumeCore(volume);
+            _pitch = pitch;
+        }
+        finally
+        {
+            ReleaseGateQuietly();
+        }
     }
 
     private double NormalizedRate() => 1.0 + _rate / 10.0;
 
-    public ValueTask DisposeAsync()
+    /// <summary>
+    /// Misma disciplina que los adaptadores de la app (no se comparte código por
+    /// estar en otro ensamblado): libera sin enmascarar una operación en curso
+    /// con <see cref="ObjectDisposedException"/> de la compuerta.
+    /// </summary>
+    private void ReleaseGateQuietly()
+    {
+        try { _gate.Release(); }
+        catch (ObjectDisposedException) { /* Dispose ya liberó la compuerta */ }
+    }
+
+    public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return ValueTask.CompletedTask;
+            return;
 
         Stop();
-        _synthesizer.Dispose();
-        _gate.Dispose();
-        return ValueTask.CompletedTask;
+
+        // Espera acotada a la operación en curso: antes el sintetizador se
+        // liberaba sin compuerta y una lectura en curso podía operar sobre un
+        // motor liberado (o enmascarar su error al liberar la compuerta).
+        // Agotado el plazo se libera igualmente; la operación falla en vez de
+        // colgar el cierre.
+        bool acquired;
+        try { acquired = await _gate.WaitAsync(DisposeGateTimeout).ConfigureAwait(false); }
+        catch (ObjectDisposedException) { acquired = false; }
+        try
+        {
+            _synthesizer.Dispose();
+        }
+        finally
+        {
+            if (acquired)
+                ReleaseGateQuietly();
+            _gate.Dispose();
+        }
     }
 }

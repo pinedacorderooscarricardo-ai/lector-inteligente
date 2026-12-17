@@ -32,6 +32,26 @@ public class PauseGateTests
     }
 
     [Fact]
+    public async Task WaiterSpanningASecondCloseIsOnlyReleasedByTheCurrentOpen()
+    {
+        var gate = new PauseGate();
+        var first = gate.Close();
+
+        // Un waiter ya esperando cuando llega un segundo cierre: el primer
+        // signal se completa, pero WaitAsync debe reesperar en el nuevo cierre.
+        var wait = gate.WaitAsync(CancellationToken.None);
+        Assert.False(wait.IsCompleted);
+
+        var second = gate.Close();
+        gate.OpenIfCurrent(first);
+
+        Assert.False(wait.IsCompleted);
+
+        gate.OpenIfCurrent(second);
+        await wait.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public async Task StaleOpenDoesNotReleaseANewerPause()
     {
         var gate = new PauseGate();

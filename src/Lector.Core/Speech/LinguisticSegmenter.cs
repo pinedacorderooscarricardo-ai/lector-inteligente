@@ -258,7 +258,7 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
         return pieces;
     }
 
-    private static IReadOnlyList<TextSegment> BuildSegments(string text, List<Piece> pieces)
+    private static TextSegment[] BuildSegments(string text, List<Piece> pieces)
     {
         var trimmed = new List<(int Start, int End)>(pieces.Count);
         foreach (var (start, end) in pieces)
@@ -271,12 +271,54 @@ public sealed partial class LinguisticSegmenter : ITextSegmenter
         }
 
         var count = trimmed.Count;
+        if (count == 0)
+            return Array.Empty<TextSegment>();
+
+        // Cada separador de párrafo (\n\s*\n) abre un párrafo nuevo. Se cuenta
+        // cuántos separadores caen antes del inicio de cada fragmento y se
+        // comprimen los ordinales: los párrafos vacíos (sin fragmentos) no
+        // generan destino de salto ni inflan ParagraphCount.
+        var separators = new List<int>();
+        try
+        {
+            foreach (Match match in ParagraphPattern().Matches(text))
+                separators.Add(match.Index);
+        }
+        catch (RegexMatchTimeoutException ex)
+        {
+            // Mismo criterio que SplitByLevel: sin límites fiables, un solo párrafo.
+            RegexSafety.Report(ex, nameof(LinguisticSegmenter));
+        }
+
+        var paragraphIndices = new int[count];
+        var separatorIndex = 0;
+        var previousRaw = -1;
+        var paragraphIndex = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var start = trimmed[i].Start;
+            while (separatorIndex < separators.Count && separators[separatorIndex] < start)
+                separatorIndex++;
+            var raw = separatorIndex;
+            if (previousRaw < 0)
+                previousRaw = raw;
+            else if (raw != previousRaw)
+            {
+                paragraphIndex++;
+                previousRaw = raw;
+            }
+            paragraphIndices[i] = paragraphIndex;
+        }
+
+        var paragraphCount = paragraphIndex + 1;
         return trimmed.Select((p, i) => new TextSegment(
             text[p.Start..p.End],
             p.Start,
             p.End - p.Start,
             i,
-            count)).ToArray();
+            count,
+            paragraphIndices[i],
+            paragraphCount)).ToArray();
     }
 
     /// <summary>Glue indica que este trozo continúa la palabra anterior sin espacio.</summary>

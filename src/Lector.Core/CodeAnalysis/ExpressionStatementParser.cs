@@ -6,6 +6,7 @@ internal static class ExpressionStatementParser
     internal static ParsedStatement? TryExpressionStatement(CodeStatementSpan span,
         IReadOnlyList<CodeToken> tokens, string? language)
     {
+        if (tokens.Count == 0) return null;
         var first = tokens[0];
 
         // Una espera de promesa conserva la llamada y su intención.
@@ -76,7 +77,7 @@ internal static class ExpressionStatementParser
     private static string StandaloneStringContent(string tokenText)
     {
         var i = 0;
-        while (i < tokenText.Length && CodeVocabulary.StringPrefixCharacters.IndexOf(tokenText[i]) >= 0)
+        while (i < tokenText.Length && CodeVocabulary.StringPrefixCharacters.Contains(tokenText[i]))
             i++;
         if (i >= tokenText.Length)
             return string.Empty;
