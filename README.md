@@ -67,10 +67,10 @@ dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warna
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Debug -warnaserror # ✅ verificado 2026-12-16
 dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 635/635
 dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 178/178
-dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 34/34
+dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 84/84 (refactor de la CLI 2026-12-17)
 dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 145/145
-# Total: 992/992 (medido 2026-12-17 tras el endurecimiento de la persistencia;
-# sin eliminar ninguna prueba previa. Ver
+# Total: 1042 = 992 medidas el 2026-12-17 + 50 nuevas de la CLI (verificadas tras el
+# refactor: 84/84 en Lector.Cli.Tests). Sin eliminar ninguna prueba previa. Ver
 # docs/informes/auditoria-persistencia-2026-12-17.md,
 # docs/informes/pruebas-saltos-navegacion-2026-12-16.md,
 # docs/informes/auditoria-motor-audio-2026-12-16.md y los informes de las
