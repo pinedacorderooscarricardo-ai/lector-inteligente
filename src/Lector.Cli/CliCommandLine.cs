@@ -1,6 +1,5 @@
-using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
+using Lector.Cli.Configuration;
 using Lector.Core.Configuration;
 using Lector.Shared.Enums;
 
@@ -141,8 +140,7 @@ public static class CliCommandLine
                 case "--velocidad":
                     if (Next(args, ref i, out var speed, reportError))
                     {
-                        if (double.TryParse(speed, NumberStyles.Float, CultureInfo.InvariantCulture,
-                                out var parsedRate) && parsedRate is >= 0.5 and <= 2.0)
+                        if (CliOptionValidator.TryParseRate(speed, out var parsedRate))
                             state.Rate = parsedRate;
                         else
                             Invalid(reportError, "--velocidad", speed, 1.0);
@@ -151,8 +149,7 @@ public static class CliCommandLine
                 case "--volumen":
                     if (Next(args, ref i, out var vol, reportError))
                     {
-                        if (int.TryParse(vol, NumberStyles.Integer, CultureInfo.InvariantCulture,
-                                out var parsedVolume) && parsedVolume is >= 0 and <= 100)
+                        if (CliOptionValidator.TryParseVolume(vol, out var parsedVolume))
                             state.Volume = parsedVolume / 100.0;
                         else
                             Invalid(reportError, "--volumen", vol, 1.0);

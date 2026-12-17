@@ -61,7 +61,7 @@ El grafo es un DAG hacia `Lector.Shared`: no hay ciclos ni inversiones de capa
 5. La UI solo toca Infrastructure en su raíz de composición (`MauiProgram.cs`). El guard de
    `scripts/comprobar-capas.ps1` lo comprueba por código fuente, también en Presentation, y
    rechaza cualquier paquete o `using Microsoft.Maui` en esa capa.
-6. La CLI solo construye concretos de Infrastructure dentro de `Initialize()`.
+6. La CLI solo construye concretos de Infrastructure dentro de `CliRuntime.Initialize()`.
 7. Los detalles de plataforma quedan tras interfaces comunes (`ISpeechEngine`,
    `IAudioOutput`, `IPlatformAudioSynthesizer`) o en `Platforms/`.
 
@@ -78,8 +78,9 @@ Estas reglas se verifican con `tests/*/LayerBoundariesTests.cs` y con los guards
   `IVoiceProfileStore` son dos alias de la **misma** instancia de `VoiceCatalogAdapter`.
   `App` recibe una factoría `Func<AppShell>`: el shell se crea al abrir la ventana, cuando
   los recursos de `App.xaml` ya están cargados, sin un localizador de servicios.
-- **CLI (`Program.Initialize` + `LectorComposition.Create`):** construye el grafo manualmente
-  (sin contenedor) y reutiliza la composición compartida de Infrastructure.
+- **CLI (`CliRuntime.Initialize` + `LectorComposition.Create`):** construye el grafo manualmente
+  (sin contenedor) y reutiliza la composición compartida de Infrastructure. `Program` solo
+  prepara la consola y ejecuta; `CliApplication` despacha los comandos registrados.
 
 ## 5. Ubicación de contratos
 
@@ -118,7 +119,7 @@ Regla: **el composition root es el único dueño de los servicios inyectados**.
   dispositivo**: desde este entorno no se puede comprobar qué método usa el bootstrap MAUI
   de cada plataforma; si usara `Dispose`, habría que envolver esos servicios en un
   adaptador `IDisposable` con espera acotada.
-- En la CLI (sin contenedor), `Program` posee y libera explícitamente en orden inverso:
+- En la CLI (sin contenedor), `CliRuntime` posee y libera explícitamente en orden inverso:
   reproductor → motor SAPI → `LectorServices` (almacén SQLite y cola de escritura).
 
 ### Actualización (2026-12-15)

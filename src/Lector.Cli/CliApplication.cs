@@ -1,0 +1,145 @@
+using Lector.Cli.Commands;
+using Lector.Cli.Presentation;
+using Lector.Cli.Services;
+
+namespace Lector.Cli;
+
+/// <summary>
+/// Bucle y despacho de la consola: interpreta las opciones, resuelve el comando
+/// en el registro y lo ejecuta. Es la única dueña del estado del comando en
+/// curso y de las preferencias que persisten entre comandos; el estado de
+/// reproducción procede siempre del motor central.
+/// </summary>
+public sealed class CliApplication
+{
+    private readonly ICliConsole _console;
+    private readonly CliCommandRegistry _commands;
+    private readonly CliReadingService _reading;
+    private readonly CliPlaybackService _playback;
+    private readonly CliVoiceService _voices;
+    private readonly CliErrorPresenter _errors;
+    private readonly CliHelpPrinter _help;
+    // Preferencias que se conservan entre comandos (voz, velocidad y volumen).
+    private readonly CliState _persistentState = new();
+    // Estado del comando en curso; se recrea en cada DispatchAsync.
+    private CliState _state = new();
+
+    public CliApplication(ICliConsole console, CliCommandRegistry commands,
+        CliReadingService reading, CliPlaybackService playback, CliVoiceService voices)
+    {
+        _console = console ?? throw new ArgumentNullException(nameof(console));
+        _commands = commands ?? throw new ArgumentNullException(nameof(commands));
+        _reading = reading ?? throw new ArgumentNullException(nameof(reading));
+        _playback = playback ?? throw new ArgumentNullException(nameof(playback));
+        _voices = voices ?? throw new ArgumentNullException(nameof(voices));
+        _errors = new CliErrorPresenter(console);
+        _help = new CliHelpPrinter(console);
+    }
+
+    /// <summary>Ejecuta un comando no interactivo y devuelve el código de salida.</summary>
+    public async Task<int> RunAsync(string[] args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        return await DispatchAsync(args).ConfigureAwait(false)
+            ? CliExitCodes.Success
+            : CliExitCodes.Failure;
+    }
+
+    /// <summary>Bucle interactivo hasta 'salir', 'exit', 'q' o el fin de la entrada.</summary>
+    public async Task RunInteractiveAsync()
+    {
+        _help.PrintBanner();
+
+        while (true)
+        {
+            _console.Write("Lector> ");
+            var line = _console.ReadLine();
+            if (line is null)
+            {
+                await _playback.StopAndWaitAsync().ConfigureAwait(false);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+
+            var tokens = CliCommandLine.SplitCommandLine(line);
+            if (tokens.Count == 0)
+                continue;
+
+            var command = tokens[0].ToLowerInvariant();
+            if (command is "salir" or "exit" or "q")
+            {
+                await _playback.StopAndWaitAsync().ConfigureAwait(false);
+                return;
+            }
+
+            try
+            {
+                await DispatchAsync(tokens.ToArray(), interactive: true).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _errors.ShowException(ex);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ejecuta una línea de comando ya tokenizada. Devuelve false cuando el
+    /// comando falló por uso incorrecto (código de salida 1). Las excepciones no
+    /// se ocultan: se propagan para que el llamador las traduzca.
+    /// </summary>
+    public async Task<bool> DispatchAsync(string[] args, bool interactive = false)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+
+        // Cada comando empieza con un estado limpio: solo sobreviven la voz,
+        // la velocidad y el volumen; opciones como --codigo o --guardar no se
+        // filtran al comando siguiente.
+        _state = CliState.From(_persistentState);
+        try
+        {
+            var tokens = CliCommandLine.ParseOptions(args, _state, _errors.ShowOptionError);
+            if (!string.IsNullOrWhiteSpace(_state.PendingVoice))
+            {
+                await _voices.SelectAsync(_state, _state.PendingVoice).ConfigureAwait(false);
+                _state.PendingVoice = null;
+            }
+            if (tokens.Count == 0)
+            {
+                _help.Print(_commands.Commands);
+                return true;
+            }
+
+            var command = _commands.Resolve(tokens[0]);
+            if (command is null)
+            {
+                _errors.ShowUnknownCommand(tokens[0].ToLowerInvariant());
+                _help.Print(_commands.Commands);
+                return false;
+            }
+
+            var context = new CliCommandContext
+            {
+                State = _state,
+                Console = _console,
+                Errors = _errors,
+                Reading = _reading,
+                Playback = _playback,
+                Voices = _voices,
+                Commands = _commands,
+                Help = _help,
+                Interactive = interactive
+            };
+            var outcome = await command.ExecuteAsync(context, tokens.Skip(1).ToArray())
+                .ConfigureAwait(false);
+            return outcome == CliCommandOutcome.Success;
+        }
+        finally
+        {
+            _persistentState.VoiceId = _state.VoiceId;
+            _persistentState.Rate = _state.Rate;
+            _persistentState.Volume = _state.Volume;
+        }
+    }
+}
