@@ -13,7 +13,7 @@ Este documento describe lo implementado, no lo deseado.
 | `Lector.Presentation` | `net10.0` | Presentación MVVM: `MainViewModel` y coordinadores de presentación (`Coordination/`). Solo depende de contratos de Core y modelos de Shared; **sin paquetes ni tipos MAUI**. Portapapeles, selector de archivos y despacho de hilo entran por `IClipboardService`, `IFilePickerService` y `IUiDispatcher` (`Platform/`); los comandos usan un `ICommand` propio (`Input/ViewModelCommand`). |
 | `Lector.Infrastructure` | `net10.0` | Adaptadores: SQLite (`LocalStore`), voces (`VoiceManager` con `VoiceEngineRegistry`, `VoiceVerificationService`, `VoiceCatalogReader` y `VoicePersistence`), documentos (TXT/DOCX/EPUB/RTF/PDF) y adaptadores de contratos. Implementa los contratos de Core. |
 | `Lector.App` | `net10.0-android`, `net10.0-windows10.0.19041.0` | UI MAUI (Views), adaptadores nativos de voz/audio (`Speech/`, tras `#if ANDROID`/`#if WINDOWS`) y raíz de composición (`MauiProgram.cs`). |
-| `Lector.Cli` | `net10.0` (requiere Windows en ejecución: SAPI 5) | Consola offline: parseo de comandos, sesión de reproducción y motor SAPI. |
+| `Lector.Cli` | `net10.0` (requiere Windows en ejecución: SAPI 5) | Consola offline: comandos y servicios sobre el núcleo, presentación de consola y motor SAPI. |
 | `tests/*` | `net10.0` | Core, Infrastructure, CLI y presentación (ViewModel real sobre fakes; ver §10). |
 
 ## 2. Grafo de dependencias real
@@ -174,7 +174,7 @@ Detalle y evidencia: `docs/informes/refactor-mainviewmodel.md`,
 |---|---|
 | `Lector.Core.Tests` | Procesamiento, código, reproducción, contratos, límites de capas y grafo de `ProjectReference` |
 | `Lector.Infrastructure.Tests` | SQLite, voces, documentos, adaptadores, composición y límites |
-| `Lector.Cli.Tests` | Parseo de comandos, sesión de reproducción y coordinador |
+| `Lector.Cli.Tests` | Parseo de argumentos y opciones, registro y despacho de comandos, servicios de lectura/reproducción/voces, presentación, sesión de reproducción y coordinador |
 | `Lector.App.Tests` | `Lector.Presentation`: ViewModel (voz, perfiles, reproducción e importación) sobre fakes y pruebas directas de sus coordinadores |
 | Guardas (`scripts/comprobar-capas.ps1`) | Capas de UI, presentación (sin MAUI) y CLI, y grafo de proyectos |
 

@@ -32,7 +32,7 @@ LectorInteligente/
 ├── tests/
 │   ├── Lector.Core.Tests/     Pruebas xUnit del núcleo
 │   ├── Lector.Infrastructure.Tests/  Pruebas de SQLite, voces y documentos
-│   ├── Lector.Cli.Tests/      Pruebas del parseo y del coordinator de consola
+│   ├── Lector.Cli.Tests/      Pruebas de comandos, despacho, servicios y presentación de la consola
 │   └── Lector.App.Tests/      Pruebas de Lector.Presentation (fakes, sin UI real)
 └── docs/
     ├── arquitectura/          Decisiones arquitectónicas (ADR)

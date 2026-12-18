@@ -253,6 +253,19 @@ Informe completo: [`informes/integracion-audio-2026-12-17.md`](informes/integrac
 | Errores encontrados | 1 carrera de cancelación real en `WindowsSpeechSynthesizer` (corregida), 7 expectativas obsoletas y un `using` que impedían compilar la suite de integración existente, y un bloqueo del host con la primera versión combinada de la prueba de estabilidad (reescrita y acotada). |
 | CI | Las clases A y B se ejecutan en `.github/workflows/ci.yml` y `scripts/verificar.ps1`; la clase D (hardware de audio) se ejecuta solo en equipos con endpoint y se auto-omite en CI. |
 
+## Refactorización arquitectónica de la CLI (2026-12-17)
+
+Informe completo: [`informes/refactor-cli-2026-12-17.md`](informes/refactor-cli-2026-12-17.md) y
+[`arquitectura/cli.md`](arquitectura/cli.md).
+
+| Área | Resultado |
+|---|---|
+| Estructura | `Program` queda como entrada mínima; `CliRuntime` es el composition root; `CliApplication` despacha y posee el estado; `Commands/`, `Services/`, `Presentation/` y `Configuration/` separan responsabilidades. |
+| Estado | Se elimina el estado global estático de `Program`: las preferencias persistentes (voz, velocidad, volumen) y el estado por comando viven en `CliApplication`. |
+| Desacoplamiento | Las solicitudes de reproducción pasan por `ISpeechPlaybackEngine`, la voz por `IVoiceCatalog` y la lectura por `ReadingCoordinator`; no se duplica el motor de audio. |
+| Extensibilidad | Registro de comandos por nombre/alias y ayuda generada; añadir un comando no modifica el despachador. |
+| Pruebas | ✅ **84/84** en `Lector.Cli.Tests` (34 previas conservadas + 50 nuevas con dobles, sin SAPI ni consola real), verificado el 2026-12-17 con el SDK 10.0.404. |
+
 ## Evidencia histórica (2026-11-28)
 
 | Comando | Resultado |
