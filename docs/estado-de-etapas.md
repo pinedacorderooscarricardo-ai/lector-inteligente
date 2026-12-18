@@ -266,6 +266,34 @@ Informe completo: [`informes/refactor-cli-2026-12-17.md`](informes/refactor-cli-
 | Extensibilidad | Registro de comandos por nombre/alias y ayuda generada; añadir un comando no modifica el despachador. |
 | Pruebas | ✅ **84/84** en `Lector.Cli.Tests` (34 previas conservadas + 50 nuevas con dobles, sin SAPI ni consola real), verificado el 2026-12-17 con el SDK 10.0.404. |
 
+## Línea base verificable (2026-12-18, Fase 0)
+
+Informe completo: [`informes/linea-base-2026-12-18.md`](informes/linea-base-2026-12-18.md).
+Run `20261218-061607-bb4a7fd` sobre `bb4a7fd` (rama `main`), árbol de trabajo sucio
+(23 ficheros modificados, +678/−191, más ficheros nuevos sin seguimiento; no se revirtió
+ni confirmó nada), SDK 10.0.404 y workloads MAUI 10.0.110.
+
+| Suite / paso | Resultado |
+|---|---|
+| 12 restauraciones `--locked-mode` | ✅ 12/12 |
+| Builds Release `-warnaserror` Shared/Core/Infrastructure/Presentation/CLI | ✅ 5/5 |
+| `Lector.Core.Tests` | ✅ **652/652** |
+| `Lector.Infrastructure.Tests` | ✅ **182/182** |
+| `Lector.Cli.Tests` | ✅ **84/84** |
+| `Lector.App.Tests` | ✅ **145/145** |
+| `Lector.Integration.Core` (clase A) | ✅ **21/21** |
+| `Lector.Integration.Windows` (clases B+D) | ⚠️ **29/30**: falla D-02 (`WindowsAudioOutput.cs:174`, intermitente: 3 fallos en 4 ejecuciones) |
+| `Lector.App` Windows Release `-warnaserror` | ❌ 168 errores XamlC (`XC0022`, `XC0618`) |
+| `Lector.App` Android Release `-warnaserror` | ❌ 168 errores XamlC (`XC0022`, `XC0618`) |
+| Integración Android / dispositivo | ⚠️ No ejecutada: `adb` muestra `129821553C002373 unauthorized`; sin emulador |
+| Evaluación perceptual manual | ⚠️ No ejecutada: requiere escucha humana |
+
+Total de pruebas ejecutadas: **1113/1114** (6 suites; 1063 unitarias + 21 integración
+Core + 30 integración Windows). Evidencia cruda en
+`tests/artifacts/baseline/20261218-061607-bb4a7fd/` (manifiesto, logs y TRX; ignorada
+por Git). Los TRX de `TestResults/` (2026-12-06 a 12-15) y los runs de integración
+`20261217-*` quedan como históricos.
+
 ## Evidencia histórica (2026-11-28)
 
 | Comando | Resultado |
