@@ -42,6 +42,12 @@ internal sealed class PlaybackSessionHandle
         var lifetime = Volatile.Read(ref _lifetime);
         try { lifetime?.Cancel(); }
         catch (ObjectDisposedException) { /* otro camino ya liberó la sesión */ }
+        catch (AggregateException)
+        {
+            // Un callback registrado por un proveedor nativo lanzó. La cancelación
+            // es limpieza de la sesión: debe completarse igualmente, y el fallo de
+            // un registro ajeno no puede abortar Stop/Dispose.
+        }
     }
 
     /// <summary>Libera la reserva del motor de esta sesión, una sola vez.</summary>

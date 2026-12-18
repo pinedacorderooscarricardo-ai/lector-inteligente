@@ -294,6 +294,19 @@ Core + 30 integración Windows). Evidencia cruda en
 por Git). Los TRX de `TestResults/` (2026-12-06 a 12-15) y los runs de integración
 `20261217-*` quedan como históricos.
 
+## Auditoría integral del motor de reproducción (2026-12-18)
+
+Informe completo: [`informes/auditoria-motor-reproduccion-2026-12-18.md`](informes/auditoria-motor-reproduccion-2026-12-18.md).
+
+| Área | Resultado |
+|---|---|
+| Problemas corregidos | 7 (R1–R7): espera de fin con referencia local y pausa/reanudación confirmadas por evento en `WindowsAudioOutput`; cierre terminal único (`TryCompleteStop`); limpieza en fallo de configuración; cancelación de sesión tolerante a callbacks ajenos; token respetado en Pause/Resume del motor directo; diagnóstico estructurado por sesión. |
+| Evidencia del fallo de pausa | D-02 falló en la suite completa (`El reproductor de Windows no pudo pausar…`) y pasó aislado; corregido y reverificado. |
+| Pruebas | ✅ **1123/1123**: Core 661, CLI 84, App 145, Infrastructure 182, Integración Core 21, Integración Windows 30. 9 pruebas nuevas, ninguna eliminada. |
+| Compilación | ✅ `Lector.App` Windows y Android Debug con `-warnaserror`: 0 advertencias, 0 errores. |
+| Guardas | ✅ `scripts/comprobar-capas.ps1` completo (UI, presentación, CLI y grafo de referencias). |
+| Pendiente | Ventana pausa/inicio de fragmento (documentada, no ocultada); bloqueo histórico del patrón combinado sin reproducir; Android real sin dispositivo; validación perceptual humana. |
+
 ## Evidencia histórica (2026-11-28)
 
 | Comando | Resultado |

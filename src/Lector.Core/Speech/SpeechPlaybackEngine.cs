@@ -131,6 +131,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
         if (segments.Count == 0)
         {
+            Log(DiagnosticLevel.Debug, _states.Generation, "Solicitud sin texto: no se inicia sesión.");
             _states.TryTransition(_states.Generation, PlaybackState.Idle);
             lock (_sync) _activeSegments = null;
             _cursor.Reset(0);
@@ -194,6 +195,9 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         _pauseGate.Open();
         _cursor.Reset(segments.Count, segments[startIndex]);
         _metrics.StartSession(generation, segments.Count, _prefetch.Target);
+        Log(DiagnosticLevel.Information, generation,
+            $"Sesión iniciada: {segments.Count} fragmentos, desde el {startIndex + 1}, " +
+            $"prefetch inicial {_prefetch.Target}.");
 
         RaiseStatus(PlaybackState.Initializing);
         _states.TryTransition(generation, PlaybackState.Preparing);
@@ -216,12 +220,17 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         {
             // Si la configuración falla, nadie llega a poseer el worker: se
             // cancela y libera el handle aquí (CTS y reserva, una sola vez)
-            // para no dejar fugas ni un estado Preparing colgado.
+            // para no dejar fugas ni un estado Preparing colgado. También se
+            // sueltan petición y segmentos: sin worker, nadie más los limpiaría
+            // hasta la siguiente reproducción.
             session.Cancel();
             session.DisposeLifetime();
             lock (_sync)
             {
                 if (ReferenceEquals(_session, session)) _session = null;
+                _activeRequest = null;
+                _activeSegments = null;
+                _activeCallerToken = default;
             }
             session.ReleaseLease();
             Fail(generation, "No se pudo configurar la reproducción.", ex);
@@ -291,7 +300,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
         catch (Exception ex)
         {
-            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "No se pudo pausar la salida de audio.", true, ex)));
+            ReportError(new SpeechError(_engine.Id, "No se pudo pausar la salida de audio.", true, ex));
         }
 
         if (!paused)
@@ -304,6 +313,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
         if (_states.TryTransition(generation, PlaybackState.Paused))
         {
+            Log(DiagnosticLevel.Information, generation, "Reproducción pausada.");
             RaiseStatus(PlaybackState.Paused);
         }
         else
@@ -364,7 +374,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
         catch (Exception ex)
         {
-            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "No se pudo reanudar la salida de audio.", true, ex)));
+            ReportError(new SpeechError(_engine.Id, "No se pudo reanudar la salida de audio.", true, ex));
             // Se conserva Paused para que el usuario pueda reintentar.
             return;
         }
@@ -377,7 +387,10 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
 
         if (_states.TryTransition(generation, PlaybackState.Playing))
+        {
+            Log(DiagnosticLevel.Information, generation, "Reproducción reanudada.");
             RaiseStatus(PlaybackState.Playing);
+        }
     }
 
     public async Task StopAsync(CancellationToken ct = default)
@@ -515,7 +528,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
         catch (Exception ex)
         {
-            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex)));
+            ReportError(new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex));
         }
 
         try
@@ -524,7 +537,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al detener la salida de audio.", true, ex)));
+            ReportError(new SpeechError(_engine.Id, "Error al detener la salida de audio.", true, ex));
         }
 
         Task? worker;
@@ -539,8 +552,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             catch (Exception ex) when (ex is OperationCanceledException) { /* esperado */ }
             catch (Exception ex)
             {
-                Safe(() => ErrorOccurred?.Invoke(this,
-                    new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex)));
+                ReportError(new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex));
             }
         }
 
@@ -563,8 +575,15 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         _prefetch.Reset();
         _metrics.RecordStopResponse(sw.Elapsed, _prefetch.Target);
 
-        if (wasActive && _states.TryTransition(generation, PlaybackState.Stopped))
+        // Cierre terminal único: si el worker ya publicó Stopped (p. ej. por la
+        // cancelación del token del llamador), TryCompleteStop no repite el evento;
+        // solo acepta el paso real Stopping → Stopped.
+        if (wasActive && _states.TryCompleteStop(generation))
+        {
+            Log(DiagnosticLevel.Information, generation,
+                $"Sesión detenida en {sw.ElapsedMilliseconds} ms.");
             RaiseStatus(PlaybackState.Stopped, string.Empty);
+        }
     }
 
     private async Task RunPipelineAsync(Channel<PreparedFragment> channel,
@@ -600,6 +619,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             {
                 FinishCanceledPipeline(_states, generation,
                     state => RaiseStatus(state, string.Empty));
+                Log(DiagnosticLevel.Information, generation, "Lectura cancelada o detenida.");
                 return;
             }
 
@@ -616,7 +636,11 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                 // (Paused→Playing→Completed) perdía el estado terminal si la
                 // pausa aterrizaba entre ambas transiciones.
                 if (_states.TryFinish(generation, PlaybackState.Completed))
+                {
                     RaiseStatus(PlaybackState.Completed, string.Empty);
+                    Log(DiagnosticLevel.Information, generation,
+                        $"Lectura completada: {played} fragmentos reproducidos.");
+                }
             }
             else
             {
@@ -626,6 +650,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         catch (OperationCanceledException)
         {
             await CleanupAbortedSessionAsync().ConfigureAwait(false);
+            Log(DiagnosticLevel.Information, generation, "Lectura cancelada: el pipeline terminó por cancelación.");
             if (_states.StateOf(generation) is not (PlaybackState.Stopping or PlaybackState.Stopped))
             {
                 // Desde Playing/Paused/Buffering solo se llega a Stopped pasando por
@@ -720,9 +745,9 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                         if (!mismatchReported)
                         {
                             mismatchReported = true;
-                            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                            ReportError(new SpeechError(_engine.Id,
                                 $"No se pudo inspeccionar el formato de un fragmento: {UserFacingErrors.Describe(ex)}",
-                                true, ex)));
+                                true, ex));
                         }
                     }
 
@@ -733,9 +758,9 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                         if (!mismatchReported)
                         {
                             mismatchReported = true;
-                            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                            ReportError(new SpeechError(_engine.Id,
                                 "Los fragmentos no comparten el mismo formato WAV; cada uno se reproduce de forma independiente.",
-                                true)));
+                                true));
                         }
                     }
 
@@ -813,6 +838,8 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                         }
 
                         _cursor.MoveTo(fragment.Segment);
+                        Log(DiagnosticLevel.Debug, generation,
+                            $"Fragmento {fragment.Segment.FragmentIndex + 1} de {_cursor.Take().Total}.");
 
                         // Defensa en profundidad frente a la ventana anterior: si
                         // la pausa aterrizó tras la revalidación, no se invierte
@@ -847,9 +874,9 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                         catch (Exception ex)
                         {
                             _playbackFailed = true;
-                            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
+                            ReportError(new SpeechError(_engine.Id,
                                 $"Error al reproducir el fragmento {fragment.Segment.FragmentIndex + 1}: {UserFacingErrors.Describe(ex)}",
-                                true, ex)));
+                                true, ex));
                         }
                         finally
                         {
@@ -893,8 +920,8 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         try { await audio.DisposeAsync().ConfigureAwait(false); }
         catch (Exception ex)
         {
-            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id,
-                "No se pudo liberar el búfer de un fragmento.", true, ex)));
+            ReportError(new SpeechError(_engine.Id,
+                "No se pudo liberar el búfer de un fragmento.", true, ex));
         }
     }
 
@@ -947,13 +974,13 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         try { _engine.Stop(); }
         catch (Exception ex)
         {
-            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex)));
+            ReportError(new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex));
         }
 
         try { await _output.StopAsync(CancellationToken.None).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Safe(() => ErrorOccurred?.Invoke(this, new SpeechError(_engine.Id, "Error al detener la salida de audio.", true, ex)));
+            ReportError(new SpeechError(_engine.Id, "Error al detener la salida de audio.", true, ex));
         }
     }
 
@@ -979,19 +1006,27 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             raiseStatus(PlaybackState.Stopped);
     }
 
-    /// <summary>Embudo de errores del motor: avisa a la UI y deja rastro de diagnóstico.</summary>
-    private void ReportError(SpeechError error)
-    {
-        Safe(() => ErrorOccurred?.Invoke(this, error));
-        Safe(() => _diagnostics.Log(error.IsRecoverable ? DiagnosticLevel.Warning : DiagnosticLevel.Error,
-            nameof(SpeechPlaybackEngine), $"{error.EngineId}: {error.Message}", error.Exception));
-    }
-
     private void Fail(long generation, string message, Exception? exception = null)
     {
         ReportError(new SpeechError(_engine.Id, message, false, exception));
         if (_states.TryTransition(generation, PlaybackState.Error))
             RaiseStatus(PlaybackState.Error, message: message);
+    }
+
+    /// <summary>
+    /// Diagnóstico estructurado de una sesión: la generación identifica y
+    /// correlaciona la operación y el texto del usuario nunca se registra.
+    /// </summary>
+    private void Log(DiagnosticLevel level, long generation, string message, Exception? exception = null) =>
+        Safe(() => _diagnostics.Log(level, nameof(SpeechPlaybackEngine),
+            $"[sesión {generation}] {message}", exception));
+
+    /// <summary>Embudo de errores del motor: avisa a la UI y deja rastro de diagnóstico.</summary>
+    private void ReportError(SpeechError error)
+    {
+        Safe(() => ErrorOccurred?.Invoke(this, error));
+        Log(error.IsRecoverable ? DiagnosticLevel.Warning : DiagnosticLevel.Error,
+            Interlocked.Read(ref _generation), $"{error.EngineId}: {error.Message}", error.Exception);
     }
 
     /// <summary>
@@ -1026,6 +1061,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        Log(DiagnosticLevel.Debug, Interlocked.Read(ref _generation), "Motor liberado.");
 
         // El motor de voz y la salida de audio se inyectan: pertenecen al composition
         // root que los creó (el contenedor de MAUI o Program en la CLI) y ese único

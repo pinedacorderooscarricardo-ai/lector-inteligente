@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Lector.Core.Abstractions;
 using Lector.Shared.Enums;
 using Lector.Shared.Errors;
@@ -169,6 +170,8 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             _activeSegments = segments;
         }
         _pauseGate.Open();
+        Log(DiagnosticLevel.Information, generation,
+            $"Sesión iniciada: {segments.Count} fragmentos, desde el {startIndex + 1}.");
 
         try
         {
@@ -180,12 +183,16 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         {
             // Mismo cierre que el motor con búfer: sin esto, un fallo de
             // configuración dejaba el CTS/reserva sin liberar y el estado
-            // atascado en Initializing para siempre.
+            // atascado en Initializing para siempre. También se sueltan petición
+            // y segmentos: sin worker, nadie más los limpiaría.
             session.Cancel();
             session.DisposeLifetime();
             lock (_sync)
             {
                 if (ReferenceEquals(_session, session)) _session = null;
+                _activeRequest = null;
+                _activeSegments = null;
+                _activeCallerToken = default;
             }
             session.ReleaseLease();
             ReportError(new SpeechError(_engine.Id,
@@ -231,8 +238,11 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 }
 
                 var segment = segments[i];
-                if (_states.StateOf(generation) != PlaybackState.Paused)
-                    Transition(generation, PlaybackState.Playing, segment.Text, i, segments.Count);
+                if (_states.StateOf(generation) != PlaybackState.Paused &&
+                    Transition(generation, PlaybackState.Playing, segment.Text, i, segments.Count))
+                {
+                    Log(DiagnosticLevel.Debug, generation, $"Fragmento {i + 1} de {segments.Count}.");
+                }
 
                 var spoken = new SpeechRequest(segment.Text, request.VoiceId, request.Rate,
                     request.Volume, request.Pitch, request.Culture).Validate();
@@ -272,11 +282,18 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             // desde Playing ya lo cubre, desde Preparing la tabla general
             // tampoco llega a Completed), se intenta la tabla general. Ambas
             // vías publican con la misma atomicidad transición+evento.
-            if (!TryFinishAndPublish(generation, target, failed ? text : string.Empty, current, total))
-                Transition(generation, target, failed ? text : string.Empty, current, total);
+            var published = TryFinishAndPublish(generation, target, failed ? text : string.Empty, current, total);
+            if (!published)
+                published = Transition(generation, target, failed ? text : string.Empty, current, total);
+            if (published)
+            {
+                Log(failed ? DiagnosticLevel.Warning : DiagnosticLevel.Information, generation,
+                    failed ? "Lectura terminada con fragmentos fallidos." : "Lectura completada.");
+            }
         }
         catch (OperationCanceledException)
         {
+            Log(DiagnosticLevel.Information, generation, "Lectura cancelada.");
             var (_, current, total) = Snapshot();
             // StopAsync ya ha pasado a Stopping y publicará Stopped al terminar el
             // worker; si la cancelación vino del token del llamador, se cierra aquí.
@@ -288,8 +305,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         }
         catch (Exception ex)
         {
-            Safe(() => ErrorOccurred?.Invoke(this,
-                new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex)));
+            ReportError(new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex));
             var (text, current, total) = Snapshot();
             Transition(generation, PlaybackState.Failed, text, current, total);
         }
@@ -328,6 +344,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
     /// </summary>
     public Task PauseAsync(CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var generation = _states.Generation;
         if (!PlaybackStateMachine.CanPause(_states.StateOf(generation)))
             return Task.CompletedTask;
@@ -346,13 +363,20 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         // publicado antes de Stopping). Antes el Publish posterior a la
         // transición podía sobrescribir los contadores de una sesión nueva.
         if (!Transition(generation, PlaybackState.Paused, text, current, total))
+        {
             _pauseGate.OpenIfCurrent(gateVersion);
+        }
+        else
+        {
+            Log(DiagnosticLevel.Information, generation, "Reproducción pausada.");
+        }
 
         return Task.CompletedTask;
     }
 
     public Task ResumeAsync(CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         long generation;
         long gateVersion;
         lock (_sync)
@@ -372,7 +396,8 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         var (text, current, total) = Snapshot();
         // Si StopAsync ya pasó a Stopping, TryTransition rechaza Paused -> Playing
         // y no se publica el estado que aparentemente reanudó la lectura.
-        Transition(generation, PlaybackState.Playing, text, current, total);
+        if (Transition(generation, PlaybackState.Playing, text, current, total))
+            Log(DiagnosticLevel.Information, generation, "Reproducción reanudada.");
         return Task.CompletedTask;
     }
 
@@ -481,6 +506,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
     /// <summary>Detiene la sesión actual. Debe llamarse con <see cref="_sessionGate"/> tomado.</summary>
     private async Task StopCoreAsync(CancellationToken ct)
     {
+            var sw = Stopwatch.StartNew();
             var generation = _states.Generation;
             var wasActive = PlaybackStateMachine.IsActive(_states.StateOf(generation));
             if (wasActive)
@@ -497,8 +523,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             try { _engine.Stop(); }
             catch (Exception ex)
             {
-                Safe(() => ErrorOccurred?.Invoke(this,
-                    new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex)));
+                ReportError(new SpeechError(_engine.Id, "Error al cancelar la síntesis.", true, ex));
             }
 
             Task? worker;
@@ -513,8 +538,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
                 catch (Exception ex) when (ex is OperationCanceledException) { /* esperado */ }
                 catch (Exception ex)
                 {
-                    Safe(() => ErrorOccurred?.Invoke(this,
-                new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex)));
+                    ReportError(new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex));
                 }
             }
 
@@ -525,7 +549,14 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             if (wasActive)
             {
                 var (_, current, total) = Snapshot();
-                Transition(generation, PlaybackState.Stopped, string.Empty, current, total);
+                // Cierre terminal único: si el worker ya publicó Stopped (p. ej.
+                // por la cancelación del token del llamador) no se repite el evento.
+                if (TryCompleteStopAndPublish(generation, PlaybackState.Stopped,
+                        string.Empty, current, total))
+                {
+                    Log(DiagnosticLevel.Information, generation,
+                        $"Sesión detenida en {sw.ElapsedMilliseconds} ms.");
+                }
             }
 
             // Después de la transición terminal (que aún usa _activeSegments para
@@ -573,19 +604,28 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
     /// (reentrante en el mismo hilo): no deben bloquearse esperando a este motor.
     /// </summary>
     private bool Transition(long generation, PlaybackState state, string text, int current, int total) =>
-        PublishTransition(generation, state, text, current, total, finishOnly: false);
+        PublishTransition(generation, state, text, current, total, PublishMode.Transition);
 
     private bool TryFinishAndPublish(long generation, PlaybackState state, string text, int current, int total) =>
-        PublishTransition(generation, state, text, current, total, finishOnly: true);
+        PublishTransition(generation, state, text, current, total, PublishMode.Finish);
+
+    private bool TryCompleteStopAndPublish(long generation, PlaybackState state, string text,
+        int current, int total) =>
+        PublishTransition(generation, state, text, current, total, PublishMode.CompleteStop);
+
+    private enum PublishMode { Transition, Finish, CompleteStop }
 
     private bool PublishTransition(long generation, PlaybackState state, string text,
-        int current, int total, bool finishOnly)
+        int current, int total, PublishMode mode)
     {
         lock (_publishSync)
         {
-            var accepted = finishOnly
-                ? _states.TryFinish(generation, state)
-                : _states.TryTransition(generation, state);
+            var accepted = mode switch
+            {
+                PublishMode.Finish => _states.TryFinish(generation, state),
+                PublishMode.CompleteStop => _states.TryCompleteStop(generation),
+                _ => _states.TryTransition(generation, state)
+            };
             if (!accepted)
                 return false;
 
@@ -606,12 +646,20 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         }
     }
 
+    /// <summary>
+    /// Diagnóstico estructurado de una sesión: la generación identifica y
+    /// correlaciona la operación y el texto del usuario nunca se registra.
+    /// </summary>
+    private void Log(DiagnosticLevel level, long generation, string message, Exception? exception = null) =>
+        Safe(() => _diagnostics.Log(level, nameof(DirectSpeechPlaybackEngine),
+            $"[sesión {generation}] {message}", exception));
+
     /// <summary>Embudo de errores del motor: avisa a la UI y deja rastro de diagnóstico.</summary>
     private void ReportError(SpeechError error)
     {
         Safe(() => ErrorOccurred?.Invoke(this, error));
-        Safe(() => _diagnostics.Log(error.IsRecoverable ? DiagnosticLevel.Warning : DiagnosticLevel.Error,
-            nameof(DirectSpeechPlaybackEngine), $"{error.EngineId}: {error.Message}", error.Exception));
+        Log(error.IsRecoverable ? DiagnosticLevel.Warning : DiagnosticLevel.Error,
+            _states.Generation, $"{error.EngineId}: {error.Message}", error.Exception);
     }
 
     /// <summary>Un suscriptor que lanza no debe romper el worker ni la máquina de estados.</summary>
@@ -626,6 +674,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        Log(DiagnosticLevel.Debug, _states.Generation, "Motor liberado.");
 
         // El motor inyectado pertenece al composition root (contenedor MAUI o CLI):
         // el reproductor solo libera lo que creó él mismo.

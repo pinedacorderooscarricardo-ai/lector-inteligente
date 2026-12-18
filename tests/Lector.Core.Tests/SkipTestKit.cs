@@ -279,6 +279,9 @@ internal sealed class ScriptedSpeechEngine : ISpeechEngine
     /// <summary>Compuerta opcional por (texto, ocurrencia, token) antes de crear el stream.</summary>
     public Func<string, int, CancellationToken, Task>? Gate { get; set; }
 
+    /// <summary>Fallo opcional al aplicar la configuración (SetRate/SetVolume/SetPitch).</summary>
+    public Action? OnSetRate { get; set; }
+
     public string Id { get; set; } = "scripted";
     public string DisplayName => "Motor simulado con compuertas";
     public string Platform => "Prueba simulada";
@@ -407,7 +410,7 @@ internal sealed class ScriptedSpeechEngine : ISpeechEngine
         return Task.CompletedTask;
     }
 
-    public void SetRate(double rate) { }
+    public void SetRate(double rate) => OnSetRate?.Invoke();
     public void SetVolume(double volume) { }
     public void SetPitch(double pitch) { }
 
@@ -431,6 +434,9 @@ internal sealed class ScriptedDirectEngine : ISpeechEngine
     private int _stopCalls;
 
     public Func<string, int, CancellationToken, Task>? Gate { get; set; }
+
+    /// <summary>Fallo opcional al aplicar la configuración (SetRate/SetVolume/SetPitch).</summary>
+    public Action? OnSetRate { get; set; }
 
     public string Id => "scripted-direct";
     public string DisplayName => "Motor directo simulado con compuertas";
@@ -508,7 +514,7 @@ internal sealed class ScriptedDirectEngine : ISpeechEngine
         Task.FromResult<IReadOnlyList<SpeechVoice>>(Array.Empty<SpeechVoice>());
 
     public Task SelectVoiceAsync(string voiceId, CancellationToken ct = default) => Task.CompletedTask;
-    public void SetRate(double rate) { }
+    public void SetRate(double rate) => OnSetRate?.Invoke();
     public void SetVolume(double volume) { }
     public void SetPitch(double pitch) { }
     public void Stop() => Interlocked.Increment(ref _stopCalls);

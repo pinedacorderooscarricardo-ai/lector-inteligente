@@ -13,6 +13,11 @@ namespace Lector.App.Speech;
 /// </summary>
 public sealed class WindowsAudioOutput : IAudioOutput
 {
+    // Plazo de confirmación de pausa/reanudación: MediaPlayer aplica ambos cambios
+    // de forma asíncrona, así que el estado se espera por evento con un tope.
+    private static readonly TimeSpan PauseConfirmTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ResumeConfirmTimeout = TimeSpan.FromSeconds(5);
+
     private readonly MediaPlayer _player = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private TaskCompletionSource? _ended;
@@ -116,8 +121,12 @@ public sealed class WindowsAudioOutput : IAudioOutput
             // El TCS de fin se crea ANTES de asignar la fuente: un MediaFailed
             // al abrirla encontraba antes _ended a null (el anterior completado
             // por StopInternal) y su error se perdía, colgando PlayAsync.
-            Interlocked.Exchange(ref _ended,
-                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            // Se conserva la referencia LOCAL además de la de campo: un
+            // StopAsync concurrente (que completa y anula el campo antes de
+            // tomar la compuerta) o un MediaFailed no pueden dejar la espera
+            // con un NullReferenceException en vez de una parada o un fallo.
+            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Interlocked.Exchange(ref _ended, ended)?.TrySetResult();
 
             if (Volatile.Read(ref _stopVersion) != stopVersion)
             {
@@ -138,7 +147,7 @@ public sealed class WindowsAudioOutput : IAudioOutput
             _player.Play();
             startClock.Stop();
             Interlocked.Exchange(ref _startTicks, startClock.ElapsedTicks);
-            await _ended.Task.WaitAsync(ct).ConfigureAwait(false);
+            await ended.Task.WaitAsync(ct).ConfigureAwait(false);
         }
         catch
         {
@@ -153,45 +162,100 @@ public sealed class WindowsAudioOutput : IAudioOutput
         }
     }
 
-    public Task PauseAsync(CancellationToken ct = default)
+    public async Task PauseAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         var session = _player.PlaybackSession;
         // Durante Preparing/Buffering (o tras MediaEnded) no hay audio sonando:
         // la pausa es diferida y solo cierra la compuerta del productor.
         if (session.PlaybackState != MediaPlaybackState.Playing)
-            return Task.CompletedTask;
-        if (!session.CanPause)
-            throw new InvalidOperationException("El reproductor de Windows no pudo pausar la reproducción en curso.");
-        _player.Pause();
-        // Verificación real (como en Android): si el fragmento terminó en la
-        // ventana de la pausa, no hay nada pausado que reanudar después — la
-        // marca _pausedByUs a ciegas podía replayar una fuente acabada.
-        var after = _player.PlaybackSession.PlaybackState;
-        if (after == MediaPlaybackState.Paused)
-            _pausedByUs = true;
-        else if (after != MediaPlaybackState.None)
-            throw new InvalidOperationException("El reproductor de Windows no pudo pausar la reproducción en curso.");
-        return Task.CompletedTask;
+            return;
+
+        // MediaPlayer.Pause() no cambia el estado de forma síncrona: leerlo justo
+        // después podía devolver todavía Playing y declarar un fallo falso (D-02
+        // intermitente en la suite de integración). Se espera el cambio real por
+        // evento, con plazo, en vez de marcar la pausa a ciegas o fallar antes de
+        // tiempo.
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnStateChanged(MediaPlaybackSession sender, object args)
+        {
+            if (sender.PlaybackState is MediaPlaybackState.Paused or MediaPlaybackState.None)
+                paused.TrySetResult();
+        }
+
+        session.PlaybackStateChanged += OnStateChanged;
+        try
+        {
+            _player.Pause();
+            // El evento pudo ocurrir antes de la suscripción: se comprueba el estado.
+            if (session.PlaybackState is MediaPlaybackState.Paused or MediaPlaybackState.None)
+                paused.TrySetResult();
+
+            try
+            {
+                await paused.Task.WaitAsync(PauseConfirmTimeout, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                throw new InvalidOperationException(
+                    "El reproductor de Windows no pudo pausar la reproducción en curso.");
+            }
+
+            // Solo se reanuda una pausa real: si el fragmento terminó en la ventana
+            // de la pausa (la espera de fin ya se completó), no hay nada que
+            // reanudar y Play() repetiría audio ya oído.
+            if (session.PlaybackState == MediaPlaybackState.Paused &&
+                Volatile.Read(ref _ended) is not null)
+                _pausedByUs = true;
+        }
+        finally
+        {
+            session.PlaybackStateChanged -= OnStateChanged;
+        }
     }
 
-    public Task ResumeAsync(CancellationToken ct = default)
+    public async Task ResumeAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         // Solo se reanuda una pausa real: si la pausa fue diferida (no había audio)
         // abrir la compuerta es suficiente y llamar a Play() replayaría el fragmento.
         if (!_pausedByUs)
-            return Task.CompletedTask;
-        // La marca solo se retira tras Play() con éxito: si Play() lanzara, el
-        // motor conservaría Paused y un reintento debe volver a intentarlo aquí
-        // (igual que en Android), no dar por reanudado un reproductor callado.
-        _player.Play();
-        // Sin fuente/playback no hay nada que reanude: se conserva la marca
-        // para que el motor mantenga Paused y pueda reintentar.
-        if (_player.PlaybackSession.PlaybackState == MediaPlaybackState.None)
-            throw new InvalidOperationException("El reproductor de Windows no pudo reanudar la reproducción en curso.");
-        _pausedByUs = false;
-        return Task.CompletedTask;
+            return;
+
+        var session = _player.PlaybackSession;
+        // Simétrico a la pausa: Play() tampoco garantiza el estado Playing al
+        // volver, así que se confirma por evento antes de dar la reanudación por hecha.
+        var playing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnStateChanged(MediaPlaybackSession sender, object args)
+        {
+            if (sender.PlaybackState == MediaPlaybackState.Playing)
+                playing.TrySetResult();
+        }
+
+        session.PlaybackStateChanged += OnStateChanged;
+        try
+        {
+            _player.Play();
+            if (session.PlaybackState == MediaPlaybackState.Playing)
+                playing.TrySetResult();
+
+            try
+            {
+                await playing.Task.WaitAsync(ResumeConfirmTimeout, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // Se conserva _pausedByUs: el motor mantiene Paused y puede reintentar.
+                throw new InvalidOperationException(
+                    "El reproductor de Windows no pudo reanudar la reproducción en curso.");
+            }
+
+            _pausedByUs = false;
+        }
+        finally
+        {
+            session.PlaybackStateChanged -= OnStateChanged;
+        }
     }
 
     public async Task StopAsync(CancellationToken ct = default)

@@ -156,3 +156,30 @@ pregeneración) estaba desconectado y `MauiSpeechEngine.SynthesizeAsync` lanzaba
   ignoran valores no finitos y sanean la restauración de estado (no finito → `1.0`);
   Windows y Android revalidan motor liberado y cancelación dentro de la compuerta.
   Detalle en `docs/informes/auditoria-motor-audio-2026-12-16.md`.
+
+## Enmienda (2026-12-18): auditoría integral del motor de reproducción
+
+- **Confirmación de pausa/reanudación en la salida Windows:** `MediaPlayer` aplica
+  ambos cambios de forma asíncrona; el adaptador espera el evento
+  `PlaybackSession.PlaybackStateChanged` (con plazo de 5 s) en vez de leer el estado
+  inmediatamente. `_pausedByUs` solo se marca con pausa confirmada y fragmento aún
+  pendiente. La espera de fin de fragmento usa una referencia local del TCS: una
+  parada concurrente no puede convertir la detención en `NullReferenceException`.
+- **Cierre terminal único:** `PlaybackStateMachine.TryCompleteStop` solo acepta el
+  paso real `Stopping → Stopped`; el worker y `StopAsync` no duplican la notificación
+  del estado terminal.
+- **Cancelación de sesión como limpieza:** `PlaybackSessionHandle.Cancel` absorbe
+  `ObjectDisposedException` y `AggregateException` de callbacks ajenos; la
+  cancelación siempre se completa.
+- **Contrato homogéneo de Pause/Resume:** el motor directo respeta el token del
+  llamador (cancelado → `OperationCanceledException`, estado conservado en `Paused`),
+  como el motor con búfer.
+- **Observabilidad correlada:** ambos motores registran el ciclo de vida con
+  `[sesión {generación}]` en el `IDiagnosticsSink`, con gravedad por tipo de evento y
+  sin registrar nunca el texto del usuario.
+- **Ventana conocida pausa/inicio:** si la pausa aterriza cuando el consumidor ya
+  pasó la compuerta y la salida aún prepara el fragmento, ese fragmento puede sonar
+  entero con el estado ya en `Paused`. Se documenta como riesgo residual; no se
+  oculta con esperas artificiales y cerrarla exige un protocolo motor-salida que no
+  puede validarse acústicamente en este equipo.
+  Detalle en `docs/informes/auditoria-motor-reproduccion-2026-12-18.md`.

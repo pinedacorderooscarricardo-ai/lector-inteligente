@@ -74,6 +74,25 @@ public sealed class PlaybackStateMachine
     public bool TryBeginStop(long generation) => TryTransition(generation, PlaybackState.Stopping);
 
     /// <summary>
+    /// Completa la detención solo si de verdad estaba en curso
+    /// (<see cref="PlaybackState.Stopping"/> → <see cref="PlaybackState.Stopped"/>).
+    /// A diferencia de <c>TryTransition(generation, Stopped)</c>, que devuelve
+    /// <c>true</c> si el estado ya era Stopped, aquí un segundo camino de cierre
+    /// (worker y <c>StopAsync</c> compitiendo) no puede volver a publicar el estado
+    /// terminal: una finalización se notifica exactamente una vez.
+    /// </summary>
+    public bool TryCompleteStop(long generation)
+    {
+        lock (_sync)
+        {
+            if (generation != _generation || _state != PlaybackState.Stopping)
+                return false;
+            _state = PlaybackState.Stopped;
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Cierre terminal atómico desde un estado activo (Playing/Paused/Buffering).
     /// Existe porque el puente en dos pasos «Paused→Playing→Completed» tiene una
     /// ventana en la que una pausa puede interponerse y dejar el motor en Paused
