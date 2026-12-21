@@ -1,6 +1,6 @@
 # Arquitectura del sistema de pruebas
 
-Estado vigente a 2026-12-19. Este documento describe cómo se organizan las
+Estado vigente a 2026-12-21. Este documento describe cómo se organizan las
 pruebas, qué garantiza cada nivel y qué reglas deben cumplir las pruebas nuevas.
 Las cifras concretas de cada ejecución viven en los informes de `docs/informes/`
 y en los TRX de `TestResults/` (no se copian aquí para que no queden obsoletas).

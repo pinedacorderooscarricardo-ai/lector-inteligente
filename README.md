@@ -82,7 +82,7 @@ dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 146/14
 dotnet test tests/Lector.Integration.Core/Lector.Integration.Core.csproj  # ✅ 21/21
 # Total: 1220 (2026-12-21) = 761 + 196 + 96 + 146 + 21, sin eliminar ninguna
 # prueba previa. Las cifras anteriores (1042, 1160, 1217…) quedan como histórico en
-# docs/informes/; el detalle vigente está en docs/arquitectura/pruebas.md.
+# docs/informes/; la organización vigente de las pruebas está en docs/arquitectura/pruebas.md.
 ```
 
 Para Android, `scripts/verificar.ps1` configura automáticamente `JAVA_HOME`,
@@ -95,6 +95,47 @@ elimina `bin/` y `obj/` antes de crear el zip del código fuente.
 
 Las instrucciones de instalación del entorno están en
 [`docs/entorno/analisis-inicial.md`](docs/entorno/analisis-inicial.md).
+
+## Uso rápido
+
+### Requisitos por plataforma
+
+| Plataforma | Para compilar | Para ejecutar |
+|---|---|---|
+| Windows (app y consola) | .NET SDK 10 (LTS) y workload `maui-windows` | Consola: SAPI 5. App *unpackaged*: Windows App Runtime 1.8 y `DOTNET_ROOT` (ver limitaciones) |
+| Android | workload `maui-android`, JDK 17 y Android SDK 36 | Dispositivo o emulador (validación pendiente) |
+| Núcleo y pruebas | .NET SDK 10 | — |
+
+En este equipo el SDK se instaló en el perfil:
+`$env:PATH = "$env:LOCALAPPDATA\Microsoft\dotnet;$env:PATH"`.
+
+### Consola (solo Windows)
+
+Usa SAPI 5 y no necesita la app MAUI:
+
+```powershell
+dotnet run --project src/Lector.Cli
+```
+
+Comandos: `leer <texto>`, `preparar <texto>`, `archivo <ruta>`, `voces`, `voz <nombre>`,
+`velocidad <n>`, `volumen <n>`, `pausa`, `reanudar`, `detener`, `estado`, `ayuda`,
+`salir` (con alias en inglés: `read`, `file`, `voices`…). Opciones por comando:
+`-n`/`--sin-hablar`, `--codigo`, `--simbolos`, `--numeros`, `--emojis`, `--cultura`,
+`--voz`, `--velocidad`, `--volumen`, `--guardar` y `--lenguaje`. El detalle está en
+[`docs/arquitectura/cli.md`](docs/arquitectura/cli.md).
+
+### Aplicación de Windows
+
+Compílala con el comando de la sección anterior; el ejecutable queda en
+`src/Lector.App/bin/<configuración>/net10.0-windows10.0.19041.0/win-x64/Lector.App.exe`.
+Es *unpackaged*: para ejecutarlo hacen falta el Windows App Runtime 1.8 y `DOTNET_ROOT`
+apuntando al SDK instalado en el perfil. El instalador de Inno Setup está en
+`installer/LectorInteligente.iss`.
+
+### Aplicación de Android
+
+La compilación genera el APK; instálalo en un dispositivo o emulador con Android SDK 36.
+Las pruebas de audio real siguen pendientes por falta de dispositivo autorizado.
 
 ## Limitaciones conocidas
 

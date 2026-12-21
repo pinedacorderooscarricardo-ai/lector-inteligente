@@ -5,10 +5,47 @@ Auditoría inicial: [`auditoria-tecnica-inicial.md`](auditoria-tecnica-inicial.m
 Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 
 > **Registro cronológico:** cada sección conserva las cifras de su fecha y las
-> antiguas son instantáneas históricas, no estado actual. Para el estado vigente
-> consulta [`../README.md`](../README.md) y
-> [`arquitectura/pruebas.md`](arquitectura/pruebas.md); este documento aporta el
-> historial y la evidencia de cada etapa.
+> antiguas son instantáneas históricas, no estado actual. Para las cifras vigentes
+> consulta [`../README.md`](../README.md);
+> [`arquitectura/pruebas.md`](arquitectura/pruebas.md) describe la organización de
+> las pruebas. Este documento aporta el historial y la evidencia de cada etapa.
+
+## Índice
+
+- [Evidencia base (2026-12-08)](#evidencia-base-2026-12-08)
+- [Actualización 2026-12-09 (PROMPTS 01–05)](#actualización-2026-12-09-prompts-0105)
+- [Actualización integral PROMPTS 01–07 (2026-12-10)](#actualización-integral-prompts-0107-2026-12-10)
+- [Continuación de la integral (2026-12-10, segunda pasada)](#continuación-de-la-integral-2026-12-10-segunda-pasada)
+- [Actualización de interfaz según imagen de referencia (2026-12-11)](#actualización-de-interfaz-según-imagen-de-referencia-2026-12-11)
+- [Actualización de arquitectura (2026-12-13)](#actualización-de-arquitectura-2026-12-13)
+- [Actualización de deuda técnica (2026-12-14)](#actualización-de-deuda-técnica-2026-12-14)
+- [Actualización refactor profundo Prompts 2–4 (2026-12-15)](#actualización-refactor-profundo-prompts-24-2026-12-15)
+- [Auditoría del motor de audio — PROMPT 09 (2026-12-16)](#auditoría-del-motor-de-audio--prompt-09-2026-12-16)
+- [Pruebas de saltos y navegación de audio — PROMPT 11 (2026-12-16)](#pruebas-de-saltos-y-navegación-de-audio--prompt-11-2026-12-16)
+- [Integración real de audio (2026-12-17)](#integración-real-de-audio-2026-12-17)
+- [Refactorización arquitectónica de la CLI (2026-12-17)](#refactorización-arquitectónica-de-la-cli-2026-12-17)
+- [Línea base verificable (2026-12-18, Fase 0)](#línea-base-verificable-2026-12-18-fase-0)
+- [Incidente de integridad Git y prevención (2026-12-18)](#incidente-de-integridad-git-y-prevención-2026-12-18)
+- [Auditoría integral del motor de reproducción (2026-12-18)](#auditoría-integral-del-motor-de-reproducción-2026-12-18)
+- [Evidencia histórica (2026-11-28)](#evidencia-histórica-2026-11-28)
+- [Evidencia histórica (2026-11-21, tras la corrección)](#evidencia-histórica-2026-11-21-tras-la-corrección)
+- [Fases del documento maestro](#fases-del-documento-maestro)
+- [Condición de aceptación](#condición-de-aceptación)
+- [Actualización de la segunda intervención (2026-11-21)](#actualización-de-la-segunda-intervención-2026-11-21)
+- [Próximos pasos para cerrar la aceptación](#próximos-pasos-para-cerrar-la-aceptación)
+- [Actualización PROMPT 02 (2026-11-21) — sistema de voces](#actualización-prompt-02-2026-11-21--sistema-de-voces)
+- [Actualización PROMPT 03 (2026-11-21) — motor de reproducción continua](#actualización-prompt-03-2026-11-21--motor-de-reproducción-continua)
+- [Actualización PROMPT 04 (2026-11-22) — analizador inteligente de código](#actualización-prompt-04-2026-11-22--analizador-inteligente-de-código)
+- [Actualización PROMPT 04.1 (2026-11-22) — reparación integral del analizador](#actualización-prompt-041-2026-11-22--reparación-integral-del-analizador)
+- [Revisión de correcciones (2026-11-22) — compilada y probada en net10.0](#revisión-de-correcciones-2026-11-22--compilada-y-probada-en-net100)
+- [Corrección de regresiones (2026-11-28)](#corrección-de-regresiones-2026-11-28)
+- [Revisión global y correcciones (2026-11-28)](#revisión-global-y-correcciones-2026-11-28)
+- [Auditoría del motor de lectura de código (2026-12-08)](#auditoría-del-motor-de-lectura-de-código-2026-12-08)
+- [Auditoría integral de seguridad y robustez (2026-12-19)](#auditoría-integral-de-seguridad-y-robustez-2026-12-19)
+- [Corrección de pendientes sin hardware (2026-12-20)](#corrección-de-pendientes-sin-hardware-2026-12-20)
+- [R-01 y mantenimiento (2026-12-21)](#r-01-y-mantenimiento-2026-12-21)
+- [R-02 (2026-12-21)](#r-02-2026-12-21)
+- [R-05 (2026-12-21)](#r-05-2026-12-21)
 
 ## Evidencia base (2026-12-08)
 

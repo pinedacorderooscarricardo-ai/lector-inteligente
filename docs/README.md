@@ -10,7 +10,7 @@ contradice a un documento fechado, vale el vigente.
 | Pregunta | Documento |
 |---|---|
 | ¿Qué es el proyecto y cómo se compila? | [`../README.md`](../README.md) |
-| ¿Qué está hecho, compilado y verificado? | [`estado-de-etapas.md`](estado-de-etapas.md) (registro; la cifra vigente vive en el README y en `arquitectura/pruebas.md`) |
+| ¿Qué está hecho, compilado y verificado? | [`estado-de-etapas.md`](estado-de-etapas.md) (registro; la cifra vigente vive en el `README.md` raíz) |
 | ¿Qué se ha auditado y corregido en seguridad? | [`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md) |
 | ¿Cómo está organizado el código? | [`arquitectura/ARQUITECTURA.md`](arquitectura/ARQUITECTURA.md) |
 | ¿Cómo se organizan las pruebas y qué garantiza cada nivel? | [`arquitectura/pruebas.md`](arquitectura/pruebas.md) |
