@@ -24,7 +24,11 @@ public sealed class EmojiProcessor : IEmojiProcessor
         options ??= new EmojiProcessingOptions();
         if (string.IsNullOrEmpty(text)) return string.Empty;
 
-        var sb = new StringBuilder(text.Length + 64);
+        // El StringBuilder se crea solo al encontrar el primer emoji: en texto sin
+        // emojis no se copia el documento carácter a carácter (antes se asignaba
+        // una cadena por cada rune no emoji con rune.ToString()).
+        StringBuilder? sb = null;
+        var copied = 0;
         var index = 0;
         var consecutive = 0;
         string? lastDescription = null;
@@ -34,26 +38,29 @@ public sealed class EmojiProcessor : IEmojiProcessor
             var status = Rune.DecodeFromUtf16(text.AsSpan(index), out var rune, out var consumed);
             if (status != OperationStatus.Done)
             {
-                sb.Append(text[index]);
                 index++;
                 continue;
             }
 
-            var isKeycapStart = rune.Value is >= '0' and <= '9' &&
-                                IsFollowingCodePoint(text, index + consumed, VariationSelector);
+            // Keycap: [0-9#*] con Variation Selector opcional y 20E3 (1️⃣, #️⃣, *️⃣).
+            var isKeycapStart = (rune.Value is (>= '0' and <= '9') or '#' or '*') &&
+                                IsKeycapSequence(text, index + consumed);
 
             if (!IsEmojiRune(rune) && !isKeycapStart)
             {
-                sb.Append(rune.ToString());
                 index += consumed;
                 consecutive = 0;
                 lastDescription = null;
                 continue;
             }
 
+            // Primer emoji: se materializa de una vez todo lo anterior.
+            sb ??= new StringBuilder(text.Length + 64).Append(text, copied, index - copied);
+
             var length = ConsumeSequence(text, index, consumed);
             var sequence = text.Substring(index, length);
             index += length;
+            copied = index;
 
             if (options.Mode == EmojiMode.Omit)
                 continue;
@@ -70,11 +77,26 @@ public sealed class EmojiProcessor : IEmojiProcessor
             lastDescription = description;
         }
 
+        // Sin emojis la única transformación es la normalización de espacios de
+        // siempre; así se evita construir una copia intermedia del documento.
+        if (sb is null)
+            return TextNormalization.CollapseWhitespace(text);
+
+        sb.Append(text, copied, text.Length - copied);
         return TextNormalization.CollapseWhitespace(sb.ToString());
     }
 
+    private static readonly string[] SpanishDigitNames =
+        { "cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve" };
+
+    private static readonly string[] EnglishDigitNames =
+        { "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine" };
+
     private static string Describe(string sequence, ProcessingCulture culture)
     {
+        if (TryDescribeKeycap(sequence, culture, out var keycap))
+            return keycap;
+
         if (EmojiCatalog.TryResolve(sequence, culture, out var name))
             return name;
 
@@ -97,6 +119,42 @@ public sealed class EmojiProcessor : IEmojiProcessor
         return EmojiCatalog.Fallback;
     }
 
+    /// <summary>
+    /// Describe un keycap por su tecla hablada: antes 1️⃣ caía en «emoji» (al
+    /// quitar modificadores quedaba «1», sin entrada en el catálogo) y #️⃣/*️⃣ ni
+    /// se detectaban.
+    /// </summary>
+    private static bool TryDescribeKeycap(string sequence, ProcessingCulture culture, out string name)
+    {
+        name = string.Empty;
+        var status = Rune.DecodeFromUtf16(sequence.AsSpan(), out var rune, out var consumed);
+        if (status != OperationStatus.Done ||
+            rune.Value is not ((>= '0' and <= '9') or '#' or '*'))
+            return false;
+
+        var rest = sequence.AsSpan(consumed);
+        if (rest.StartsWith("\uFE0F"))
+            rest = rest[1..];
+        if (!rest.SequenceEqual("\u20E3"))
+            return false;
+
+        var spanish = culture == ProcessingCulture.Spanish;
+        name = rune.Value switch
+        {
+            '#' => spanish ? "número" : "number",
+            '*' => spanish ? "asterisco" : "asterisk",
+            _ => (spanish ? SpanishDigitNames : EnglishDigitNames)[rune.Value - '0']
+        };
+        return true;
+    }
+
+    private static bool IsKeycapSequence(string text, int index)
+    {
+        if (IsFollowingCodePoint(text, index, VariationSelector))
+            index++;
+        return IsFollowingCodePoint(text, index, Keycap);
+    }
+
     private static int? ExtractSkinTone(string sequence)
     {
         foreach (var rune in sequence.EnumerateRunes())
@@ -110,11 +168,23 @@ public sealed class EmojiProcessor : IEmojiProcessor
     private static string StripModifiers(string sequence)
     {
         var sb = new StringBuilder(sequence.Length);
-        foreach (var rune in sequence.EnumerateRunes())
+        var index = 0;
+        while (index < sequence.Length)
         {
-            if (rune.Value is VariationSelector or Keycap or (>= SkinToneStart and <= SkinToneEnd))
+            var status = Rune.DecodeFromUtf16(sequence.AsSpan(index), out var rune, out var consumed);
+            if (status != OperationStatus.Done)
+            {
+                sb.Append(sequence[index]);
+                index++;
                 continue;
-            sb.Append(rune.ToString());
+            }
+            if (rune.Value is VariationSelector or Keycap or (>= SkinToneStart and <= SkinToneEnd))
+            {
+                index += consumed;
+                continue;
+            }
+            sb.Append(sequence.AsSpan(index, consumed));
+            index += consumed;
         }
         return sb.ToString();
     }

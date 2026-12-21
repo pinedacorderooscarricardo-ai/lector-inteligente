@@ -35,7 +35,7 @@ function Invoke-VerificationStep {
     }
 }
 
-# DOC-2: los nueve proyectos con packages.lock.json se restauran en modo bloqueado.
+# DOC-2: los proyectos con packages.lock.json se restauran en modo bloqueado.
 # Lector.App no tiene lock file (RestorePackagesWithLockFile se anula en Directory.Build.props).
 $projectsWithLock = @(
     'src\Lector.Shared\Lector.Shared.csproj',
@@ -43,20 +43,22 @@ $projectsWithLock = @(
     'src\Lector.Infrastructure\Lector.Infrastructure.csproj',
     'src\Lector.Presentation\Lector.Presentation.csproj',
     'src\Lector.Cli\Lector.Cli.csproj',
+    'tests\Lector.TestSupport\Lector.TestSupport.csproj',
     'tests\Lector.Core.Tests\Lector.Core.Tests.csproj',
     'tests\Lector.Infrastructure.Tests\Lector.Infrastructure.Tests.csproj',
     'tests\Lector.Cli.Tests\Lector.Cli.Tests.csproj',
     'tests\Lector.App.Tests\Lector.App.Tests.csproj',
     'tests\Lector.Integration.Support\Lector.Integration.Support.csproj',
     'tests\Lector.Integration.Core\Lector.Integration.Core.csproj',
-    'tests\Lector.Integration.Windows\Lector.Integration.Windows.csproj'
+    'tests\Lector.Integration.Windows\Lector.Integration.Windows.csproj',
+    'tests\Lector.Benchmarks\Lector.Benchmarks.csproj'
 )
 
 # DOC-2: -warnaserror queda activo: INF-2 (CS8604 en PreferencesStoreAdapter)
 # se corrigio haciendo que LocalStore.SetSetting acepte object? sin suprimir con '!'.
 $warningArgs = @('-warnaserror')
 # --locked-mode solo es valido en `dotnet restore`; la restauracion bloqueada ya
-# se ejecuta arriba para los nueve proyectos con lock file.
+# se ejecuta arriba para los catorce proyectos con lock file.
 $buildArgs = @('-v', 'minimal', '--no-restore') + $warningArgs
 
 Invoke-VerificationStep 'Version de .NET' @('--version')
@@ -161,5 +163,11 @@ Invoke-VerificationStep 'Cargas de trabajo instaladas (para compilacion MAUI)' @
 # Los guards de capas viven en comprobar-capas.ps1, compartido con CI para
 # que no puedan divergir (antes solo corrían en local).
 & (Join-Path $PSScriptRoot 'comprobar-capas.ps1') -Root $root
+# En PowerShell 5.1 un comando nativo/script con exit 1 no lanza con
+# $ErrorActionPreference = 'Stop': hay que mirar el codigo de salida.
+if ($LASTEXITCODE -ne 0) {
+    Write-Host 'ERROR: los guards de capas han fallado.' -ForegroundColor Red
+    exit 1
+}
 
 Write-Host '== Verificacion completada =='

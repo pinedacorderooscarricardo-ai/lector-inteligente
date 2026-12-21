@@ -358,6 +358,19 @@ public class RtfTextExtractorTests
     }
 
     [Fact]
+    public async Task OverflowingGroupsRestoreTheirStateWhenClosed()
+    {
+        // Los grupos más allá del tope no se apilaban: un destino ignorado
+        // (\*\fonttbl) abierto en desbordamiento dejaba emit=false para el resto
+        // del documento y se perdía el texto posterior.
+        var rtf = @"{\rtf1\ansi " + new string('{', 600) + @"{\*\fonttbl oculto}visible" +
+                  new string('}', 600) + "}";
+        var content = await ImportRtfAsync(rtf);
+        Assert.Contains("visible", content);
+        Assert.DoesNotContain("oculto", content);
+    }
+
+    [Fact]
     public async Task ThousandsOfLeadingParagraphsNormalizeFastAndExact()
     {
         var builder = new System.Text.StringBuilder(@"{\rtf1\ansi");

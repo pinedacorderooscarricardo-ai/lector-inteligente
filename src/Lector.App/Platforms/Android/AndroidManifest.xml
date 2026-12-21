@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:allowBackup="false" android:icon="@mipmap/appicon" android:roundIcon="@mipmap/appicon_round" android:supportsRtl="true"></application>
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- allowBackup=false y fullBackupContent=false cubren Android <= 11; las
+         reglas de extracción excluyen también la copia y la transferencia
+         directa entre dispositivos de Android 12+. La app es offline: no se
+         declara ningún permiso de red (INTERNET/ACCESS_NETWORK_STATE). -->
+    <application android:allowBackup="false" android:fullBackupContent="false"
+                 android:dataExtractionRules="@xml/data_extraction_rules"
+                 android:icon="@mipmap/appicon" android:roundIcon="@mipmap/appicon_round"
+                 android:supportsRtl="true"></application>
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="36" />
 </manifest>

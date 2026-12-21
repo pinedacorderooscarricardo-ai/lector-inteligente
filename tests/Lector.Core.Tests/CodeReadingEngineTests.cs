@@ -368,6 +368,17 @@ public class CodeReadingEngineTests
     }
 
     [Fact]
+    public async Task ReadAsync_WithCancelledToken_ThrowsEvenForShortSource()
+    {
+        // La ruta corta es síncrona: antes ignoraba el token y bloqueaba al llamador.
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => _engine.ReadAsync("x = 1;", ct: cts.Token));
+    }
+
+    [Fact]
     public void Cache_ReusesResultsAndInvalidatesOnRegistration()
     {
         var engine = new CodeReadingEngine();

@@ -41,8 +41,9 @@ public sealed class CliVoiceService
     /// <summary>
     /// Selecciona una voz del catálogo por id, nombre o cultura. La persistencia
     /// entre comandos sigue siendo responsabilidad de <see cref="CliState"/>.
+    /// Devuelve false si no hay coincidencia para que el comando pueda fallar.
     /// </summary>
-    public async Task SelectAsync(CliState state, string name)
+    public async Task<bool> SelectAsync(CliState state, string name)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -56,12 +57,13 @@ public sealed class CliVoiceService
         if (match is null)
         {
             _console.Error.WriteLine($"No se encontró la voz '{name}'. Usa 'voces' para listarlas.");
-            return;
+            return false;
         }
 
         await _catalog.SelectAvailableAsync(match, requireVerified: false, persist: false)
             .ConfigureAwait(false);
         state.VoiceId = match.Voice.Id;
         _console.WriteLine($"Voz seleccionada: {match.Voice.DisplayName}");
+        return true;
     }
 }

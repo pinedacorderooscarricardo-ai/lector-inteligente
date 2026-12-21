@@ -14,6 +14,17 @@ public static class EnglishNumberConverter
         "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"
     };
 
+    // Inmutables: se declaran una vez, no por cada número convertido.
+    private static readonly (ulong Value, string Word)[] Scales =
+    {
+        (1_000_000_000_000_000_000UL, "quintillion"),
+        (1_000_000_000_000_000UL, "quadrillion"),
+        (1_000_000_000_000UL, "trillion"),
+        (1_000_000_000UL, "billion"),
+        (1_000_000UL, "million"),
+        (1_000UL, "thousand")
+    };
+
     public static string Convert(long value) => value switch
     {
         long.MinValue => "minus " + ConvertMagnitude((ulong)long.MaxValue + 1UL),
@@ -26,19 +37,9 @@ public static class EnglishNumberConverter
     {
         if (value == 0) return "zero";
 
-        var parts = new List<string>();
-        var scales = new (ulong Value, string Word)[]
-        {
-            (1_000_000_000_000_000_000UL, "quintillion"),
-            (1_000_000_000_000_000UL, "quadrillion"),
-            (1_000_000_000_000UL, "trillion"),
-            (1_000_000_000UL, "billion"),
-            (1_000_000UL, "million"),
-            (1_000UL, "thousand")
-        };
-
+        var parts = new List<string>(4);
         var rest = value;
-        foreach (var (scale, word) in scales)
+        foreach (var (scale, word) in Scales)
         {
             var quotient = rest / scale;
             if (quotient == 0) continue;

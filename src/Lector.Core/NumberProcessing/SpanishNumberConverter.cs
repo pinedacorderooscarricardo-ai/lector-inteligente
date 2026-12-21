@@ -20,6 +20,19 @@ public static class SpanishNumberConverter
         "seiscientos", "setecientos", "ochocientos", "novecientos"
     };
 
+    // Las escalas son inmutables: se declaran una vez y no se asignan en cada
+    // conversión (antes se creaba el array de 7 tuplas por cada número leído).
+    private static readonly (ulong Value, string Word)[] Scales =
+    {
+        (1_000_000_000_000_000_000UL, "trillón"),
+        (1_000_000_000_000_000UL, "mil billones"),
+        (1_000_000_000_000UL, "billón"),
+        (1_000_000_000UL, "mil millones"),
+        (1_000_000UL, "millón"),
+        (1_000UL, "mil"),
+        (1UL, "")
+    };
+
     public static string Convert(long value) => value switch
     {
         long.MinValue => "menos " + ConvertMagnitude((ulong)long.MaxValue + 1UL),
@@ -32,20 +45,9 @@ public static class SpanishNumberConverter
     {
         if (value == 0) return "cero";
 
-        var parts = new List<string>();
-        var scales = new (ulong Value, string Word)[]
-        {
-            (1_000_000_000_000_000_000UL, "trillón"),
-            (1_000_000_000_000_000UL, "mil billones"),
-            (1_000_000_000_000UL, "billón"),
-            (1_000_000_000UL, "mil millones"),
-            (1_000_000UL, "millón"),
-            (1_000UL, "mil"),
-            (1UL, "")
-        };
-
+        var parts = new List<string>(4);
         var rest = value;
-        foreach (var (scale, word) in scales)
+        foreach (var (scale, word) in Scales)
         {
             var quotient = rest / scale;
             if (quotient == 0) continue;

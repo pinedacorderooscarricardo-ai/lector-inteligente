@@ -47,6 +47,33 @@ public class EmojiProcessorTests
         Assert.Contains("tono de piel", result);
     }
 
+    // Regresión: 1️⃣ se describía como «emoji» (el catálogo no tenía «1»),
+    // 1⃣ sin FE0F no se detectaba y #️⃣/*️⃣ ni se reconocían como secuencia.
+    [Theory]
+    [InlineData("1️⃣", "uno")]
+    [InlineData("1⃣", "uno")]
+    [InlineData("#️⃣", "número")]
+    [InlineData("*️⃣", "asterisco")]
+    public void InterpretsKeycaps(string emoji, string expected)
+    {
+        var result = _processor.Process($"Pulsa {emoji}");
+        Assert.Contains(expected, result);
+        Assert.DoesNotContain("emoji", result);
+    }
+
+    [Theory]
+    [InlineData("1️⃣", "one")]
+    [InlineData("#️⃣", "number")]
+    [InlineData("*️⃣", "asterisk")]
+    public void InterpretsKeycapsInEnglish(string emoji, string expected)
+    {
+        var result = _processor.Process($"Press {emoji}", new EmojiProcessingOptions
+        {
+            Culture = ProcessingCulture.English
+        });
+        Assert.Contains(expected, result);
+    }
+
     [Theory]
     [InlineData("😊", "smiling face")]
     [InlineData("❤️", "red heart")]

@@ -49,6 +49,23 @@ public class ReadingHistoryTests
     }
 
     [Fact]
+    public void Add_SamePathWithDifferentCasing_DoesNotDuplicate()
+    {
+        // En Windows «C:\Docs\A.txt» y «c:\docs\a.txt» son el mismo archivo.
+        var adapter = CreateAdapter(out var store);
+        using (store)
+        {
+            adapter.Add(Entry("1", @"C:\Docs\A.txt", 100));
+            adapter.Add(Entry("2", @"c:\docs\a.txt", 300));
+
+            var recent = adapter.GetRecent();
+
+            Assert.Single(recent);
+            Assert.Equal("2", recent[0].Id);
+        }
+    }
+
+    [Fact]
     public void Add_BeyondCap_DiscardsOldest()
     {
         var adapter = CreateAdapter(out var store);

@@ -99,7 +99,7 @@ del informe integral):
 ## Actualización de interfaz según imagen de referencia (2026-12-11)
 
 La UI de `Lector.App` se rehízo siguiendo la imagen `WhatsApp Image 2026-12-10 at
-6.18.58 PM.jpeg` (archivo sin versionar en la raíz): paleta roja granate/dorada/crema,
+6.18.58 PM.jpeg` (versionada en la raíz del repositorio): paleta roja granate/dorada/crema,
 barra lateral roja, cabecera del documento, paneles «Modos de lectura» y «Voz y
 reproducción» y reproductor inferior. En ventana ancha (≥1120 px) se reproduce ese
 layout; en estrecha (móvil) las mismas secciones —plantillas `DataTemplate` compartidas
@@ -248,10 +248,11 @@ Informe completo: [`informes/integracion-audio-2026-12-17.md`](informes/integrac
 | Área | Resultado |
 |---|---|
 | Infraestructura | `Lector.Integration.Core`/`Support` incorporados a la solución (antes no compilaban ni estaban en CI) y nuevo `Lector.Integration.Windows` (`net10.0-windows`) con las fuentes de producción de la app enlazadas sin modificar. |
-| Windows real | ✅ **28/28**: SAPI real (voces, selección, síntesis WAV con señal, velocidad/volumen, texto extenso, cancelación, `Stop`, liberación), pipeline completo, adaptador Windows de la app, `WindowsAudioOutput` (MediaPlayer) y reproducción directa. |
+| Windows real | ✅ **30/30** (reejecutado 2026-12-18 UTC): SAPI real (voces, selección, síntesis WAV con señal, velocidad/volumen, texto extenso, cancelación, `Stop`, liberación), pipeline completo, adaptador Windows de la app, `WindowsAudioOutput` (MediaPlayer), reproducción directa y captura loopback WASAPI (D-20 tono de calibración medido a 1000 Hz; D-21 pipeline SAPI de 3 fragmentos con salida real). |
+| Validación objetiva (FASE H) | ✅ Captura loopback WASAPI compartida sobre el endpoint por defecto (`WasapiLoopbackCapture`, solo pruebas). En este equipo virtual el endpoint marca discontinuidades y pérdidas de fotogramas (D-20: 19 paquetes/190 ms; D-21: 74 paquetes/680 ms), registradas en la evidencia; no se evalúa calidad perceptual. Evidencia: `tests/artifacts/integracion/20261217-203046-9052d5/`. |
 | Android real | ⚠️ **No ejecutado**: sin dispositivo ni emulador; requiere proyecto de instrumentación y hardware. |
 | Errores encontrados | 1 carrera de cancelación real en `WindowsSpeechSynthesizer` (corregida), 7 expectativas obsoletas y un `using` que impedían compilar la suite de integración existente, y un bloqueo del host con la primera versión combinada de la prueba de estabilidad (reescrita y acotada). |
-| CI | Las clases A y B se ejecutan en `.github/workflows/ci.yml` y `scripts/verificar.ps1`; la clase D (hardware de audio) se ejecuta solo en equipos con endpoint y se auto-omite en CI. |
+| CI | Las clases A y B se ejecutan en `.github/workflows/ci.yml` y `scripts/verificar.ps1`; la clase D (hardware de audio, 8 escenarios incluidos los de loopback) se ejecuta solo en equipos con endpoint y queda excluida de CI. |
 
 ## Refactorización arquitectónica de la CLI (2026-12-17)
 
@@ -293,6 +294,18 @@ Core + 30 integración Windows). Evidencia cruda en
 `tests/artifacts/baseline/20261218-061607-bb4a7fd/` (manifiesto, logs y TRX; ignorada
 por Git). Los TRX de `TestResults/` (2026-12-06 a 12-15) y los runs de integración
 `20261217-*` quedan como históricos.
+
+## Incidente de integridad Git y prevención (2026-12-18)
+
+Informe completo: [`informes/incidente-integridad-git-2026-12-18.md`](informes/incidente-integridad-git-2026-12-18.md).
+
+| Área | Resultado |
+|---|---|
+| Causa | 21 cierres inesperados en 10 días (evento 6008); batería con 2.901/41.440 mWh (~7 %) y un bloque defectuoso del HDD el 16/12. Varios metadatos de worktrees quedaron a cero tras los cortes. |
+| Reparación | Índices de `analyzer-lexer`/`narration`/`parsers` reconstruidos desde `HEAD` (0 cambios previos); worktree administrativo huérfano eliminado; `ORIG_HEAD` y `.git/info/refs` regenerados; copia en `%TEMP%\opencode\git-repair-backup-20261218-100746`. |
+| Verificación | `git fsck --full` y `git maintenance run --task=geometric-repack` con código 0; 17 worktrees con `git status` correcto; sin ficheros a cero. |
+| Prevención | `core.fsync=all` y `core.fsyncMethod=fsync` locales; nuevo `scripts/verificar-git.ps1`; batería baja pasa a hibernar al 20 % y crítica al 10 %. |
+| Pendiente | Sustituir batería, revisar disco con `chkdsk`/SMART y confirmar respaldo externo. El software no puede evitar un corte eléctrico. |
 
 ## Auditoría integral del motor de reproducción (2026-12-18)
 
@@ -342,9 +355,9 @@ Informe completo: [`informes/auditoria-motor-reproduccion-2026-12-18.md`](inform
 | 6. Configuración en UI | ✅ Implementado | `SymbolMode`, `EmojiMode`, `NumberMode`, `CodeReadingMode`, `SelectedVoiceOption`, `ReadingRate`, `ReadingCulture` enlazados y propagados a los procesadores; botones Pausa/Reanudación. |
 | 7. Analizador de código | ✅ Mejorado (PROMPT 04) | Lexer propio, parser estructural sobre tokens, detección con confianza/ambigüedad para 14 lenguajes, cadenas y comentarios indivisibles, modos natural/explicación/técnico, caché LRU y lectura asíncrona. Ver [`informes/analizador-inteligente-codigo.md`](informes/analizador-inteligente-codigo.md). |
 | 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode, fuentes Type0 con `/ToUnicode` de uno o dos bytes y objetos comprimidos en `/ObjStm`); archivo original intacto. Se rechazan con mensaje explícito los PDF escaneados, cifrados o con Type0 sin un mapa Unicode utilizable. |
-| 9. Pruebas | ✅ Ampliadas | **574 pruebas automatizadas (423 núcleo + 128 infraestructura + 23 CLI)**: audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline, perfiles, composición compartida y sesión de consola. Las cifras de 441, 398, 362, 302, 122/16/138 que aparecen más abajo son instantáneas históricas. |
+| 9. Pruebas | ✅ Ampliadas | Audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline, perfiles, composición compartida y sesión de consola. **Las cifras de esta fila y de las siguientes (574, 441, 398, 362, 302, 122/16/138) son instantáneas históricas**: el conteo vigente se publica en `docs/informes/` y en los TRX de cada ejecución. |
 | 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` excluye `bin/` y `obj/`; `scripts/empaquetar.ps1` los elimina antes de crear el zip (toda compilación posterior los regenera). |
-| 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y 441 pruebas ✅ en net10.0. `Lector.App` compila ✅ para Android y Windows con `-warnaserror`; pruebas de audio reales en dispositivo **pendientes**. |
+| 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y las suites unitarias ✅ en net10.0 (441 es la instantánea histórica de esta fase; el conteo vigente está en `docs/informes/`). `Lector.App` compila ✅ para Android y Windows con `-warnaserror`; pruebas de audio reales en dispositivo **pendientes**. |
 
 ## Condición de aceptación
 
@@ -544,4 +557,24 @@ Informe completo: [`informes/auditoria-motor-lectura-codigo-2026-12-08.md`](info
 | Roslyn | ⚠️ Evaluado, no adoptado | Ver ADR-0002 (reescrito con la reevaluación): cubre solo C#, añade peso al núcleo y no estaba en la caché local |
 | Compilación y pruebas | ✅ Verificadas | Shared/Core/Infrastructure/CLI 0/0; `Lector.App` Windows y Android con `-warnaserror` 0/0; **391/89/20 = 500/500**. `verificar.ps1` se interrumpió por reinicio del entorno durante el empaquetado Android; ese paso se reejecutó suelto con el mismo resultado. Infrastructure dio un fallo intermitente (`database is locked` bajo carga) que pasó aislado y en la repetición completa — preexistente, sin cambios en esa capa. |
 | Audio en dispositivo | ⚠️ Pendiente | Sin dispositivo/emulador: los silencios reales entre fragmentos siguen sin medirse. |
+
+## Auditoría integral de seguridad y robustez (2026-12-19)
+
+Informe completo: [`informes/auditoria-integral-seguridad-2026-12-19.md`](informes/auditoria-integral-seguridad-2026-12-19.md) y resumen en
+[`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md).
+
+| Área | Resultado |
+|---|---|
+| Entorno | Reparado: XML inválido en `tests/Directory.Build.props`, prueba Core que no compilaba (`TimeSpan.Infinite`), expectativa de métricas imposible, y `packages.lock.json`/caché NuGet/`obj` con bytes NUL por los cortes de energía. |
+| Entradas hostiles | Fuzz determinista nuevo (9 casos de prueba): encontró y se corrigió un desbordamiento `int` en RTF (`\binN`) que causaba `IndexOutOfRangeException`. XML inválido de EPUB/DOCX se normaliza a `InvalidDataException`. |
+| CLI | Valores vacíos rechazados, apóstrofos dentro de tokens preservados, `archivo` une la ruta, `salir` tras opciones termina el bucle, voz inexistente y errores de opción devuelven código 1, y los comandos de voz ya no bloquean el prompt durante la reproducción. |
+| Audio | `PlaybackSession` descarta eventos tardíos de la sesión anterior; SAPI solo actualiza velocidad/volumen si el motor los aplica, tolera objetos liberados en callbacks y revalida el dispose tras la compuerta. |
+| Android | Reglas de extracción de datos (copia y transferencia), `fullBackupContent=false`, permiso `ACCESS_NETWORK_STATE` retirado, barrido de `lector-out-*` y de las copias del selector en caché. |
+| Persistencia | `PRAGMA secure_delete=ON` en cada conexión. |
+| SCA | ✅ 0 paquetes vulnerables en 9 proyectos (`--vulnerable --include-transitive`). |
+| `dotnet test` Core / Infrastructure / CLI / App | ✅ **728 + 191 + 96 + 145 = 1160/1160** |
+| Integración Core (clase A) | ✅ 21/21 |
+| `Lector.App` Windows / Android `-warnaserror` | ✅ 0 errores, 0 advertencias (2026-12-19) |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
+| Pendiente | Ventana de pausa al inicio de fragmento; espera sin cota al worker; copias de seguridad con historial borrado; dispositivo Android real y evaluación perceptual (sin hardware). |
 

@@ -1,9 +1,11 @@
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using Lector.Core.Abstractions;
 using Lector.Core.Configuration;
+using Lector.Core.TextProcessing;
 using Lector.Shared.Enums;
 using Lector.Shared.Models;
 
@@ -19,6 +21,12 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
     /// <summary>Número máximo de resultados memorizados (demostrablemente útiles al repetir lectura).</summary>
     public const int CacheCapacity = 8;
 
+    /// <summary>
+    /// Presupuesto aproximado de caracteres de narración retenidos: la capacidad
+    /// por entradas no acota la memoria si cada documento es enorme.
+    /// </summary>
+    private const long CacheMaxChars = 4_000_000;
+
     private readonly Dictionary<string, ICodeAnalyzer> _analyzers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ICodeAnalyzer _fallbackAnalyzer;
     private readonly object _cacheGate = new();
@@ -26,6 +34,7 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
     private readonly LinkedList<string> _recency = new();
     private int _hits;
     private int _misses;
+    private long _cachedChars;
 
     public CodeReadingEngine(ICodeAnalyzer? fallbackAnalyzer = null)
         : this(fallbackAnalyzer, null)
@@ -66,6 +75,7 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
             // Un analizador nuevo cambia el resultado: se invalida la caché.
             _cache.Clear();
             _recency.Clear();
+            _cachedChars = 0;
         }
     }
 
@@ -96,9 +106,12 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
         lock (_cacheGate)
         {
             _misses++;
+            var cost = (long)result.Narration.Length;
             if (_cache.TryGetValue(key, out var existing))
             {
+                _cachedChars -= existing.Result.Narration.Length;
                 _cache[key] = (result, existing.Node);
+                _cachedChars += cost;
                 _recency.Remove(existing.Node);
                 _recency.AddLast(existing.Node);
             }
@@ -106,10 +119,14 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
             {
                 var node = _recency.AddLast(key);
                 _cache[key] = (result, node);
+                _cachedChars += cost;
             }
-            while (_cache.Count > CacheCapacity)
+            // Doble cota: número de entradas y caracteres retenidos.
+            while (_cache.Count > CacheCapacity ||
+                   (_cachedChars > CacheMaxChars && _cache.Count > 0))
             {
                 var oldest = _recency.First!;
+                _cachedChars -= _cache[oldest.Value].Result.Narration.Length;
                 _cache.Remove(oldest.Value);
                 _recency.RemoveFirst();
             }
@@ -125,9 +142,15 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(source);
+        // La ruta corta es síncrona: comprobar el token antes de bloquear.
+        ct.ThrowIfCancellationRequested();
         if (source.Length < 16_000)
             return Read(source, options);
-        return await Task.Run(() => Read(source, options), ct).ConfigureAwait(false);
+        return await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return Read(source, options);
+        }, ct).ConfigureAwait(false);
     }
 
     private CodeReadingResult ReadUncached(string source, CodeReadingOptions options)
@@ -193,14 +216,19 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
                 .ToArray();
         }
 
-        var fallbackCount = statements.Count(s => s.WasFallback);
+        var fallbackCount = 0;
+        var nestedCount = 0;
+        foreach (var statement in statements)
+        {
+            if (statement.WasFallback) fallbackCount++;
+            if (statement.Depth > 0) nestedCount++;
+        }
         if (fallbackCount > 0)
             notes.Add(new ProcessingNote("CODE_FALLBACK",
                 spanish
                     ? $"{fallbackCount} instrucción(es) se leyeron en modo técnico por no poder interpretarse."
                     : $"{fallbackCount} statement(s) were read technically because they could not be interpreted.", -1));
 
-        var nestedCount = statements.Count(s => s.Depth > 0);
         if (nestedCount > 0)
             notes.Add(new ProcessingNote("CODE_NESTED",
                 spanish
@@ -229,7 +257,7 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
         {
             var text = NarrateStatement(statement, options, language, statement.Depth > lastDepth);
             if (string.IsNullOrWhiteSpace(text)) continue;
-            text = Regex.Replace(text, @"\s+", " ").Trim();
+            text = TextNormalization.CollapseWhitespace(text);
             if (text.Length == 0) continue;
             // La profundidad solo avanza con instrucciones realmente emitidas:
             // una vacía (p. ej. comentario desactivado) no debe comerse el
@@ -289,20 +317,39 @@ public sealed class CodeReadingEngine : ICodeReadingEngine
         return text;
     }
 
+    /// <summary>
+    /// Clave de caché única por (opciones, fuente) sin copiar el documento: la
+    /// firma corta se hashea en UTF-8 y el texto se hashea como sus unidades
+    /// UTF-16 tal cual (con su longitud delante para que la concatenación no sea
+    /// ambigua). Antes se construía una cadena con el documento completo, se
+    /// codificaba a UTF-8 y se hasheaba en cada lectura, incluso con acierto.
+    /// </summary>
     private static string CacheKey(string source, CodeReadingOptions options)
     {
-        var signature = new StringBuilder(source.Length + 128)
+        var signature = new StringBuilder(160)
             .Append((int)options.Mode).Append('|')
             .Append((int)options.Culture).Append('|')
-            .Append(options.Language).Append('|')
-            .Append(options.FileName).Append('|')
+            // Longitud delante de cada cadena: sin ella «a|b»+«c» y «a»+«b|c»
+            // producían la misma firma.
+            .Append(options.Language?.Length ?? 0).Append(':').Append(options.Language).Append('|')
+            .Append(options.FileName?.Length ?? 0).Append(':').Append(options.FileName).Append('|')
             .Append(options.ReadComments).Append('|')
             .Append(options.ReadStrings).Append('|')
             .Append((int)options.IdentifierStyle).Append('|')
             .Append((int)options.SymbolMode).Append('|');
-        foreach (var symbol in options.SymbolExceptions.OrderBy(s => s, StringComparer.Ordinal))
-            signature.Append(symbol).Append(',');
-        signature.Append('|').Append(source);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signature.ToString())));
+        if (options.SymbolExceptions.Count > 0)
+        {
+            foreach (var symbol in options.SymbolExceptions.OrderBy(s => s, StringComparer.Ordinal))
+                signature.Append(symbol.Length).Append(':').Append(symbol).Append(',');
+        }
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes(signature.ToString()));
+
+        Span<byte> length = stackalloc byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32LittleEndian(length, source.Length);
+        hash.AppendData(length);
+        hash.AppendData(MemoryMarshal.AsBytes(source.AsSpan()));
+        return Convert.ToHexString(hash.GetHashAndReset());
     }
 }

@@ -82,7 +82,7 @@ public static class DocumentImporter
     /// </summary>
     private static async Task<string> ReadTextAsync(string path, CancellationToken ct, ImportBudget budget)
     {
-        var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+        var bytes = await ReadBoundedAsync(path, MaxDocumentBytes, ct).ConfigureAwait(false);
         string text;
 
         // UTF-32 LE empieza por FF FE 00 00: hay que comprobarlo antes que UTF-16 LE.
@@ -124,7 +124,7 @@ public static class DocumentImporter
             // si es válido; si no, Latin-1 sin pérdida (byte = carácter), que el
             // extractor interpreta según \ansicpg. Leer con el UTF-8 por defecto
             // convertiría esos bytes en U+FFFD de forma silenciosa e irreversible.
-            var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+            var bytes = await ReadBoundedAsync(path, MaxDocumentBytes, ct).ConfigureAwait(false);
             var offset = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
             string raw;
             bool rawBytes;
@@ -159,7 +159,7 @@ public static class DocumentImporter
 
         if (extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
         {
-            var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+            var bytes = await ReadBoundedAsync(path, MaxDocumentBytes, ct).ConfigureAwait(false);
             var text = await Task.Run(() => PdfTextExtractor.Extract(bytes, budget, ct), ct).ConfigureAwait(false);
             if (text.Length == 0)
                 throw new InvalidDataException(
@@ -169,4 +169,37 @@ public static class DocumentImporter
 
         throw new NotSupportedException($"Formato no compatible: {extension}");
     }
+
+    /// <summary>
+    /// Lee el archivo completo con el tope aplicado a los bytes leídos, no solo
+    /// al tamaño observado antes: entre <see cref="FileInfo.Length"/> y la
+    /// lectura el archivo puede crecer o ser sustituido, y un ReadAllBytes ciego
+    /// reservaría toda su memoria. Falla con <see cref="InvalidDataException"/>
+    /// al superar <paramref name="maxBytes"/>.
+    /// </summary>
+    internal static async Task<byte[]> ReadBoundedAsync(string path, long maxBytes,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (maxBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxBytes));
+
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.Read, bufferSize: 81_920, useAsync: true);
+        using var output = new MemoryStream();
+        var buffer = new byte[81_920];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            if (output.Length + read > maxBytes)
+                throw new InvalidDataException(
+                    $"El documento supera el límite de {DescribeLimit(maxBytes)}.");
+            output.Write(buffer, 0, read);
+        }
+        return output.ToArray();
+    }
+
+    private static string DescribeLimit(long maxBytes) => maxBytes >= 1024 * 1024
+        ? $"{maxBytes / (1024 * 1024)} MB"
+        : $"{maxBytes} bytes";
 }

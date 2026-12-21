@@ -32,4 +32,11 @@ public sealed class CliState
 
     /// <summary>Lenguaje de programación forzado (--lenguaje); null = detección automática.</summary>
     public string? Language { get; set; }
+
+    /// <summary>
+    /// El comando 'salir' se ejecutó: el bucle interactivo debe terminar aunque
+    /// la orden llegara precedida de opciones. No persiste entre comandos
+    /// (<see cref="From"/> no lo copia).
+    /// </summary>
+    public bool ExitRequested { get; set; }
 }

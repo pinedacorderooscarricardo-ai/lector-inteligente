@@ -75,10 +75,10 @@ public sealed class VoicePresentationCoordinator
     // compuerta con operaciones en vuelo las haría fallar con ObjectDisposed.
     private readonly SemaphoreSlim _loadGate = new(1, 1);
     private readonly SemaphoreSlim _selectionGate = new(1, 1);
-    private bool _voicesLoaded;
+    private volatile bool _voicesLoaded;
     private bool _voiceWasReconciled;
     private int _completedLoads;
-    private bool _completedLoadOfflineOnly;
+    private volatile bool _completedLoadOfflineOnly;
 
     public VoicePresentationCoordinator(IVoiceCatalog catalog, ISpeechPlaybackEngine playback)
     {
@@ -109,7 +109,9 @@ public sealed class VoicePresentationCoordinator
     {
         ArgumentNullException.ThrowIfNull(reportStatus);
 
-        if (_voicesLoaded && !forceRefresh)
+        // El filtro también forma parte de lo cacheado: con otro «solo locales»
+        // el resultado anterior no sirve aunque el catálogo ya esté cargado.
+        if (_voicesLoaded && !forceRefresh && _completedLoadOfflineOnly == offlineOnly)
             return VoiceLoadResult.Skipped();
 
         // Si otra carga termina mientras esta espera la compuerta, su resultado
@@ -123,7 +125,7 @@ public sealed class VoicePresentationCoordinator
             await _loadGate.WaitAsync(ct);
             gateTaken = true;
 
-            if (_voicesLoaded && !forceRefresh)
+            if (_voicesLoaded && !forceRefresh && _completedLoadOfflineOnly == offlineOnly)
                 return VoiceLoadResult.Skipped();
 
             if (Volatile.Read(ref _completedLoads) != completedAtEntry
@@ -180,8 +182,10 @@ public sealed class VoicePresentationCoordinator
             if (persisted is not null && restored is null)
                 status = ReconcileMissingVoice(available, persisted, offlineOnly) ?? status;
 
-            _voicesLoaded = true;
+            // El filtro se publica antes que la marca de «cargado»: un lector
+            // nunca debe ver «cargado» con un filtro de una carga anterior.
             _completedLoadOfflineOnly = offlineOnly;
+            _voicesLoaded = true;
             Volatile.Write(ref _completedLoads, Volatile.Read(ref _completedLoads) + 1);
             reportStatus(VoicePresentation.BuildStatus(available, options, restored is not null,
                 status, _voiceWasReconciled));

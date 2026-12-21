@@ -140,7 +140,11 @@ public sealed class AdaptivePrefetchController
             // Se necesita un búfer de al menos ceil(Ts/Tp) fragmentos para que el
             // consumidor no espere a la síntesis; se añade uno de margen cuando la
             // síntesis es más lenta que la reproducción.
-            var needed = (int)Math.Ceiling(_smoothedRatio);
+            // El ratio se acota ANTES del cast a int: un valor > int.MaxValue
+            // (síntesis miles de millones de veces más lenta) desbordaría a
+            // int.MinValue y dejaría el objetivo en el mínimo justo cuando hace
+            // falta el máximo búfer.
+            var needed = (int)Math.Ceiling(Math.Min(_smoothedRatio, _maxTarget + 2.0));
             if (_smoothedRatio > 1.0)
                 needed++;
 

@@ -184,6 +184,46 @@ public class NumberProcessorTests
         Assert.Contains("١", _processor.Process("3.١٤"));
     }
 
+    // Regresión: el grupo de miles se comía las 3 primeras cifras de un decimal
+    // con más de 3 decimales ("3.14159" → "tres mil ciento cuarenta y uno, ...").
+    [Theory]
+    [InlineData("3.14159", "tres coma uno cuatro uno cinco nueve")]
+    [InlineData("0.0001", "cero coma cero cero cero uno")]
+    [InlineData("12.34567", "doce coma tres cuatro cinco seis siete")]
+    [InlineData("1.234.567", "un millón doscientos treinta y cuatro mil quinientos sesenta y siete")]
+    [InlineData("1.000,50", "mil coma cinco cero")]
+    [InlineData("1,000.50", "mil coma cinco cero")]
+    public void DecimalWithManyFractionDigitsIsNotSplitIntoGroups(string input, string expected)
+    {
+        Assert.Equal(expected, _processor.Process(input,
+            new NumberProcessingOptions { Culture = ProcessingCulture.Spanish }));
+    }
+
+    [Theory]
+    [InlineData("1,2345", "one point two three four five")]
+    [InlineData("1,000.50", "one thousand point five zero")]
+    [InlineData("1,234,567", "one million two hundred thirty-four thousand five hundred sixty-seven")]
+    public void EnglishDecimalsWithManyFractionDigitsAreNotSplitIntoGroups(string input, string expected)
+    {
+        Assert.Equal(expected, _processor.Process(input,
+            new NumberProcessingOptions { Culture = ProcessingCulture.English }));
+    }
+
+    // Regresión: un entero fuera de Int64 se devolvía como dígitos crudos al TTS.
+    [Fact]
+    public void IntegersBeyondInt64AreReadDigitByDigit()
+    {
+        var positive = _processor.Process("12345678901234567890");
+        Assert.Equal("uno dos tres cuatro cinco seis siete ocho nueve cero uno dos tres cuatro cinco seis siete ocho nueve cero", positive);
+
+        var negative = _processor.Process("-99999999999999999999");
+        Assert.StartsWith("menos nueve nueve nueve", negative);
+
+        var english = _processor.Process("12345678901234567890",
+            new NumberProcessingOptions { Culture = ProcessingCulture.English });
+        Assert.StartsWith("one two three four five", english);
+    }
+
     // Regresión: el año de dos cifras se narraba siempre en español.
     [Fact]
     public void EnglishTwoDigitYearUsesEnglishWords()

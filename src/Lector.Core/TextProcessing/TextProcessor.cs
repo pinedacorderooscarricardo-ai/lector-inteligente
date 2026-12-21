@@ -17,7 +17,6 @@ public sealed class TextProcessor : ITextProcessor
 {
     // Regex con timeout: el texto puede venir de documentos no confiables.
     private static readonly Regex LineBreakRun = new(@"\n+", RegexOptions.None, RegexSafety.Timeout);
-    private static readonly Regex WhitespaceRun = new(@"[^\S\n]+", RegexOptions.None, RegexSafety.Timeout);
 
     private readonly IEmojiProcessor _emojiProcessor;
     private readonly INumberProcessor _numberProcessor;
@@ -80,6 +79,8 @@ public sealed class TextProcessor : ITextProcessor
     private static string NormalizeLineBreaks(string text, TextProcessingOptions options)
     {
         var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        if (normalized.IndexOf('\n') < 0)
+            return normalized;
 
         if (!options.PreserveParagraphPauses)
         {
@@ -93,13 +94,15 @@ public sealed class TextProcessor : ITextProcessor
         }
 
         var sb = new StringBuilder(normalized.Length);
+        var copied = 0;
         for (var i = 0; i < normalized.Length; i++)
         {
             if (normalized[i] != '\n')
-            {
-                sb.Append(normalized[i]);
                 continue;
-            }
+
+            // Se copian tramos completos en vez de carácter a carácter: el texto
+            // normal tiene párrafos cada pocos cientos de caracteres.
+            sb.Append(normalized, copied, i - copied);
 
             var run = 1;
             while (i + run < normalized.Length && normalized[i + run] == '\n')
@@ -118,7 +121,9 @@ public sealed class TextProcessor : ITextProcessor
             {
                 sb.Append(' ');
             }
+            copied = i + 1;
         }
+        sb.Append(normalized, copied, normalized.Length - copied);
         return sb.ToString();
     }
 
@@ -168,13 +173,66 @@ public sealed class TextProcessor : ITextProcessor
 
     private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
+    /// <summary>
+    /// Colapsa espacios en blanco conservando los saltos de línea, igual que la
+    /// expresión <c>[^\S\n]+ → ' '</c> seguida de <c>Trim</c>, pero en una sola
+    /// pasada lineal. Devuelve la misma instancia si el texto ya está normalizado:
+    /// las etapas anteriores (emojis, números, símbolos) ya colapsaron.
+    /// </summary>
     private static string CollapseWhitespace(string text)
     {
-        try { return WhitespaceRun.Replace(text, " ").Trim(); }
-        catch (RegexMatchTimeoutException ex)
+        if (IsCollapsedKeepingLineBreaks(text))
+            return text;
+
+        var sb = new StringBuilder(text.Length);
+        var pendingSpace = false;
+        foreach (var c in text)
         {
-            RegexSafety.Report(ex, nameof(TextProcessor));
-            return text.Trim();
+            if (c != '\n' && char.IsWhiteSpace(c))
+            {
+                pendingSpace = true;
+                continue;
+            }
+            if (pendingSpace && sb.Length > 0)
+                sb.Append(' ');
+            pendingSpace = false;
+            sb.Append(c);
         }
+
+        // Equivale al Trim final: quita espacios y saltos de línea sobrantes.
+        var end = sb.Length;
+        while (end > 0 && char.IsWhiteSpace(sb[end - 1]))
+            end--;
+        var start = 0;
+        while (start < end && char.IsWhiteSpace(sb[start]))
+            start++;
+        return sb.ToString(start, end - start);
+    }
+
+    /// <summary>
+    /// ¿El texto ya está en la forma que produce <see cref="CollapseWhitespace"/>?
+    /// Se aceptan saltos de línea interiores (se conservan), nunca en los extremos.
+    /// </summary>
+    private static bool IsCollapsedKeepingLineBreaks(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == ' ')
+            {
+                if (i == 0 || i == text.Length - 1 || text[i - 1] == ' ')
+                    return false;
+            }
+            else if (c == '\n')
+            {
+                if (i == 0 || i == text.Length - 1)
+                    return false;
+            }
+            else if (char.IsWhiteSpace(c))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 }

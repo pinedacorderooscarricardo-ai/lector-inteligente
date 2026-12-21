@@ -33,12 +33,21 @@ public sealed class PlaybackSession
         // Los eventos pueden llegar desde hilos distintos: 'started' se protege con candado.
         var started = false;
         var seenGeneration = 0L;
+        // Generación de la sesión anterior (0 si es la primera): sus eventos
+        // tardíos no pueden considerarse el arranque de esta lectura.
+        var baseGeneration = _playback.CurrentStatus.SessionGeneration;
         var stateGate = new object();
         EventHandler<PlaybackStatus>? handler = null;
         handler = (_, status) =>
         {
             lock (stateGate)
             {
+                // Una sesión previa aún desenrollándose puede publicar Playing y
+                // después su terminal: sin descartarla, esta lectura terminaría
+                // con el estado de la anterior. La generación 0 se deja pasar
+                // (motores/pruebas que no informan generación).
+                if (baseGeneration > 0 && status.SessionGeneration <= baseGeneration)
+                    return;
                 // Un estado con generación menor que la máxima observada pertenece
                 // a una sesión anterior que terminó tarde: hay que ignorarlo sobre
                 // todo si ya empezó la sesión nueva (started no basta para eso).

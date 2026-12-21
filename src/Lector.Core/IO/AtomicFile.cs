@@ -39,7 +39,10 @@ public static class AtomicFile
                 await writer.FlushAsync(ct).ConfigureAwait(false);
                 // Los datos deben estar en disco antes del rename: si se pierde
                 // la máquina entre ambos pasos, el original sigue siendo válido.
-                stream.Flush(flushToDisk: true);
+                // No existe FlushToDiskAsync: el fsync va a un hilo del pool para
+                // no bloquear (potencialmente el de UI) dentro de un método async.
+                await Task.Run(() => stream.Flush(flushToDisk: true), CancellationToken.None)
+                    .ConfigureAwait(false);
             }
 
             // En Windows MoveFileEx(REPLACE_EXISTING) y en Android rename(2):
@@ -63,6 +66,8 @@ public static class AtomicFile
         const int maxAttempts = 5;
         for (var attempt = 1; ; attempt++)
         {
+            // Una cancelación previa no debe mover el destino ni una vez.
+            ct.ThrowIfCancellationRequested();
             try
             {
                 File.Move(source, destination, overwrite: true);

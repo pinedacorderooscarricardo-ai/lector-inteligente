@@ -107,6 +107,9 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            // La compuerta pudo liberarse justo antes de Dispose: repetir la
+            // comprobación evita operar sobre el sintetizador ya liberado.
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             _synthesizer.SelectVoice(voiceId);
             CurrentVoiceId = _synthesizer.Voice?.Name ?? voiceId;
         }
@@ -124,6 +127,7 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             ct.ThrowIfCancellationRequested();
             using var buffer = new MemoryStream();
             _synthesizer.SetOutputToWaveStream(buffer);
@@ -147,14 +151,18 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             }
 
             _synthesizer.SpeakCompleted += OnDone;
-            using var registration = ct.Register(() =>
-            {
-                try { _synthesizer.SpeakAsyncCancelAll(); }
-                catch (InvalidOperationException) { /* no había síntesis asíncrona en curso */ }
-            });
-
+            // El registro se crea dentro del try: si el token pertenece a una
+            // fuente ya liberada, el finally restaura igualmente la salida y
+            // desuscribe el manejador (antes quedaban ambos a medias).
+            var registration = default(CancellationTokenRegistration);
             try
             {
+                registration = ct.Register(() =>
+                {
+                    try { _synthesizer.SpeakAsyncCancelAll(); }
+                    catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                    { /* no había síntesis asíncrona en curso o el motor ya se liberó */ }
+                });
                 _synthesizer.SpeakAsync(request.Text);
                 // Si la cancelación llegó entre la comprobación y SpeakAsync, el
                 // callback de Register ya se ejecutó y no había nada que cancelar.
@@ -164,6 +172,7 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             }
             finally
             {
+                registration.Dispose();
                 _synthesizer.SpeakCompleted -= OnDone;
                 // Si Dispose liberó el sintetizador en paralelo, restablecer la
                 // salida no debe sustituir el resultado ya obtenido.
@@ -211,11 +220,15 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         _synthesizer.SpeakCompleted += OnDone;
         try
         {
+            // La compuerta pudo liberarse justo antes de Dispose: comprobar de
+            // nuevo tras adquirirla evita operar sobre el motor liberado.
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             ct.ThrowIfCancellationRequested();
             registration = ct.Register(() =>
             {
                 try { _synthesizer.SpeakAsyncCancelAll(); }
-                catch (InvalidOperationException) { /* el motor ya se detuvo */ }
+                catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                { /* el motor ya se detuvo o se liberó */ }
             });
             _synthesizer.SpeakAsync(request.Text);
             // Carrera cancelación/arranque: si el token se canceló después de la
@@ -224,7 +237,8 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             if (ct.IsCancellationRequested)
             {
                 try { _synthesizer.SpeakAsyncCancelAll(); }
-                catch (InvalidOperationException) { /* ya terminó */ }
+                catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                { /* ya terminó o el motor se liberó */ }
                 throw new OperationCanceledException(ct);
             }
             await tcs.Task.ConfigureAwait(false);
@@ -266,17 +280,27 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     private void ApplyRateCore(double rate)
     {
         // PlaybackRequest usa 1.0 como velocidad normal; SAPI usa una escala -10..10.
-        _rate = Math.Clamp((int)Math.Round((rate - 1.0) * 10), -10, 10);
-        try { _synthesizer.Rate = _rate; }
+        var target = Math.Clamp((int)Math.Round((rate - 1.0) * 10), -10, 10);
+        try
+        {
+            _synthesizer.Rate = target;
+            // Solo tras aplicarse: si el motor estaba ocupado, CaptureState no
+            // debe informar una velocidad que SAPI no tiene.
+            _rate = target;
+        }
         catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
-        { /* motor ocupado o liberado: se aplicará en el próximo fragmento */ }
+        { /* motor ocupado o liberado: se conserva el último valor real */ }
     }
 
     private void ApplyVolumeCore(double volume)
     {
-        _volume = volume;
-        try { _synthesizer.Volume = (int)Math.Round(volume * 100); }
-        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { /* motor ocupado o liberado */ }
+        try
+        {
+            _synthesizer.Volume = (int)Math.Round(volume * 100);
+            _volume = volume;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        { /* motor ocupado o liberado: se conserva el último valor real */ }
     }
 
     public void Stop()

@@ -72,7 +72,16 @@ public sealed class AndroidSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         if (context.CacheDir is not null)
-            TempAudioFileStream.CleanupStale(context.CacheDir.AbsolutePath, TempPrefix, TimeSpan.FromHours(1));
+        {
+            var cache = context.CacheDir.AbsolutePath;
+            TempAudioFileStream.CleanupStale(cache, TempPrefix, TimeSpan.FromHours(1));
+            // La salida de respaldo (Android < 23) usa otro prefijo en el mismo
+            // directorio temporal: también se barre al arrancar.
+            TempAudioFileStream.CleanupStale(cache, AndroidAudioOutput.FallbackTempPrefix,
+                TimeSpan.FromHours(1));
+        }
+        TempAudioFileStream.CleanupStale(Path.GetTempPath(),
+            AndroidAudioOutput.FallbackTempPrefix, TimeSpan.FromHours(1));
 
         _progressListener = new ProgressListener(
             id => Complete(id, true),

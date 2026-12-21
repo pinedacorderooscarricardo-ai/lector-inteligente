@@ -4,8 +4,10 @@
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              xmlns:views="clr-namespace:Lector.App.Views"
+             xmlns:vm="clr-namespace:Lector.Presentation.ViewModels;assembly=Lector.Presentation"
              xmlns:models="clr-namespace:Lector.Shared.Models;assembly=Lector.Shared"
              x:Class="Lector.App.Views.HistoryPage"
+             x:DataType="vm:MainViewModel"
              Title="Historial"
              BackgroundColor="{AppThemeBinding Light={StaticResource AppBackground}, Dark={StaticResource AppBackgroundDark}}">
 
@@ -24,7 +26,7 @@
             <Button Grid.Column="1" Text="Limpiar todo" Style="{StaticResource GhostButton}"
                     VerticalOptions="Center" IsVisible="{Binding HasHistory}"
                     Clicked="OnClearHistoryClicked"
-                    AutomationProperties.Name="Limpiar todo el historial" />
+                    SemanticProperties.Description="Limpiar todo el historial" />
         </Grid>
 
         <Label Grid.Row="1" Text="Aún no hay documentos en el historial. Los que importes aparecerán aquí."
@@ -56,11 +58,11 @@
                             <Button Grid.Column="1" Text="Abrir" Style="{StaticResource SecondaryButton}"
                                     Padding="14,8" VerticalOptions="Center"
                                     Clicked="OnOpenClicked"
-                                    AutomationProperties.Name="Abrir este documento" />
+                                    SemanticProperties.Description="Abrir este documento" />
                             <Button Grid.Column="2" Text="Eliminar" Style="{StaticResource GhostButton}"
                                     Padding="12,8" VerticalOptions="Center"
                                     Clicked="OnDeleteClicked"
-                                    AutomationProperties.Name="Eliminar del historial" />
+                                    SemanticProperties.Description="Eliminar del historial" />
                         </Grid>
                     </Border>
                 </DataTemplate>

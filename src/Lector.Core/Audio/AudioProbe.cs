@@ -28,15 +28,18 @@ public static class AudioProbe
         var canRestore = false;
         if (audio.CanSeek)
         {
-            if (audio.Length <= 0)
-                return false;
             try
             {
+                if (audio.Length <= 0)
+                    return false;
                 originalPosition = audio.Position;
                 audio.Position = 0;
                 canRestore = true;
             }
-            catch (NotSupportedException) { /* stream especial: se lee desde la posición actual */ }
+            catch (Exception ex) when (IsStreamFailure(ex))
+            {
+                // Stream especial o ya cerrado: se intenta leer desde la posición actual.
+            }
         }
 
         try
@@ -73,16 +76,23 @@ public static class AudioProbe
             // Formatos no WAV: solo podemos afirmar que hay datos no vacíos.
             return buffer.AsSpan(0, read).IndexOfAnyExcept((byte)0) >= 0;
         }
+        catch (Exception ex) when (IsStreamFailure(ex))
+        {
+            // El contrato es booleano: un stream que falla al leerse no es audio plausible.
+            return false;
+        }
         finally
         {
             if (canRestore)
             {
                 try { audio.Position = originalPosition; }
-                catch (NotSupportedException) { }
-                catch (ObjectDisposedException) { }
+                catch (Exception ex) when (IsStreamFailure(ex)) { }
             }
         }
     }
+
+    private static bool IsStreamFailure(Exception ex) =>
+        ex is IOException or ObjectDisposedException or NotSupportedException or InvalidOperationException;
 
     private static bool IsRiffWave(byte[] buffer, int read) =>
         read >= 12 &&

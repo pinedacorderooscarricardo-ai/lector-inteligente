@@ -1,3 +1,4 @@
+using System.Buffers;
 using Lector.Shared.Enums;
 
 namespace Lector.Core.SymbolProcessing;
@@ -91,6 +92,13 @@ internal static class SymbolCatalog
 
     private static readonly Dictionary<char, SymbolDefinition> BySymbol =
         Definitions.ToDictionary(d => d.Symbol);
+
+    /// <summary>
+    /// Símbolos del catálogo como conjunto buscable SIMD: permite descartar en una
+    /// pasada barata los textos donde ningún símbolo puede transformarse.
+    /// </summary>
+    internal static readonly SearchValues<char> SearchableSymbols =
+        SearchValues.Create(Definitions.Select(d => d.Symbol).ToArray());
 
     /// <summary>Puntuación que actúa como señal de pausa y nunca se elimina.</summary>
     public static readonly HashSet<char> PausePunctuation = new() { '.', ',', ';', ':', '!', '?' };

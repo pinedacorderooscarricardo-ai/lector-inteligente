@@ -1,10 +1,12 @@
 # Auditoría de seguridad — Lector Inteligente
 
-**Fecha:** 2026-11-28 (estado verificado actualizado el 2026-11-29)
+**Fecha:** auditoría original 2026-11-28; secciones posteriores hasta 2026-12-19.
 **Alcance:** `C:\Users\cordero\Desktop\proyecto de texto` (proyecto propio, autorizado).
 **Tipo:** SAST + revisión de secretos + SCA + pruebas dinámicas controladas en local.
-**Estado:** segunda auditoría tras las correcciones descritas en este documento, con
-el cierre de hallazgos y las cifras de pruebas actualizados a 2026-11-29.
+**Estado:** este documento es acumulativo. Cada sección conserva la fecha de su
+medición; las cifras de una sección no son el estado actual. El estado vigente
+(2026-12-19) está al final del documento y en
+[`docs/informes/auditoria-integral-seguridad-2026-12-19.md`](docs/informes/auditoria-integral-seguridad-2026-12-19.md).
 
 ## Resumen ejecutivo
 
@@ -19,9 +21,9 @@ SQLite y la interpretación de `$` en pronunciaciones personalizadas.
 
 Las dos recomendaciones de defensa en profundidad que quedaban abiertas en la
 segunda auditoría —presupuesto global de caracteres al importar documentos y
-saneado de mensajes de error al usuario— ya están corregidas y verificadas. Quedan
-como mantenimiento la actualización de `System.Speech` y la verificación en
-dispositivo de la capa MAUI/Android.
+saneado de mensajes de error al usuario— ya están corregidas y verificadas. Queda
+como mantenimiento la verificación en dispositivo de la capa MAUI/Android
+(`System.Speech` ya está actualizado a 10.0.15).
 
 ## Arquitectura analizada
 
@@ -30,7 +32,7 @@ dispositivo de la capa MAUI/Android.
 - `Lector.Infrastructure`: SQLite, voces e importadores de TXT/DOCX/EPUB/RTF/PDF.
 - `Lector.Cli`: consola offline con SAPI de Windows.
 - `Lector.App`: MAUI (Android/Windows) con adaptadores nativos de voz y audio.
-- `.NET SDK 10.0.404`, TFM `net10.0`, xUnit 2.8.2.
+- `.NET SDK 10.0.404`, TFM `net10.0`, xUnit 2.9.2 (`xunit.runner.visualstudio` 2.8.2).
 
 Verificación positiva: no hay `Process.Start`, `Assembly.Load`, compilación dinámica,
 `HttpClient`, `DllImport` ni `unsafe` en `src/**`. El código del usuario **no se ejecuta**
@@ -161,19 +163,20 @@ se reprodujo en diez repeticiones; la verificación final pasa 441/441.
 
 ### F-08 — Dependencias (INFORMATIVO, corregido en lock files y SDK)
 
-- `System.Speech 8.0.0` (11/2023) frente a `net10.0`. Sin CVE conocida; sigue en
-  esa versión y queda como recomendación de mantenimiento.
+- `System.Speech` actualizado de 8.0.0 (11/2023) a **10.0.15** para `net10.0`
+  (`src/Lector.Cli/Lector.Cli.csproj`). Sin CVE conocida; la recomendación de
+  mantenimiento queda resuelta.
 - `Microsoft.Data.Sqlite 10.0.15` + `SQLitePCLRaw 2.1.13`: `e_sqlite3` contiene
   SQLite 3.53.3, por encima de 3.50.2 → **CVE-2025-6965 corregida**.
 - `Newtonsoft.Json 13.0.1` (solo tests) corrige CVE-2024-21907.
 - **Estado anterior (histórico):** sin `packages.lock.json`; `Lector.App` no tenía
   `project.assets.json` (sin workloads).
 - **Corrección:** `global.json` fija el SDK 10.0.404 con `rollForward: latestFeature`;
-  `Directory.Build.props` habilita `RestorePackagesWithLockFile` en los siete
+  `Directory.Build.props` habilita `RestorePackagesWithLockFile` en los catorce
   proyectos compilables aquí y hay un `packages.lock.json` por proyecto. `Lector.App`
   sigue excluido del lock file por diseño: las versiones de MAUI/Android las fija el
   workload, y los workloads ya están instalados (`maui-android`/`maui-windows` 10.0.110).
-- **Recomendación pendiente:** actualizar `System.Speech`. La versión de MAUI ya está
+- **Resuelto:** `System.Speech` está en 10.0.15. La versión de MAUI ya está
   verificada en 10.0.110.
 
 ### F-09 / M5 — Sustituciones de regex en pronunciaciones (INFORMATIVO, corregido)
@@ -251,3 +254,39 @@ mensajes de error estables con detalle en log local (`UserFacingErrors`).*
 > Nota: la antigua validación «solo por inspección estática» de `Lector.App` quedó
 > superada por estas compilaciones reales. Las limitaciones restantes son de
 > ejecución en dispositivo y del runtime de Windows, no de compilación.
+
+## Auditoría integral de seguridad y robustez (2026-12-19)
+
+Informe completo: [`docs/informes/auditoria-integral-seguridad-2026-12-19.md`](docs/informes/auditoria-integral-seguridad-2026-12-19.md).
+
+Auditoría completa (SAST, SCA, privacidad/permisos, fuzz determinista) sobre el árbol
+vigente. No se encontraron secretos, red/telemetría ni paquetes vulnerables
+(`dotnet list package --vulnerable --include-transitive` en 9 proyectos). Se corrigieron
+17 hallazgos de producto con pruebas de regresión, entre ellos:
+
+- **S-01 (ALTA):** desbordamiento de entero en `RtfTextExtractor` con `\binN` enorme
+  (`IndexOutOfRangeException` con un RTF diminuto), descubierto por el fuzz nuevo.
+- **S-04 (ALTA):** `voces`/`voz`/`--voz` bloqueaban el prompt durante la reproducción
+  (en pausa, hasta el timeout de 30 min) en la CLI.
+- **S-03 (MEDIA):** `--guardar` podía sobrescribir el documento de origen.
+- **S-13 (MEDIA):** eventos tardíos de la sesión de audio anterior cerraban la nueva.
+- **S-14/S-15/S-16:** reglas de extracción Android (D2D/backup), permiso
+  `ACCESS_NETWORK_STATE` retirado y barrido de temporales/copias del selector.
+- **S-17:** `PRAGMA secure_delete=ON` en cada conexión SQLite.
+
+El árbol de trabajo llegaba roto por artefactos a cero (cortes de energía): dos
+`packages.lock.json`, metadatos de `coverlet.collector` y `obj/bin`, además de un XML
+inválido en `tests/Directory.Build.props` y una prueba que no compilaba. Reparado.
+
+| Comprobación | Resultado |
+|---|---|
+| `dotnet test` Core / Infrastructure / CLI / App | ✅ **728 + 191 + 96 + 145 = 1160/1160** |
+| Integración Core (clase A) | ✅ 21/21 |
+| `Lector.App` Windows / Android `-warnaserror` | ✅ 0 errores, 0 advertencias |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
+| SCA (`--vulnerable`, transitivas incluidas) | ✅ 0 paquetes vulnerables |
+
+Riesgos residuales documentados (no corregidos): ventana de pausa al inicio de fragmento
+(R-01), espera sin cota del worker al detener (R-02), copias de seguridad que conservan
+historial borrado (R-05), base sin cifrar en reposo (R-06, decisión) y validación en
+dispositivo Android real (R-10, sin hardware).

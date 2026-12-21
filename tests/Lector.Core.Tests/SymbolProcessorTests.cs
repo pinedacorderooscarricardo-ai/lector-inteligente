@@ -25,6 +25,29 @@ public class SymbolProcessorTests
         Assert.Contains("arroba", result);
     }
 
+    // Regresión: un espacio entre el símbolo y sus vecinos anulaba el contexto
+    // («foo - bar» sonaba «menos», «1 / 2» «barra», «# 5» «almohadilla»).
+    [Theory]
+    [InlineData("foo - bar", "guion")]
+    [InlineData("foo-bar", "guion")]
+    [InlineData("1 / 2", "entre")]
+    [InlineData("1/2", "entre")]
+    [InlineData("# 5", "número")]
+    [InlineData("#5", "número")]
+    public void SpacedSymbolsKeepTheirContext(string input, string expected)
+    {
+        Assert.Contains(expected, _processor.Process(input));
+    }
+
+    [Fact]
+    public void SpacedHyphenKeepsTheSpacesOfTheText()
+    {
+        var result = _processor.Process("hola - mundo");
+        Assert.Contains("guion", result);
+        Assert.Contains("hola", result);
+        Assert.Contains("mundo", result);
+    }
+
     [Fact]
     public void Verbatim_KeepsSymbolsWithoutInterpretation()
     {

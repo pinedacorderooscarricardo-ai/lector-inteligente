@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  # Caza nocturna de pruebas inestables (solo si el repositorio tiene Actions
+  # habilitado): repite las suites rápidas varias veces y compara los TRX.
+  schedule:
+    - cron: '0 3 * * *'
 
 permissions:
   contents: read
@@ -46,13 +51,15 @@ jobs:
             'src/Lector.Infrastructure/Lector.Infrastructure.csproj',
             'src/Lector.Presentation/Lector.Presentation.csproj',
             'src/Lector.Cli/Lector.Cli.csproj',
+            'tests/Lector.TestSupport/Lector.TestSupport.csproj',
             'tests/Lector.Core.Tests/Lector.Core.Tests.csproj',
             'tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj',
             'tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj',
             'tests/Lector.App.Tests/Lector.App.Tests.csproj',
             'tests/Lector.Integration.Support/Lector.Integration.Support.csproj',
             'tests/Lector.Integration.Core/Lector.Integration.Core.csproj',
-            'tests/Lector.Integration.Windows/Lector.Integration.Windows.csproj'
+            'tests/Lector.Integration.Windows/Lector.Integration.Windows.csproj',
+            'tests/Lector.Benchmarks/Lector.Benchmarks.csproj'
           )
           foreach ($project in $projects) {
             dotnet restore $project --locked-mode
@@ -71,7 +78,8 @@ jobs:
             'tests/Lector.App.Tests/Lector.App.Tests.csproj',
             'tests/Lector.Integration.Support/Lector.Integration.Support.csproj',
             'tests/Lector.Integration.Core/Lector.Integration.Core.csproj',
-            'tests/Lector.Integration.Windows/Lector.Integration.Windows.csproj'
+            'tests/Lector.Integration.Windows/Lector.Integration.Windows.csproj',
+            'tests/Lector.Benchmarks/Lector.Benchmarks.csproj'
           )
           foreach ($project in $projects) {
             dotnet build $project -v minimal --no-restore -warnaserror
@@ -83,10 +91,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $suites = @(
-            @{ Project = 'tests/Lector.Core.Tests/Lector.Core.Tests.csproj'; Trx = 'Lector.Core.Tests.trx' },
-            @{ Project = 'tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj'; Trx = 'Lector.Infrastructure.Tests.trx' },
-            @{ Project = 'tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj'; Trx = 'Lector.Cli.Tests.trx' },
-            @{ Project = 'tests/Lector.App.Tests/Lector.App.Tests.csproj'; Trx = 'Lector.App.Tests.trx' },
+            @{ Project = 'tests/Lector.Core.Tests/Lector.Core.Tests.csproj'; Trx = 'Lector.Core.Tests.trx'; Coverage = $true },
+            @{ Project = 'tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj'; Trx = 'Lector.Infrastructure.Tests.trx'; Coverage = $true },
+            @{ Project = 'tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj'; Trx = 'Lector.Cli.Tests.trx'; Coverage = $true },
+            @{ Project = 'tests/Lector.App.Tests/Lector.App.Tests.csproj'; Trx = 'Lector.App.Tests.trx'; Coverage = $true },
             # Integración de clase A: sin hardware ni TTS del sistema.
             @{ Project = 'tests/Lector.Integration.Core/Lector.Integration.Core.csproj'; Trx = 'Lector.Integration.Core.trx'; Blame = '300s' },
             # Integración Windows con SAPI real (clase B). Las pruebas de la
@@ -100,7 +108,19 @@ jobs:
               '--logger', "trx;LogFileName=$($suite.Trx)",
               '--blame-hang', '--blame-hang-timeout', ($suite.Blame ?? '120s'), '--blame-hang-dump-type', 'none')
             if ($suite.Filter) { $arguments += @('--filter', $suite.Filter) }
+            if ($suite.Coverage) { $arguments += @('--collect', 'XPlat Code Coverage') }
             dotnet @arguments
+          }
+
+      - name: Resumen de cobertura
+        if: always()
+        shell: pwsh
+        run: |
+          if (Get-ChildItem TestResults -Recurse -Filter coverage.cobertura.xml -ErrorAction SilentlyContinue) {
+            ./scripts/resumen-cobertura.ps1 -SearchPath TestResults -Output TestResults/resumen-cobertura.md
+          }
+          else {
+            Write-Host 'Sin cobertura que resumir (las pruebas no llegaron a generarla).'
           }
 
       # Guards textuales de capas: los mismos que ejecuta scripts/verificar.ps1
@@ -111,12 +131,15 @@ jobs:
         shell: pwsh
         run: ./scripts/comprobar-capas.ps1
 
-      - name: Subir resultados TRX
+      - name: Subir resultados TRX y cobertura
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: test-results-net10
-          path: TestResults/*.trx
+          path: |
+            TestResults/**/*.trx
+            TestResults/**/coverage.cobertura.xml
+            TestResults/resumen-cobertura.md
           if-no-files-found: warn
 
   # Solo compilación: no hay emulador ni dispositivo en CI, así que no se
@@ -168,3 +191,29 @@ jobs:
         run: >
           dotnet build src/Lector.App/Lector.App.csproj
           -f net10.0-android -c Release -v minimal -warnaserror
+
+  # Solo en la ejecución programada (o manual): repite las suites rápidas para
+  # detectar pruebas inestables comparando los TRX de cada vuelta. No bloquea
+  # los PR; su resultado se consulta al día siguiente.
+  flaky:
+    name: Detección de inestables (repetida)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Detectar inestables en el núcleo (3 vueltas)
+        shell: pwsh
+        run: ./scripts/detectar-inestables.ps1 -Project tests/Lector.Core.Tests/Lector.Core.Tests.csproj -Runs 3
+
+      - name: Detectar inestables en la presentación (3 vueltas)
+        shell: pwsh
+        run: ./scripts/detectar-inestables.ps1 -Project tests/Lector.App.Tests/Lector.App.Tests.csproj -Runs 3
+

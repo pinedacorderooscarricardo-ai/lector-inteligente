@@ -1,15 +1,19 @@
 ; Script de Inno Setup para Lector Inteligente (Windows x64)
 ; Compilar: ISCC.exe LectorInteligente.iss
-; Empaqueta la carpeta publicada en C:\Users\cordero\Desktop\LectorInteligente
-; (salida de: dotnet publish -f net10.0-windows10.0.19041.0 -c Release -r win-x64 --self-contained true -p:WindowsPackageType=None)
-; Para empaquetar otra compilacion, cambia PublishDir por la carpeta publish nueva.
+; Empaqueta la carpeta publicada por:
+;   dotnet publish src\Lector.App -f net10.0-windows10.0.19041.0 -c Release -r win-x64 --self-contained true -p:WindowsPackageType=None
+; Las rutas se resuelven relativas a este script (SourcePath), sin rutas de usuario.
+; Para empaquetar otra compilación:
+;   ISCC.exe /DPublishDir="C:\ruta\a\publish" LectorInteligente.iss
 
 #define MyAppName "Lector Inteligente"
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "Lector Inteligente"
 #define MyAppExeName "Lector.App.exe"
-#define PublishDir "C:\Users\cordero\Desktop\proyecto de texto\src\Lector.App\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish"
-#define AppIcon "C:\Users\cordero\Desktop\proyecto de texto\src\Lector.App\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish\appicon.ico"
+#ifndef PublishDir
+  #define PublishDir SourcePath + "..\src\Lector.App\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish"
+#endif
+#define AppIcon PublishDir + "\appicon.ico"
 
 [Setup]
 AppId={{B4A71D2E-9C35-4F08-8E6A-1D5C3B7A92F0}
@@ -20,7 +24,8 @@ DefaultDirName={autopf}\LectorInteligente
 DefaultGroupName=Lector Inteligente
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-OutputDir=C:\Users\cordero\Desktop
+; Relativa al script (installer\): el setup se genera en la raíz del repositorio.
+OutputDir=..
 OutputBaseFilename=LectorInteligente_Setup
 SetupIconFile={#AppIcon}
 UninstallDisplayIcon={app}\{#MyAppExeName}

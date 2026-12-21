@@ -143,6 +143,45 @@ public class CliCommandLineTests
     }
 
     [Fact]
+    public void SplitCommandLine_KeepsApostropheInsideToken()
+    {
+        // En Windows la comilla simple no es delimitador del shell: aparece en
+        // rutas y nombres reales (O'Brien, don't.txt) y no debe borrarse.
+        var tokens = CliCommandLine.SplitCommandLine(@"archivo C:\Users\O'Brien\mi doc.txt");
+
+        Assert.Equal(3, tokens.Count);
+        Assert.Equal(@"C:\Users\O'Brien\mi", tokens[1]);
+        Assert.Equal("doc.txt", tokens[2]);
+    }
+
+    [Fact]
+    public void ParseOptions_ReportsEmptyValue()
+    {
+        var errors = new List<string>();
+        var state = new CliState();
+
+        CliCommandLine.ParseOptions(new[] { "--guardar", "" }, state, errors.Add);
+
+        Assert.Single(errors);
+        Assert.Contains("--guardar", errors[0]);
+        Assert.Null(state.SavePath);
+    }
+
+    [Fact]
+    public void ParseOptions_CountsReportedErrors()
+    {
+        var state = new CliState();
+
+        var rest = CliCommandLine.ParseOptions(
+            new[] { "--velocidad", "9", "--sin-hablar" }, state, _ => { }, out var errorCount);
+
+        Assert.Empty(rest);
+        Assert.Equal(1, errorCount);
+        Assert.False(state.Speak);
+        Assert.Equal(1.0, state.Rate);
+    }
+
+    [Fact]
     public void NewCommandState_OnlyKeepsVoiceRateAndVolume()
     {
         var previous = new CliState

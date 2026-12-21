@@ -105,21 +105,33 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
     /// Cuerpo de <see cref="PlayAsync"/> sin la compuerta de sesión (el llamador la
     /// tiene tomada): arranca una sesión nueva desde <paramref name="startIndex"/>
     /// (0 salvo en un salto, que reanuda a mitad conservando la petición).
+    /// <paramref name="preSegmented"/> es la segmentación de la sesión vigente
+    /// cuando el llamador es un salto: reutilizarla evita repetir O(documento)
+    /// sobre todo el texto en cada salto.
     /// </summary>
-    private async Task PlayCoreAsync(PlaybackRequest request, CancellationToken ct, int startIndex)
+    private async Task PlayCoreAsync(PlaybackRequest request, CancellationToken ct, int startIndex,
+        IReadOnlyList<TextSegment>? preSegmented = null)
     {
         // Cierra por completo cualquier sesión anterior antes de crear recursos
         // nuevos. Así ningún fragmento antiguo puede sonar en la lectura nueva.
         await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
 
-        // Límite efectivo: el menor entre lo pedido y lo que el proveedor
-        // declara aceptar. La segmentación nunca parte una palabra salvo
-        // que supere ese límite (ver LinguisticSegmenter).
-        var effectiveMaxLength = request.MaxFragmentLength;
-        if (_engine.MaxUtteranceLength is var engineMax and > 0)
-            effectiveMaxLength = Math.Min(effectiveMaxLength, engineMax);
+        IReadOnlyList<TextSegment> segments;
+        if (preSegmented is not null)
+        {
+            segments = preSegmented;
+        }
+        else
+        {
+            // Límite efectivo: el menor entre lo pedido y lo que el proveedor
+            // declara aceptar. La segmentación nunca parte una palabra salvo
+            // que supere ese límite (ver LinguisticSegmenter).
+            var effectiveMaxLength = request.MaxFragmentLength;
+            if (_engine.MaxUtteranceLength is var engineMax and > 0)
+                effectiveMaxLength = Math.Min(effectiveMaxLength, engineMax);
 
-        var segments = _segmenter.Segment(request.SpokenText, effectiveMaxLength);
+            segments = _segmenter.Segment(request.SpokenText, effectiveMaxLength);
+        }
 
         // Validar una vez, antes de abrir la sesión: un Rate/Volume/Pitch
         // inválido debe fallar aquí, no a mitad del productor tras empezar
@@ -425,11 +437,13 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         {
             PlaybackRequest? request;
             CancellationToken callerToken;
+            IReadOnlyList<TextSegment>? segments;
             int target;
             lock (_sync)
             {
                 request = _activeRequest;
                 callerToken = _activeCallerToken;
+                segments = _activeSegments;
                 var cursor = _cursor.Take();
                 if (request is null || cursor.Total == 0 ||
                     !PlaybackStateMachine.IsActive(_states.State))
@@ -446,7 +460,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             if (_states.State != PlaybackState.Stopped)
                 return;
 
-            await PlayCoreAsync(request, callerToken, target).ConfigureAwait(false);
+            await PlayCoreAsync(request, callerToken, target, segments).ConfigureAwait(false);
         }
         finally
         {
@@ -470,11 +484,13 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         {
             PlaybackRequest? request;
             CancellationToken callerToken;
+            IReadOnlyList<TextSegment>? segments;
             int target;
             lock (_sync)
             {
                 request = _activeRequest;
                 callerToken = _activeCallerToken;
+                segments = _activeSegments;
                 var cursor = _cursor.Take();
                 if (request is null || cursor.Total == 0 ||
                     !PlaybackStateMachine.IsActive(_states.State))
@@ -491,7 +507,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             if (_states.State != PlaybackState.Stopped)
                 return;
 
-            await PlayCoreAsync(request, callerToken, target).ConfigureAwait(false);
+            await PlayCoreAsync(request, callerToken, target, segments).ConfigureAwait(false);
         }
         finally
         {

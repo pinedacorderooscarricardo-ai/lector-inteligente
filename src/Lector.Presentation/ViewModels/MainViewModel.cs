@@ -315,7 +315,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (!Set(ref _codeModeEnabled, value)) return;
-            _ = _readerSettings.SaveAsync("CodeModeEnabled", value, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("CodeModeEnabled", value, _lifetimeCts.Token));
             Status = value ? "Modo código activado" : "Lectura de texto plano";
         }
     }
@@ -327,7 +327,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (!Set(ref _symbolsEnabled, value)) return;
-            _ = _readerSettings.SaveAsync("SymbolsEnabled", value, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("SymbolsEnabled", value, _lifetimeCts.Token));
             Status = value ? "Procesamiento de símbolos activado" : "Símbolos sin interpretar";
         }
     }
@@ -338,7 +338,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (!Set(ref _symbolMode, value)) return;
-            _ = _readerSettings.SaveAsync("SymbolMode", value, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("SymbolMode", value, _lifetimeCts.Token));
             Status = $"Símbolos: {value}";
         }
     }
@@ -349,7 +349,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (!Set(ref _emojiMode, value)) return;
-            _ = _readerSettings.SaveAsync("EmojiMode", value, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("EmojiMode", value, _lifetimeCts.Token));
         }
     }
 
@@ -359,7 +359,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (!Set(ref _numberMode, value)) return;
-            _ = _readerSettings.SaveAsync("NumberMode", value, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("NumberMode", value, _lifetimeCts.Token));
         }
     }
 
@@ -369,7 +369,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (!Set(ref _codeReadingMode, value)) return;
-            _ = _readerSettings.SaveAsync("CodeReadingMode", value, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("CodeReadingMode", value, _lifetimeCts.Token));
         }
     }
 
@@ -380,7 +380,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (!Set(ref _readingCulture, value)) return;
-            _ = _readerSettings.SaveAsync("ReadingCulture", value, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("ReadingCulture", value, _lifetimeCts.Token));
         }
     }
 
@@ -395,9 +395,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (!Set(ref _offlineOnly, value)) return;
             OnPropertyChanged(nameof(OfflinePillText));
-            _ = _readerSettings.SaveAsync("OfflineVoicesOnly", value, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("OfflineVoicesOnly", value, _lifetimeCts.Token));
             _voicePresentation.MarkVoicesDirty();
-            _ = LoadVoicesAsync();
+            FireAndForget(() => LoadVoicesAsync());
         }
     }
 
@@ -411,7 +411,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             OnPropertyChanged(nameof(SelectedVoiceDetails));
             if (_suppressSelectionPersistence || value is null)
                 return;
-            _ = ApplyVoiceSelectionAsync(value, previous);
+            FireAndForget(() => ApplyVoiceSelectionAsync(value, previous));
         }
     }
 
@@ -458,7 +458,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             var clamped = ReaderSettingsCoordinator.ClampReadingRate(value);
             if (!Set(ref _readingRate, clamped)) return;
-            _ = _readerSettings.SaveAsync("ReadingRate", clamped, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("ReadingRate", clamped, _lifetimeCts.Token));
         }
     }
 
@@ -470,7 +470,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             var clamped = ReaderSettingsCoordinator.ClampReadingVolume(value);
             if (!Set(ref _readingVolume, clamped)) return;
-            _ = _readerSettings.SaveAsync("ReadingVolume", clamped, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("ReadingVolume", clamped, _lifetimeCts.Token));
         }
     }
 
@@ -482,7 +482,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             var clamped = ReaderSettingsCoordinator.ClampReadingPitch(value);
             if (!Set(ref _readingPitch, clamped)) return;
-            _ = _readerSettings.SaveAsync("ReadingPitch", clamped, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("ReadingPitch", clamped, _lifetimeCts.Token));
         }
     }
 
@@ -809,9 +809,42 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public string CharacterCountText => $"{Text.Length:N0} caracteres";
 
+    // Caché por versión del texto: los getters enlazados (cabecera, metadatos y
+    // estadísticas) se leen en cada pulsación y antes recorrían el documento
+    // entero cada uno (comparación, bytes UTF-8 y conteo de palabras).
+    private string? _statsText;
+    private string? _statsImportedText;
+    private string? _statsImportedFileName;
+    private int _statsWords;
+    private int _statsBytes;
+    private bool _statsImportedUnmodified;
+
+    private void EnsureStats()
+    {
+        var text = Text;
+        if (ReferenceEquals(text, _statsText) &&
+            ReferenceEquals(_importedText, _statsImportedText) &&
+            ReferenceEquals(_importedFileName, _statsImportedFileName))
+            return;
+
+        _statsText = text;
+        _statsImportedText = _importedText;
+        _statsImportedFileName = _importedFileName;
+        _statsWords = CountWords(text);
+        _statsImportedUnmodified = _importedFileName is not null &&
+            string.Equals(text, _importedText, StringComparison.Ordinal);
+        _statsBytes = _statsImportedUnmodified ? Encoding.UTF8.GetByteCount(text) : 0;
+    }
+
     /// <summary>Texto del documento importado aún sin editar (mismo criterio que en PlayAsync).</summary>
-    private bool IsImportedUnmodified => _importedFileName is not null
-        && string.Equals(Text, _importedText, StringComparison.Ordinal);
+    private bool IsImportedUnmodified
+    {
+        get
+        {
+            EnsureStats();
+            return _statsImportedUnmodified;
+        }
+    }
 
     /// <summary>Nombre de la cabecera del editor: el archivo importado o el estado del texto libre.</summary>
     public string DocumentHeaderTitle => IsImportedUnmodified
@@ -819,9 +852,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         : string.IsNullOrWhiteSpace(Text) ? "Pega tu texto o código" : "Texto sin guardar";
 
     /// <summary>Tamaño y tipo del documento importado; sin importar, el conteo de caracteres.</summary>
-    public string DocumentHeaderMeta => IsImportedUnmodified
-        ? $"{FormatBytes(Encoding.UTF8.GetByteCount(Text))} • {ImportedFormatLabel}"
-        : CharacterCountText;
+    public string DocumentHeaderMeta
+    {
+        get
+        {
+            EnsureStats();
+            return _statsImportedUnmodified
+                ? $"{FormatBytes(_statsBytes)} • {ImportedFormatLabel}"
+                : CharacterCountText;
+        }
+    }
 
     private string ImportedFormatLabel => _importedFormat switch
     {
@@ -841,8 +881,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         get
         {
-            var words = CountWords(Text);
-            var wordText = words == 1 ? "1 palabra" : $"{words:N0} palabras";
+            EnsureStats();
+            var wordText = _statsWords == 1 ? "1 palabra" : $"{_statsWords:N0} palabras";
             return $"{wordText} • {Text.Length:N0} caracteres";
         }
     }
@@ -880,7 +920,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (!Set(ref _readerZoom, clamped)) return;
             OnPropertyChanged(nameof(ReaderFontSize));
             OnPropertyChanged(nameof(ReaderZoomText));
-            _ = _readerSettings.SaveAsync("ReaderZoom", clamped, _lifetimeCts.Token);
+            FireAndForget(() => _readerSettings.SaveAsync("ReaderZoom", clamped, _lifetimeCts.Token));
         }
     }
 
@@ -935,6 +975,29 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     }
 
     private void ReportVoiceStatus(string status) => VoiceStatus = status;
+
+    /// <summary>
+    /// Observa una tarea lanzada desde un setter. Al cerrar la aplicación con
+    /// trabajo pendiente la tarea puede cancelarse (token de vida) o fallar y
+    /// nadie la espera: sin observarla quedarían excepciones perdidas.
+    /// </summary>
+    private void FireAndForget(Func<Task> operation) => _ = ObserveAsync(operation);
+
+    private async Task ObserveAsync(Func<Task> operation)
+    {
+        try
+        {
+            await operation();
+        }
+        catch (OperationCanceledException)
+        {
+            // Cierre de la aplicación o cambio descartado: no es un error.
+        }
+        catch (Exception ex)
+        {
+            _dispatch(() => Status = $"Error: {UserFacingErrors.Describe(ex)}");
+        }
+    }
 
     /// <summary>
     /// Envuelve cada comando de la interfaz para que una excepción nunca se escape

@@ -250,6 +250,100 @@ public class CliApplicationTests
         Assert.Equal(CliExitCodes.Failure, await host.Application.RunAsync(new[] { "noexiste" }));
     }
 
+    [Fact]
+    public async Task Dispatch_InvalidOptionWithoutCommand_Fails()
+    {
+        var host = new CliTestHost();
+
+        // Antes: aviso en stderr pero código de salida 0 (indistinguible de una línea válida).
+        Assert.False(await host.DispatchAsync("--velocidad", "9"));
+        Assert.Contains("--velocidad", host.Console.ErrorText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Dispatch_UnknownVoice_Fails()
+    {
+        var host = new CliTestHost();
+
+        Assert.False(await host.DispatchAsync("voz", "NoExiste"));
+        Assert.Contains("No se encontró la voz", host.Console.ErrorText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Dispatch_VoiceOptionWhilePlaying_DoesNotTouchTheCatalog()
+    {
+        var host = new CliTestHost();
+        host.Voices.Voices.Add(CliTestHost.Voice("v1", "Elvira"));
+        host.Playback.State = PlaybackState.Playing;
+
+        Assert.False(await host.DispatchAsync("--voz", "Elvira", "estado"));
+
+        Assert.Equal(0, host.Voices.SelectCalls);
+        Assert.Contains("detener", host.Console.ErrorText, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Dispatch_VoiceCommandWhilePlaying_DoesNotTouchTheCatalog()
+    {
+        var host = new CliTestHost();
+        host.Voices.Voices.Add(CliTestHost.Voice("v1", "Elvira"));
+        host.Playback.State = PlaybackState.Paused;
+
+        Assert.False(await host.DispatchAsync("voz", "Elvira"));
+
+        Assert.Equal(0, host.Voices.SelectCalls);
+    }
+
+    [Fact]
+    public async Task Dispatch_VoicesWhilePlaying_DoesNotEnumerate()
+    {
+        var host = new CliTestHost();
+        host.Voices.Voices.Add(CliTestHost.Voice("v1", "Elvira"));
+        host.Playback.State = PlaybackState.Playing;
+
+        Assert.False(await host.DispatchAsync("voces"));
+
+        Assert.DoesNotContain("Voces instaladas", host.Console.OutputText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Dispatch_FileJoinsArgumentsAsThePath()
+    {
+        var host = new CliTestHost();
+        host.Documents.Document = new ImportedDocument("a.txt", "a.txt", "hola",
+            IsCode: false, Format: "txt");
+
+        Assert.True(await host.DispatchAsync(
+            "--sin-hablar", "archivo", @"C:\mis", @"docs\a.txt"));
+
+        Assert.Equal(@"C:\mis docs\a.txt", host.Documents.LastPath);
+    }
+
+    [Fact]
+    public async Task Dispatch_SaveToTheSourceDocument_FailsWithoutImporting()
+    {
+        var host = new CliTestHost();
+        var path = Path.Combine(Path.GetTempPath(), "lector-fuente.txt");
+
+        Assert.False(await host.DispatchAsync(
+            "--sin-hablar", "--guardar", path, "archivo", path));
+
+        Assert.Null(host.Documents.LastPath);
+        Assert.Contains("--guardar", host.Console.ErrorText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Interactive_ExitAfterOptionsEndsTheLoop()
+    {
+        var host = new CliTestHost();
+        host.Console.InputLines.Enqueue("--sin-hablar salir");
+        host.Console.InputLines.Enqueue("esto no debe ejecutarse");
+
+        await host.Application.RunInteractiveAsync();
+
+        Assert.Equal(1, CountOccurrences(host.Console.OutputText, "Lector> "));
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         var count = 0;

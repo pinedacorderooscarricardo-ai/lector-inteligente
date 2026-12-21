@@ -33,7 +33,12 @@ LectorInteligente/
 │   ├── Lector.Core.Tests/     Pruebas xUnit del núcleo
 │   ├── Lector.Infrastructure.Tests/  Pruebas de SQLite, voces y documentos
 │   ├── Lector.Cli.Tests/      Pruebas de comandos, despacho, servicios y presentación de la consola
-│   └── Lector.App.Tests/      Pruebas de Lector.Presentation (fakes, sin UI real)
+│   ├── Lector.App.Tests/      Pruebas de Lector.Presentation (fakes, sin UI real)
+│   ├── Lector.Integration.Core/      Integración del motor real (TTS sintético)
+│   ├── Lector.Integration.Windows/   Adaptadores Windows reales (clase B/D)
+│   ├── Lector.Integration.Support/   Arnés de evidencia para integración
+│   ├── Lector.TestSupport/    Esperas acotadas y temporales compartidos
+│   └── Lector.Benchmarks/     Banco de rendimiento manual (no es suite de CI)
 └── docs/
     ├── arquitectura/          Decisiones arquitectónicas (ADR)
     └── entorno/               Análisis del entorno de desarrollo
@@ -64,17 +69,15 @@ dotnet build src/Lector.Presentation/Lector.Presentation.csproj      # ✅ verif
 dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verificado 2026-12-15
 dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado 2026-12-15
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado 2026-12-16
-dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Debug -warnaserror # ✅ verificado 2026-12-16
-dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 635/635
-dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 178/178
-dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 84/84 (refactor de la CLI 2026-12-17)
-dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 145/145
-# Total: 1042 = 992 medidas el 2026-12-17 + 50 nuevas de la CLI (verificadas tras el
-# refactor: 84/84 en Lector.Cli.Tests). Sin eliminar ninguna prueba previa. Ver
-# docs/informes/auditoria-persistencia-2026-12-17.md,
-# docs/informes/pruebas-saltos-navegacion-2026-12-16.md,
-# docs/informes/auditoria-motor-audio-2026-12-16.md y los informes de las
-# refactorizaciones anteriores)
+dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Release -warnaserror # ✅ verificado 2026-12-20 (XamlC incluido)
+dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 759/759
+dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 195/195
+dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 96/96 (refactor de la CLI 2026-12-17)
+dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 146/146
+dotnet test tests/Lector.Integration.Core/Lector.Integration.Core.csproj  # ✅ 21/21
+# Total: 1217 (2026-12-20) = 759 + 195 + 96 + 146 + 21, sin eliminar ninguna
+# prueba previa. Las cifras anteriores (1042, 1160…) quedan como histórico en
+# docs/informes/; el detalle vigente está en docs/arquitectura/pruebas.md.
 ```
 
 Para Android, `scripts/verificar.ps1` configura automáticamente `JAVA_HOME`,
@@ -96,7 +99,8 @@ Las instrucciones de instalación del entorno están en
 - La síntesis con búfer usa `Windows.Media.SpeechSynthesis` en Windows y
   `TextToSpeech.SynthesizeToFile` en Android (temporales acotados). `Lector.App`
   compila para Android y Windows con 0 advertencias (`-warnaserror`) desde el
-  2026-12-07; la ejecución en dispositivo/emulador y la medición de audio real
+  2026-12-07 (Release de Windows re-verificado el 2026-12-20, XamlC incluido); la
+  ejecución en dispositivo/emulador y la medición de audio real
   siguen pendientes porque no hay dispositivo conectado. Ver
   `docs/estado-de-etapas.md`.
 - El extractor de PDF propio cubre texto con `FlateDecode` y fuentes simples

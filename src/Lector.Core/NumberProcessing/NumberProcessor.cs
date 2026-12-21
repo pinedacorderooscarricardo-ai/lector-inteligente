@@ -27,13 +27,32 @@ public sealed partial class NumberProcessor : INumberProcessor
         options ??= new NumberProcessingOptions();
         if (string.IsNullOrEmpty(text)) return string.Empty;
 
+        // Sin ningún dígito (char.IsDigit es exactamente la categoría Nd que usa
+        // \d), el patrón de tokens no puede transformar nada: solo queda el
+        // colapso final de espacios. Evita el escaneo completo con la alternación
+        // y la reconstrucción del documento en un StringBuilder.
+        if (!ContainsDigit(text))
+        {
+            try { return WhitespaceRun.Replace(text, " ").Trim(); }
+            catch (RegexMatchTimeoutException ex)
+            {
+                RegexSafety.Report(ex, nameof(NumberProcessor));
+                return text.Trim();
+            }
+        }
+
         var sb = new StringBuilder(text.Length + 64);
+        var copied = 0;
         try
         {
             foreach (Match match in TokenPattern().Matches(text))
             {
-                var value = Transform(match, options);
-                sb.Append(value);
+                // Los tramos entre coincidencias no se transforman: se copian
+                // tal cual en vez de tokenizar cada carácter del documento.
+                if (match.Index > copied)
+                    sb.Append(text, copied, match.Index - copied);
+                sb.Append(Transform(match, options));
+                copied = match.Index + match.Length;
             }
         }
         catch (RegexMatchTimeoutException ex)
@@ -42,6 +61,8 @@ public sealed partial class NumberProcessor : INumberProcessor
             RegexSafety.Report(ex, nameof(NumberProcessor));
             return text;
         }
+        if (copied < text.Length)
+            sb.Append(text, copied, text.Length - copied);
 
         try
         {
@@ -54,13 +75,21 @@ public sealed partial class NumberProcessor : INumberProcessor
         }
     }
 
+    private static bool ContainsDigit(string text)
+    {
+        foreach (var c in text)
+        {
+            if (char.IsDigit(c))
+                return true;
+        }
+        return false;
+    }
+
     private static string Transform(Match match, NumberProcessingOptions options)
     {
         var raw = match.Value;
 
-        if (match.Groups["ws"].Success || match.Groups["word"].Success ||
-            match.Groups["other"].Success || match.Groups["hex"].Success ||
-            match.Groups["ident"].Success)
+        if (match.Groups["hex"].Success || match.Groups["ident"].Success)
             return raw;
 
         if (match.Groups["version"].Success)
@@ -112,8 +141,11 @@ public sealed partial class NumberProcessor : INumberProcessor
 
     private static string ReadInteger(string core, ProcessingCulture culture)
     {
+        // Un entero fuera de Int64 (IDs, tarjetas, códigos largos) se deletrea dígito
+        // a dígito, igual que las fechas u horas inválidas, en lugar de entregar la
+        // cadena de dígitos cruda al sintetizador.
         if (!long.TryParse(core, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
-            return core;
+            return ReadDigits(core, culture);
         return culture == ProcessingCulture.Spanish
             ? SpanishNumberConverter.Convert(value)
             : EnglishNumberConverter.Convert(value);
@@ -273,8 +305,10 @@ public sealed partial class NumberProcessor : INumberProcessor
     }
 
     [GeneratedRegex(
-        @"(?<ws>\s+)" +
-        @"|(?<version>\b[vV]?\d+(?:\.\d+){2,}\b)" +
+        // Solo las alternativas que pueden transformar el texto: los espacios,
+        // las palabras y los caracteres sueltos se copiaban sin cambios y
+        // obligaban a recorrer el documento entero coincidencia a coincidencia.
+        @"(?<version>\b[vV]?\d+(?:\.\d+){2,}\b)" +
         @"|(?<sci>\b\d+(?:\.\d+)?[eE][+\-]?\d+\b)" +
         @"|(?<hex>\b0[xX][0-9A-Fa-f]+\b|\b0[bB][01]+\b)" +
         @"|(?<date>\b\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b)" +
@@ -282,9 +316,9 @@ public sealed partial class NumberProcessor : INumberProcessor
         @"|(?<ident>\b[A-Za-z_][A-Za-z0-9_]*\d[A-Za-z0-9_]*\b)" +
         // El número puede traer agrupación de miles y un separador decimal:
         // 1,000.50 / 1.000,50 deben ser un único token.
-        @"|(?<num>\-?\d+(?:[.,]\d{3})*(?:[.,]\d+)?%?)" +
-        @"|(?<word>\p{L}+)" +
-        @"|(?<other>.)",
+        // El grupo de miles solo cuenta si no le sigue otro dígito: así "3.14159"
+        // o "0.0001" se reconocen como decimales y no como "3.141" + "59".
+        @"|(?<num>\-?\d+(?:[.,]\d{3}(?!\d))*(?:[.,]\d+)?%?)",
         RegexOptions.Compiled | RegexOptions.Singleline, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex TokenPattern();
 }

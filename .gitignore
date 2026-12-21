@@ -9,6 +9,8 @@ obj/
 TestResults/
 # Evidencias de las pruebas de integración (JSONL + WAV acotados por ejecución).
 tests/artifacts/
+# Logs de compilación/empaquetado del instalador (se regeneran en cada build).
+installer/*.log
 *.apk
 *.aab
 *.msix

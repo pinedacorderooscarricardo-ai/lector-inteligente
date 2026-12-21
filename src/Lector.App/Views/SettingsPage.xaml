@@ -8,7 +8,10 @@
 -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:vm="clr-namespace:Lector.Presentation.ViewModels;assembly=Lector.Presentation"
+             xmlns:models="clr-namespace:Lector.Shared.Models;assembly=Lector.Shared"
              x:Class="Lector.App.Views.SettingsPage"
+             x:DataType="vm:MainViewModel"
              Title="Configuración"
              BackgroundColor="{AppThemeBinding Light={StaticResource AppBackground}, Dark={StaticResource AppBackgroundDark}}">
 
@@ -25,28 +28,28 @@
                         <Picker Style="{StaticResource PastelPicker}"
                                 ItemsSource="{Binding CodeReadingModes}"
                                 SelectedItem="{Binding CodeReadingMode}"
-                                AutomationProperties.Name="Modo de narración del código" />
+                                SemanticProperties.Description="Modo de narración del código" />
                     </VerticalStackLayout>
                     <VerticalStackLayout Spacing="2">
                         <Label Text="Idioma del texto" Style="{StaticResource FieldLabel}" />
                         <Picker Style="{StaticResource PastelPicker}"
                                 ItemsSource="{Binding ReadingCultures}"
                                 SelectedItem="{Binding ReadingCulture}"
-                                AutomationProperties.Name="Idioma del texto" />
+                                SemanticProperties.Description="Idioma del texto" />
                     </VerticalStackLayout>
                     <VerticalStackLayout Spacing="2">
                         <Label Text="Emojis" Style="{StaticResource FieldLabel}" />
                         <Picker Style="{StaticResource PastelPicker}"
                                 ItemsSource="{Binding EmojiModes}"
                                 SelectedItem="{Binding EmojiMode}"
-                                AutomationProperties.Name="Modo de narración de emojis" />
+                                SemanticProperties.Description="Modo de narración de emojis" />
                     </VerticalStackLayout>
                     <VerticalStackLayout Spacing="2">
                         <Label Text="Números" Style="{StaticResource FieldLabel}" />
                         <Picker Style="{StaticResource PastelPicker}"
                                 ItemsSource="{Binding NumberModes}"
                                 SelectedItem="{Binding NumberMode}"
-                                AutomationProperties.Name="Modo de narración de números" />
+                                SemanticProperties.Description="Modo de narración de números" />
                     </VerticalStackLayout>
                 </VerticalStackLayout>
             </Border>
@@ -62,12 +65,12 @@
                                 Title="Seleccionar voz"
                                 ItemsSource="{Binding Voices}"
                                 SelectedItem="{Binding SelectedVoiceOption}"
-                                ItemDisplayBinding="{Binding Label}"
-                                AutomationProperties.Name="Seleccionar voz" />
+                                ItemDisplayBinding="{Binding Label, x:DataType=models:VoiceOption}"
+                                SemanticProperties.Description="Seleccionar voz" />
                         <Button Grid.Column="1" Text="⟳" Style="{StaticResource GhostButton}"
                                 FontSize="18" Padding="0" WidthRequest="44" HeightRequest="44"
                                 Command="{Binding RefreshVoicesCommand}"
-                                AutomationProperties.Name="Actualizar el catálogo de voces"
+                                SemanticProperties.Description="Actualizar el catálogo de voces"
                                 ToolTipProperties.Text="Volver a verificar las voces instaladas" />
                     </Grid>
                     <Label Text="{Binding SelectedVoiceDetails}" Style="{StaticResource HelperText}" />
@@ -75,11 +78,11 @@
                         <Label Grid.Column="0" Text="Solo voces locales" Style="{StaticResource PanelFieldLabel}" VerticalTextAlignment="Center" />
                         <Switch Grid.Column="1" Style="{StaticResource PastelSwitch}"
                                 IsToggled="{Binding OfflineOnly}"
-                                AutomationProperties.Name="Solo voces locales" />
+                                SemanticProperties.Description="Solo voces locales" />
                     </Grid>
                     <ActivityIndicator IsRunning="{Binding IsBusy}" IsVisible="{Binding IsBusy}"
                                        HorizontalOptions="Start"
-                                       AutomationProperties.Name="Actualizando voces" />
+                                       SemanticProperties.Description="Actualizando voces" />
                     <Label Text="{Binding VoiceStatus}" Style="{StaticResource HelperText}" />
 
                     <VerticalStackLayout Spacing="2">
@@ -90,7 +93,7 @@
                         </Grid>
                         <Slider Style="{StaticResource PastelSlider}"
                                 Minimum="0.1" Maximum="5.0" Value="{Binding ReadingRate}"
-                                AutomationProperties.Name="Velocidad de lectura" />
+                                SemanticProperties.Description="Velocidad de lectura" />
                     </VerticalStackLayout>
 
                     <VerticalStackLayout Spacing="2">
@@ -101,7 +104,7 @@
                         </Grid>
                         <Slider Style="{StaticResource PastelSlider}"
                                 Minimum="0.0" Maximum="1.0" Value="{Binding ReadingVolume}"
-                                AutomationProperties.Name="Volumen de lectura" />
+                                SemanticProperties.Description="Volumen de lectura" />
                     </VerticalStackLayout>
 
                     <VerticalStackLayout Spacing="2">
@@ -112,7 +115,7 @@
                         </Grid>
                         <Slider Style="{StaticResource PastelSlider}"
                                 Minimum="0.0" Maximum="2.0" Value="{Binding ReadingPitch}"
-                                AutomationProperties.Name="Tono de lectura" />
+                                SemanticProperties.Description="Tono de lectura" />
                     </VerticalStackLayout>
                 </VerticalStackLayout>
             </Border>
@@ -128,7 +131,7 @@
                         </VerticalStackLayout>
                         <Switch Grid.Column="1" Style="{StaticResource PastelSwitch}"
                                 IsToggled="{Binding SymbolsEnabled}"
-                                AutomationProperties.Name="Procesar símbolos" />
+                                SemanticProperties.Description="Procesar símbolos" />
                     </Grid>
                     <VerticalStackLayout Spacing="2">
                         <Label Text="Modo de símbolos" Style="{StaticResource FieldLabel}" />
@@ -136,7 +139,7 @@
                                 ItemsSource="{Binding SymbolModes}"
                                 SelectedItem="{Binding SymbolMode}"
                                 IsEnabled="{Binding SymbolsEnabled}"
-                                AutomationProperties.Name="Modo de procesamiento de símbolos" />
+                                SemanticProperties.Description="Modo de procesamiento de símbolos" />
                     </VerticalStackLayout>
                 </VerticalStackLayout>
             </Border>
@@ -152,7 +155,7 @@
                         </VerticalStackLayout>
                         <Switch Grid.Column="1" Style="{StaticResource PastelSwitch}"
                                 IsToggled="{Binding CodeModeEnabled}"
-                                AutomationProperties.Name="Modo código" />
+                                SemanticProperties.Description="Modo código" />
                     </Grid>
                 </VerticalStackLayout>
             </Border>
@@ -166,7 +169,7 @@
                         <Button Grid.Column="1" x:Name="SettingsThemeButton" Text="🌙 Modo oscuro"
                                 Style="{StaticResource SecondaryButton}" Padding="14,8"
                                 Clicked="OnThemeClicked"
-                                AutomationProperties.Name="Cambiar tema"
+                                SemanticProperties.Description="Cambiar tema"
                                 ToolTipProperties.Text="Cambiar entre modo claro y oscuro" />
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
@@ -174,12 +177,12 @@
                                VerticalTextAlignment="Center" />
                         <Button Grid.Column="1" Text="A−" Style="{StaticResource GhostButton}" Padding="10,4"
                                 Command="{Binding ZoomOutCommand}"
-                                AutomationProperties.Name="Reducir el tamaño del texto" />
+                                SemanticProperties.Description="Reducir el tamaño del texto" />
                         <Label Grid.Column="2" Text="{Binding ReaderZoomText}" Style="{StaticResource FieldLabel}"
                                MinimumWidthRequest="52" HorizontalTextAlignment="Center" VerticalTextAlignment="Center" />
                         <Button Grid.Column="3" Text="A+" Style="{StaticResource GhostButton}" Padding="10,4"
                                 Command="{Binding ZoomInCommand}"
-                                AutomationProperties.Name="Aumentar el tamaño del texto" />
+                                SemanticProperties.Description="Aumentar el tamaño del texto" />
                     </Grid>
                 </VerticalStackLayout>
             </Border>
@@ -204,7 +207,7 @@
                     <Button Text="Acerca de Lector Inteligente" Style="{StaticResource GhostButton}"
                             HorizontalOptions="Start"
                             Clicked="OnAboutClicked"
-                            AutomationProperties.Name="Acerca de Lector Inteligente" />
+                            SemanticProperties.Description="Acerca de Lector Inteligente" />
                 </VerticalStackLayout>
             </Border>
 

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Banco de rendimiento sin dependencias externas: BenchmarkDotNet no está
+    disponible en la caché NuGet local y este arnés mide con Stopwatch y
+    GC.GetAllocatedBytesForCurrentThread lo mismo que exige la auditoría
+    (tiempo medio y memoria asignada por operación). Se ejecuta a mano:
+      dotnet run -c Release (project tests/Lector.Benchmarks)
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Lector.Core\Lector.Core.csproj" />
+    <ProjectReference Include="..\..\src\Lector.Infrastructure\Lector.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

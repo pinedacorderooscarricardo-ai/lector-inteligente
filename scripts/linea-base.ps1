@@ -229,13 +229,15 @@ $projectsWithLock = @(
     'src\Lector.Infrastructure\Lector.Infrastructure.csproj',
     'src\Lector.Presentation\Lector.Presentation.csproj',
     'src\Lector.Cli\Lector.Cli.csproj',
+    'tests\Lector.TestSupport\Lector.TestSupport.csproj',
     'tests\Lector.Core.Tests\Lector.Core.Tests.csproj',
     'tests\Lector.Infrastructure.Tests\Lector.Infrastructure.Tests.csproj',
     'tests\Lector.Cli.Tests\Lector.Cli.Tests.csproj',
     'tests\Lector.App.Tests\Lector.App.Tests.csproj',
     'tests\Lector.Integration.Support\Lector.Integration.Support.csproj',
     'tests\Lector.Integration.Core\Lector.Integration.Core.csproj',
-    'tests\Lector.Integration.Windows\Lector.Integration.Windows.csproj'
+    'tests\Lector.Integration.Windows\Lector.Integration.Windows.csproj',
+    'tests\Lector.Benchmarks\Lector.Benchmarks.csproj'
 )
 foreach ($project in $projectsWithLock) {
     Invoke-Step -Name ('restore ' + $project) -Kind 'restore' -Project $project -DotnetArgs @('restore', (Join-Path $root $project), '--locked-mode')

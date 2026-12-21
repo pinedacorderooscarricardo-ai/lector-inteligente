@@ -164,6 +164,36 @@ public class CodeNarrationRefactorTests
         Assert.DoesNotContain("menor que", result.Narration);
     }
 
+    [Fact]
+    public void TernarioAnidadoYGenericoAnidado_MantienenLaNarracion()
+    {
+        var nestedTernary = Read("x = a ? b ? 1 : 2 : 3;");
+        Assert.Contains("x igual a a si es cierto", nestedTernary.Narration);
+
+        var nestedGeneric = Read("var x = Obtener<int>(5);");
+        Assert.Contains("Obtener", nestedGeneric.Narration);
+        Assert.DoesNotContain("menor que", nestedGeneric.Narration);
+
+        // '<' de comparación real sigue narrándose como comparación.
+        var comparison = Read("if (a < b) { }");
+        Assert.Contains("menor que", comparison.Narration);
+    }
+
+    [Fact]
+    public void EntradaAdversariaConMuchosSimbolosSinPareja_NoEsCuadratica()
+    {
+        // Regresión: los pre-escaneos de '?' y '<' recorrían el resto de la
+        // expresión por cada símbolo; 100 000 '?' sin ':' eran ~5·10^9 pasos.
+        var adversarial = new string('?', 100_000);
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var narration = ExpressionNarrator.Narrate(adversarial, ProcessingCulture.Spanish);
+        stopwatch.Stop();
+
+        Assert.NotNull(narration);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10),
+            $"La narración adversarial tardó {stopwatch.Elapsed}.");
+    }
+
     [Theory]
     [InlineData(SymbolMode.Literal)]
     [InlineData(SymbolMode.Verbatim)]

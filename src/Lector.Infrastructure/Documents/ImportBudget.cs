@@ -17,6 +17,14 @@ public sealed class ImportBudget
     internal const string ExceededMessage =
         "El texto extraído supera el presupuesto global de la importación.";
 
+    /// <summary>
+    /// Distingue el agotamiento del presupuesto de un formato inválido: los
+    /// extractores que toleran datos dañados (y siguen con el siguiente flujo)
+    /// deben relanzar este caso para detener la importación entera.
+    /// </summary>
+    public static bool IsExceeded(Exception ex) =>
+        ex is InvalidDataException && ex.Message == ExceededMessage;
+
     private long _remaining;
 
     public ImportBudget(long maxTotalChars = DefaultMaxTotalChars)

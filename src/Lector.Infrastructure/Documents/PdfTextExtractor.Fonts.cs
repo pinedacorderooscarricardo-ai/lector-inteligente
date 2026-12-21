@@ -27,10 +27,10 @@ internal static partial class PdfTextExtractor
     /// También devuelve los números de objeto de los CMaps para no tratarlos como
     /// contenido de página.
     /// </summary>
-    private static FontMaps BuildFontMaps(string raw)
+    private static FontMaps BuildFontMaps(string raw, ImportBudget budget)
     {
         var objects = IndexObjects(raw);
-        ExpandObjectStreams(objects);
+        ExpandObjectStreams(objects, budget);
 
         var result = new FontMaps();
         var hasType0 = false;
@@ -43,6 +43,9 @@ internal static partial class PdfTextExtractor
             }
         }
 
+        // Cada objeto de fuente se interpreta (e infla) una sola vez aunque
+        // muchas páginas lo referencien con el mismo o distinto nombre.
+        var cmapByFontObject = new Dictionary<int, PdfCMap?>();
         foreach (var obj in objects.Values)
         {
             foreach (var resources in FindFontDictionaries(obj.Dictionary, objects))
@@ -53,7 +56,11 @@ internal static partial class PdfTextExtractor
                         !Type0Pattern().IsMatch(font.Dictionary))
                         continue;
 
-                    var cmap = BuildCMap(font, objects, result.CMapObjects);
+                    if (!cmapByFontObject.TryGetValue(fontNumber, out var cmap))
+                    {
+                        cmap = BuildCMap(font, objects, result.CMapObjects, budget);
+                        cmapByFontObject[fontNumber] = cmap;
+                    }
                     if (cmap is null)
                         throw new InvalidDataException(UnsupportedCmap);
 
@@ -71,7 +78,7 @@ internal static partial class PdfTextExtractor
     }
 
     private static PdfCMap? BuildCMap(PdfObject font,
-        IReadOnlyDictionary<int, PdfObject> objects, HashSet<int> cmapObjects)
+        IReadOnlyDictionary<int, PdfObject> objects, HashSet<int> cmapObjects, ImportBudget budget)
     {
         var reference = FindReference(font.Dictionary, "/ToUnicode");
         if (reference is null ||
@@ -85,12 +92,18 @@ internal static partial class PdfTextExtractor
             try
             {
                 content = Encoding.Latin1.GetString(
-                    Inflate(Encoding.Latin1.GetBytes(cmapObject.Stream)));
+                    Inflate(Encoding.Latin1.GetBytes(cmapObject.Stream), budget));
             }
-            catch (InvalidDataException)
+            catch (InvalidDataException ex) when (!ImportBudget.IsExceeded(ex))
             {
                 return null;
             }
+        }
+        else
+        {
+            // Un CMap sin comprimir también ocupa memoria: se cobra al presupuesto
+            // global igual que la salida de Inflate.
+            budget.Charge(content.Length);
         }
 
         var cmap = PdfCMap.Parse(content);
@@ -184,7 +197,7 @@ internal static partial class PdfTextExtractor
     }
 
     /// <summary>Expande los objetos comprimidos dentro de un /ObjStm.</summary>
-    private static void ExpandObjectStreams(Dictionary<int, PdfObject> objects)
+    private static void ExpandObjectStreams(Dictionary<int, PdfObject> objects, ImportBudget budget)
     {
         var objectStreams = objects.Values
             .Where(o => o.Stream is not null &&
@@ -208,10 +221,10 @@ internal static partial class PdfTextExtractor
                 data = objectStream.Dictionary.Contains("FlateDecode",
                         StringComparison.OrdinalIgnoreCase)
                     ? Encoding.Latin1.GetString(
-                        Inflate(Encoding.Latin1.GetBytes(objectStream.Stream!)))
+                        Inflate(Encoding.Latin1.GetBytes(objectStream.Stream!), budget))
                     : objectStream.Stream!;
             }
-            catch (InvalidDataException)
+            catch (InvalidDataException ex) when (!ImportBudget.IsExceeded(ex))
             {
                 continue;
             }

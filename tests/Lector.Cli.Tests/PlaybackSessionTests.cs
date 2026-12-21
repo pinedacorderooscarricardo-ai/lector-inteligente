@@ -172,6 +172,33 @@ public class PlaybackSessionTests
         Assert.Equal(0, playback.StatusSubscribers);
     }
 
+    [Fact]
+    public async Task PlayAsync_StaleStartOfPreviousSession_DoesNotCloseTheNewOne()
+    {
+        // La sesión anterior (generación 5) aún desenrolla eventos cuando la
+        // nueva se suscribe: su Playing+Stopped no pueden darse por el arranque
+        // y el final de ESTA lectura.
+        var playback = new FakePlayback
+        {
+            CurrentStatus = new PlaybackStatus(PlaybackState.Stopped, 0, 0, 0, null, SessionGeneration: 5)
+        };
+        playback.OnPlay = (_, _) =>
+        {
+            playback.Raise(new PlaybackStatus(PlaybackState.Playing, 0, 2, 0, "viejo", SessionGeneration: 5));
+            playback.Raise(new PlaybackStatus(PlaybackState.Stopped, 0, 2, 0, null, SessionGeneration: 5));
+            playback.Raise(new PlaybackStatus(PlaybackState.Playing, 0, 2, 0, "hola", SessionGeneration: 6));
+            playback.Raise(new PlaybackStatus(PlaybackState.Completed, 2, 2, 1, "hola", SessionGeneration: 6));
+            return Task.CompletedTask;
+        };
+        var output = new StringWriter();
+        var session = new PlaybackSession(playback, output, TimeSpan.FromSeconds(5));
+
+        var result = await session.PlayAsync(new PlaybackRequest("hola"));
+
+        Assert.Equal(PlaybackState.Completed, result);
+        Assert.Contains("[lectura terminada]", output.ToString(), StringComparison.Ordinal);
+    }
+
     private sealed class FakePlayback : ISpeechPlaybackEngine
     {
         private EventHandler<PlaybackStatus>? _statusChanged;
@@ -182,7 +209,7 @@ public class PlaybackSessionTests
 
         public PlaybackState State => PlaybackState.Idle;
 
-        public PlaybackStatus CurrentStatus => new(PlaybackState.Idle, 0, 0, 0, null);
+        public PlaybackStatus CurrentStatus { get; set; } = new(PlaybackState.Idle, 0, 0, 0, null);
 
         public event EventHandler<PlaybackStatus>? StatusChanged
         {

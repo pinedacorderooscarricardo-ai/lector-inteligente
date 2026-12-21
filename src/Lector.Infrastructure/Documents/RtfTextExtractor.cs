@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -27,9 +28,19 @@ internal static class RtfTextExtractor
     /// <summary>Tope de grupos anidados conservados en la pila (los demás se atraviesan sin estado).</summary>
     private const int MaxGroupDepth = 512;
 
-    private static readonly object EncodingGate = new();
-    private static readonly Dictionary<int, Encoding> EncodingsByCodePage = new();
-    private static bool _providerRegistered;
+    // Tope duro de los grupos en desbordamiento con estado guardado (~24 bytes
+    // cada uno): más allá se rechaza el documento en vez de arriesgar memoria.
+    private const int MaxOverflowGroupDepth = 8192;
+
+    // Caché acotada: la página la declara el documento, así que sin tope crecería
+    // durante toda la vida del proceso con cada \ansicpg distinto.
+    private const int MaxCachedEncodings = 64;
+    private static readonly ConcurrentDictionary<int, Encoding> EncodingsByCodePage = new();
+    private static readonly Lazy<bool> ProviderRegistered = new(() =>
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return true;
+    });
 
     /// <param name="reinterpretHighCharsAsBytes">
     /// Ruta Latin-1 del importador: los caracteres U+0080..U+00FF son bytes crudos
@@ -43,7 +54,10 @@ internal static class RtfTextExtractor
         ct.ThrowIfCancellationRequested();
         var sb = new BudgetStringBuilder(budget, rtf.Length / 2);
         var stack = new Stack<(bool Emit, int Uc, Encoding Encoding)>();
-        var overflowDepth = 0;
+        // Los grupos por encima del tope también guardan su estado (de forma
+        // acotada): si no, un destino ignorado abierto en desbordamiento dejaba
+        // emit=false y se perdía el texto posterior al cerrarlo.
+        var overflowStack = new Stack<(bool Emit, int Uc, Encoding Encoding)>();
         var emit = true;
         var unicodeSkip = 1;
         var encoding = GetCodePageEncoding(1252);
@@ -171,10 +185,11 @@ internal static class RtfTextExtractor
             // '\binN': N bytes binarios siguen al delimitador. Se saltan sin
             // interpretar (un '{' binario dentro de un \pict no debe tocar la
             // pila ni filtrar basura). En la ruta de bytes 1 char = 1 byte.
+            // La resta evita el desbordamiento de index + N con valores enormes.
             if (word.Equals("bin", StringComparison.OrdinalIgnoreCase) && hasValue && value >= 0)
             {
                 index = ConsumeDelimiter();
-                return Math.Min(rtf.Length, index + value);
+                return value > rtf.Length - index ? rtf.Length : index + value;
             }
 
             // Declaraciones de codificación: cambian la interpretación de los
@@ -301,15 +316,17 @@ internal static class RtfTextExtractor
                     // no debe agotar la memoria apilando tuplas sin cargo.
                     if (stack.Count < MaxGroupDepth)
                         stack.Push((emit, unicodeSkip, encoding));
+                    else if (overflowStack.Count < MaxOverflowGroupDepth)
+                        overflowStack.Push((emit, unicodeSkip, encoding));
                     else
-                        overflowDepth++;
+                        throw new InvalidDataException("El documento RTF tiene una anidación excesiva.");
                     index2++;
                     continue;
                 case '}':
                     // Llave sin abrir (documento dañado): se tolera y se sigue.
                     FlushPending();
-                    if (overflowDepth > 0)
-                        overflowDepth--;
+                    if (overflowStack.Count > 0)
+                        (emit, unicodeSkip, encoding) = overflowStack.Pop();
                     else if (stack.Count > 0)
                         (emit, unicodeSkip, encoding) = stack.Pop();
                     index2++;
@@ -424,7 +441,7 @@ internal static class RtfTextExtractor
             if (index < rtf.Length && rtf[index] == ' ')
                 index++;
             if (binCount > 0)
-                index = Math.Min(rtf.Length, index + binCount);
+                index = binCount > rtf.Length - index ? rtf.Length : index + binCount;
             skipped++;
         }
         return index;
@@ -437,34 +454,30 @@ internal static class RtfTextExtractor
     /// </summary>
     private static Encoding GetCodePageEncoding(int codePage)
     {
-        lock (EncodingGate)
+        if (EncodingsByCodePage.TryGetValue(codePage, out var cached))
+            return cached;
+
+        // Registro único del proveedor de páginas (Lazy es seguro entre hilos).
+        _ = ProviderRegistered.Value;
+
+        Encoding encoding;
+        try
         {
-            if (EncodingsByCodePage.TryGetValue(codePage, out var cached))
-                return cached;
-
-            if (!_providerRegistered)
-            {
-                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-                _providerRegistered = true;
-            }
-
-            Encoding encoding;
-            try
-            {
-                encoding = Encoding.GetEncoding(codePage);
-            }
-            catch (ArgumentException)
-            {
-                encoding = Encoding.Latin1;
-            }
-            catch (NotSupportedException)
-            {
-                encoding = Encoding.Latin1;
-            }
-
-            EncodingsByCodePage[codePage] = encoding;
-            return encoding;
+            encoding = Encoding.GetEncoding(codePage);
         }
+        catch (ArgumentException)
+        {
+            return Encoding.Latin1;
+        }
+        catch (NotSupportedException)
+        {
+            return Encoding.Latin1;
+        }
+
+        // Una página inválida no se cachea, y la caché no crece sin límite.
+        if (EncodingsByCodePage.Count < MaxCachedEncodings)
+            EncodingsByCodePage.TryAdd(codePage, encoding);
+        return encoding;
     }
 
     /// <summary>

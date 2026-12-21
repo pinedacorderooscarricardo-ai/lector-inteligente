@@ -7,14 +7,26 @@ $dotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
 if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' }
 $root = Split-Path -Parent $PSScriptRoot
 
+# En PowerShell 5.1 los comandos nativos no lanzan con $ErrorActionPreference = 'Stop':
+# hay que comprobar $LASTEXITCODE tras cada invocación.
+function Assert-LastExit([string]$step) {
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host ('FALLO: ' + $step) -ForegroundColor Red
+        exit 1
+    }
+}
+
 Write-Host '== Cargas instaladas (deben incluir maui y android) =='
 & $dotnet workload list
+Assert-LastExit 'dotnet workload list'
 
 Write-Host '== Compilación Windows =='
-& $dotnet build (Join-Path $root 'src\Lector.App\Lector.App.csproj') -f net10.0-windows10.0.19041.0 -v minimal
+& $dotnet build (Join-Path $root 'src\Lector.App\Lector.App.csproj') -f net10.0-windows10.0.19041.0 -warnaserror -v minimal
+Assert-LastExit 'compilación Windows'
 
 Write-Host '== Compilación Android =='
-& $dotnet build (Join-Path $root 'src\Lector.App\Lector.App.csproj') -f net10.0-android -v minimal
+& $dotnet build (Join-Path $root 'src\Lector.App\Lector.App.csproj') -f net10.0-android -warnaserror -v minimal
+Assert-LastExit 'compilación Android'
 
 Write-Host @'
 == Checklist en dispositivo (completar a mano y anotar en docs/informes/motor-audio-continuo.md) ==

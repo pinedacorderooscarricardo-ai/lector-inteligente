@@ -36,6 +36,15 @@ public sealed class CliPlaybackService
     public bool IsBusy => _coordinator.IsBusy;
 
     /// <summary>
+    /// Hay reproducción ocupando el sintetizador: en curso, en pausa o cerrándose.
+    /// Consultar el catálogo de voces mientras tanto esperaría a que termine (y en
+    /// pausa, indefinidamente): los comandos de voz lo comprueban antes.
+    /// </summary>
+    public bool IsActive => IsBusy || State is PlaybackState.Preparing or PlaybackState.Playing
+        or PlaybackState.Paused or PlaybackState.Initializing or PlaybackState.Buffering
+        or PlaybackState.Stopping;
+
+    /// <summary>
     /// Instantánea de preferencias del comando en curso. Se crea antes de
     /// arrancar el audio: un comando posterior no altera la lectura en curso.
     /// </summary>
@@ -66,7 +75,8 @@ public sealed class CliPlaybackService
         ConsoleCancelEventHandler onCancel = (_, e) =>
         {
             e.Cancel = true; // el programa debe terminar por su propio flujo, no por el SIGINT
-            cancel.Cancel();
+            try { cancel.Cancel(); }
+            catch (ObjectDisposedException) { /* cierre concurrente de la lectura */ }
         };
         Console.CancelKeyPress += onCancel;
         try

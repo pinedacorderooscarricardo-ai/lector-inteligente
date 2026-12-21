@@ -456,6 +456,41 @@ public class VoicePresentationCoordinatorTests
     }
 
     [Fact]
+    public async Task Load_FilterChangedWhileLoadInFlight_DoesNotSkipWithStaleFilter()
+    {
+        var catalog = new FakeCatalog
+        {
+            Voices = new[]
+            {
+                VoiceFactory.Create("local", "Local", offline: true),
+                VoiceFactory.Create("nube", "Nube", offline: false,
+                    state: Lector.Shared.Enums.VoiceAvailabilityState.RequiresInternet)
+            }
+        };
+        var coordinator = new VoicePresentationCoordinator(catalog, new FakePlayback());
+        await coordinator.LoadAsync(false, false, _ => { });
+
+        // Carga en vuelo con el filtro anterior.
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        catalog.GetVoicesGate = gate;
+        var inFlight = coordinator.LoadAsync(true, false, _ => { });
+
+        // El usuario activa «solo locales» mientras la carga sigue: se invalida el
+        // catálogo y se pide otra carga con el filtro nuevo.
+        coordinator.MarkVoicesDirty();
+        var filtered = coordinator.LoadAsync(false, true, _ => { });
+        gate.SetResult();
+        var results = await Task.WhenAll(inFlight, filtered).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // La segunda carga no puede salir como «Skipped» con el resultado del
+        // filtro anterior: la lista mostraría voces de red con «Modo Offline».
+        Assert.Equal(VoiceLoadOutcome.Loaded, results[1].Outcome);
+        Assert.Single(results[1].Options);
+        Assert.Equal("local", results[1].Options[0].VoiceId);
+        Assert.Equal(3, catalog.GetVoicesCalls);
+    }
+
+    [Fact]
     public async Task Select_SupersededWhileApplying_DoesNotReportStaleAppliedStatus()
     {
         var catalog = new FakeCatalog();

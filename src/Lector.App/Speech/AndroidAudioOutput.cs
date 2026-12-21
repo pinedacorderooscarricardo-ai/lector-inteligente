@@ -16,6 +16,13 @@ namespace Lector.App.Speech;
 /// </summary>
 public sealed class AndroidAudioOutput : IAudioOutput
 {
+    /// <summary>
+    /// Prefijo de los WAV temporales de la ruta de respaldo (Android &lt; 23).
+    /// Compartido con el barrido de huérfanos del sintetizador: un proceso que
+    /// muere a mitad no debe dejar audio del texto del usuario para siempre.
+    /// </summary>
+    internal const string FallbackTempPrefix = "lector-out-";
+
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly IPlatformAudioSynthesizer? _synthesizer;
     private readonly PreparedListener _preparedListener;
@@ -166,7 +173,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
                 // MediaDataSource llegó en API 23. En Android 5.x se copia el
                 // fragmento a un temporal privado que se libera al detenerlo.
                 Interlocked.Exchange(ref _fallbackBuffer, null)?.Dispose();
-                var path = Path.Combine(Path.GetTempPath(), $"lector-out-{Guid.NewGuid():N}.wav");
+                var path = Path.Combine(Path.GetTempPath(), $"{FallbackTempPrefix}{Guid.NewGuid():N}.wav");
                 try
                 {
                     await using (var file = File.Create(path))

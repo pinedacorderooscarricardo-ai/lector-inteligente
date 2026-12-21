@@ -67,6 +67,59 @@ public class AudioProbeTests
         Assert.False(await AudioProbe.IsPlausibleAudioAsync(audio));
     }
 
+    // Regresión: el contrato es booleano, pero excepciones de streams raros
+    // (cerrados, con IO roto) escapaban desde Length, Position o ReadAsync.
+    [Fact]
+    public async Task StreamWhoseLengthThrows_IsRejectedWithoutEscaping()
+    {
+        using var audio = new FailingStream { FailLength = true };
+        Assert.False(await AudioProbe.IsPlausibleAudioAsync(audio));
+    }
+
+    [Fact]
+    public async Task StreamWhoseReadThrows_IsRejectedWithoutEscaping()
+    {
+        using var audio = new FailingStream { FailRead = true };
+        Assert.False(await AudioProbe.IsPlausibleAudioAsync(audio));
+    }
+
+    [Fact]
+    public async Task StreamWhosePositionThrows_IsRejectedWithoutEscaping()
+    {
+        using var audio = new FailingStream { FailPosition = true };
+        Assert.False(await AudioProbe.IsPlausibleAudioAsync(audio));
+    }
+
+    /// <summary>Stream que incumple su contrato en un punto concreto.</summary>
+    private sealed class FailingStream : Stream
+    {
+        public bool FailLength { get; init; }
+        public bool FailRead { get; init; }
+        public bool FailPosition { get; init; }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+
+        public override long Length => FailLength ? throw new IOException("length roto") : 8;
+
+        public override long Position
+        {
+            get => 0;
+            set
+            {
+                if (FailPosition) throw new IOException("position roto");
+            }
+        }
+
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) =>
+            FailRead ? throw new ObjectDisposedException(nameof(FailingStream)) : 0;
+        public override long Seek(long offset, SeekOrigin origin) => 0;
+        public override void SetLength(long value) { }
+        public override void Write(byte[] buffer, int offset, int count) { }
+    }
+
     [Fact]
     public async Task CallerCancellation_IsPropagated()
     {

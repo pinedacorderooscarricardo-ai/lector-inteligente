@@ -21,10 +21,18 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
         if (string.IsNullOrEmpty(text))
             return string.Empty;
 
+        // En Verbatim ningún token se transforma, y sin ningún símbolo del
+        // catálogo tampoco puede haber transformación: la salida es exactamente
+        // el mismo colapso de espacios que produce el recorrido general, pero
+        // sin tokenizar el documento ni enlazar vecinos.
+        if (options.Mode == SymbolMode.Verbatim ||
+            text.AsSpan().IndexOfAny(SymbolCatalog.SearchableSymbols) < 0)
+            return TextNormalization.CollapseWhitespace(text);
+
         var result = new StringBuilder(text.Length + 64);
         var previousWasSpace = false;
 
-        IEnumerable<Token> tokens;
+        List<Token> tokens;
         try
         {
             tokens = Tokenize(text);
@@ -122,36 +130,67 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
         };
     }
 
-    private static bool IsBetweenLetters(Token token) =>
-        token.Previous?.Value is { Length: > 0 } p &&
-        token.Next?.Value is { Length: > 0 } n &&
-        char.IsLetter(p[^1]) && char.IsLetter(n[0]);
+    private static bool IsBetweenLetters(Token token)
+    {
+        var previous = PreviousSignificant(token);
+        var next = NextSignificant(token);
+        return previous?.Value is { Length: > 0 } p &&
+               next?.Value is { Length: > 0 } n &&
+               char.IsLetter(p[^1]) && char.IsLetter(n[0]);
+    }
+
+    /// <summary>
+    /// Vecino anterior que no es un espacio en blanco: «foo - bar» o «1 / 2»
+    /// deben conservar el mismo contexto que «foo-bar» o «1/2».
+    /// </summary>
+    private static Token? PreviousSignificant(Token token)
+    {
+        for (var previous = token.Previous; previous is not null; previous = previous.Previous)
+        {
+            if (!string.IsNullOrWhiteSpace(previous.Value))
+                return previous;
+        }
+        return null;
+    }
+
+    private static Token? NextSignificant(Token token)
+    {
+        for (var next = token.Next; next is not null; next = next.Next)
+        {
+            if (!string.IsNullOrWhiteSpace(next.Value))
+                return next;
+        }
+        return null;
+    }
 
     /// <summary>Resuelve símbolos con significado según el contexto.</summary>
     private static string ContextualMeaning(char symbol, Token token, SymbolDefinition definition,
         SymbolProcessingOptions options)
     {
+        var previous = PreviousSignificant(token);
+        var next = NextSignificant(token);
+
         // El guion entre dígitos es signo menos; entre letras es un guion de palabra.
-        if (symbol == '-' && token.Previous is not null && token.Next is not null)
+        if (symbol == '-' && previous is not null && next is not null)
         {
-            var prev = token.Previous.Value;
-            var next = token.Next.Value;
-            if (prev.Length > 0 && next.Length > 0)
+            var prev = previous.Value;
+            var nextValue = next.Value;
+            if (prev.Length > 0 && nextValue.Length > 0)
             {
-                if (char.IsDigit(prev[^1]) && char.IsDigit(next[0]))
+                if (char.IsDigit(prev[^1]) && char.IsDigit(nextValue[0]))
                     return definition.Interpret(options.Culture);
-                if (char.IsLetter(prev[^1]) && char.IsLetter(next[0]))
+                if (char.IsLetter(prev[^1]) && char.IsLetter(nextValue[0]))
                     return options.Culture == ProcessingCulture.Spanish ? " guion " : " hyphen ";
             }
         }
 
         // '#' delante de un número suele significar "número".
-        if (symbol == '#' && token.Next is { Kind: TokenKind.Number })
+        if (symbol == '#' && next is { Kind: TokenKind.Number })
             return options.Culture == ProcessingCulture.Spanish ? " número " : " number ";
 
         // '/' entre números se lee como "entre" (fechas y fracciones).
-        if (symbol == '/' && token.Previous is { Kind: TokenKind.Number } &&
-            token.Next is { Kind: TokenKind.Number })
+        if (symbol == '/' && previous is { Kind: TokenKind.Number } &&
+            next is { Kind: TokenKind.Number })
             return options.Culture == ProcessingCulture.Spanish ? " entre " : " over ";
 
         return definition.Interpret(options.Culture);
@@ -184,8 +223,15 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
             tokens.Add(new Token(kind, match.Value));
         }
 
+        // Dos pasadas: enlazando ambos lados a la vez, el Next de cada token
+        // apuntaba al objeto aún sin enlazar y cualquier recorrido hacia delante
+        // se cortaba en el primer salto. La cadena Previous se construye de
+        // izquierda a derecha y la Next de derecha a izquierda, de modo que cada
+        // salto encuentra siempre el token ya definitivo.
         for (var i = 0; i < tokens.Count; i++)
-            tokens[i] = tokens[i] with { Previous = i > 0 ? tokens[i - 1] : null, Next = i < tokens.Count - 1 ? tokens[i + 1] : null };
+            tokens[i] = tokens[i] with { Previous = i > 0 ? tokens[i - 1] : null };
+        for (var i = tokens.Count - 1; i >= 0; i--)
+            tokens[i] = tokens[i] with { Next = i < tokens.Count - 1 ? tokens[i + 1] : null };
 
         return tokens;
     }

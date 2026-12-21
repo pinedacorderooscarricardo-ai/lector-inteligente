@@ -6,9 +6,11 @@ using Lector.Shared.Enums;
 namespace Lector.Cli;
 
 /// <summary>
-/// Parseo de la línea de comandos sin efectos secundarios: se puede probar sin
-/// inicializar SAPI ni abrir la consola. La selección de voz pendiente la aplica
-/// <c>Program</c> después de interpretar las opciones.
+/// Parseo de la línea de comandos sin dependencias de consola ni del motor:
+/// aplica las opciones sobre el <see cref="CliState"/> del comando en curso y
+/// devuelve los tokens restantes, de modo que se puede probar sin SAPI. La
+/// selección de voz pendiente la aplica <see cref="CliApplication"/> después
+/// de interpretar las opciones.
 /// </summary>
 public static class CliCommandLine
 {
@@ -42,7 +44,12 @@ public static class CliCommandLine
                 continue;
             }
 
-            if (c is '"' or '\'')
+            // Solo se reconoce una comilla al empezar un token: en Windows la
+            // comilla simple no es un delimitador del shell y aparece de forma
+            // legítima dentro de rutas y nombres (O'Brien, don't.txt). Tratarla
+            // como apertura a mitad de token borraba ese carácter y fusionaba
+            // el resto de la línea en un único token.
+            if (!started && c is '"' or '\'')
             {
                 quote = c;
                 started = true;
@@ -68,9 +75,25 @@ public static class CliCommandLine
     }
 
     public static List<string> ParseOptions(string[] args, CliState state,
-        Action<string>? reportError = null)
+        Action<string>? reportError = null) =>
+        ParseOptions(args, state, reportError, out _);
+
+    /// <summary>
+    /// Igual que la sobrecarga anterior pero informando cuántos errores de uso se
+    /// notificaron: el despachador distingue «no hay comando» de «no hay comando
+    /// porque la línea era incorrecta» para devolver el código de salida adecuado.
+    /// </summary>
+    public static List<string> ParseOptions(string[] args, CliState state,
+        Action<string>? reportError, out int errorCount)
     {
         var rest = new List<string>();
+        var errors = 0;
+        void Report(string message)
+        {
+            errors++;
+            reportError?.Invoke(message);
+        }
+
         for (var i = 0; i < args.Length; i++)
         {
             var option = args[i].ToLowerInvariant();
@@ -81,48 +104,48 @@ public static class CliCommandLine
                 case "--codigo": state.ForceCode = true; state.ForceText = false; break;
                 case "--texto": state.ForceText = true; state.ForceCode = false; break;
                 case "--modo-codigo":
-                    if (Next(args, ref i, out var codeMode, reportError))
+                    if (Next(args, ref i, out var codeMode, Report))
                         state.CodeMode = codeMode.ToLowerInvariant() switch
                         {
                             "explicacion" or "explanation" => CodeReadingMode.Explanation,
                             "tecnico" or "technical" => CodeReadingMode.TechnicalFallback,
-                            _ => Invalid(reportError, "--modo-codigo", codeMode, CodeReadingMode.Natural)
+                            _ => Invalid(Report, "--modo-codigo", codeMode, CodeReadingMode.Natural)
                         };
                     break;
                 case "--cultura":
-                    if (Next(args, ref i, out var culture, reportError))
+                    if (Next(args, ref i, out var culture, Report))
                     {
                         if (culture.StartsWith("en", StringComparison.OrdinalIgnoreCase))
                             state.Culture = ProcessingCulture.English;
                         else if (culture.StartsWith("es", StringComparison.OrdinalIgnoreCase))
                             state.Culture = ProcessingCulture.Spanish;
                         else
-                            state.Culture = Invalid(reportError, "--cultura", culture, ProcessingCulture.Spanish);
+                            state.Culture = Invalid(Report, "--cultura", culture, ProcessingCulture.Spanish);
                     }
                     break;
                 case "--simbolos":
-                    if (Next(args, ref i, out var symbols, reportError))
+                    if (Next(args, ref i, out var symbols, Report))
                         state.SymbolMode = symbols.ToLowerInvariant() switch
                         {
                             "omitir" or "omit" => SymbolMode.Omit,
                             "literal" => SymbolMode.Literal,
                             "verbatim" => SymbolMode.Verbatim,
                             "interpretar" or "interpret" => SymbolMode.Interpret,
-                            _ => Invalid(reportError, "--simbolos", symbols, SymbolMode.Interpret)
+                            _ => Invalid(Report, "--simbolos", symbols, SymbolMode.Interpret)
                         };
                     break;
                 case "--numeros":
-                    if (Next(args, ref i, out var numbers, reportError))
+                    if (Next(args, ref i, out var numbers, Report))
                         state.NumberMode = numbers.ToLowerInvariant() switch
                         {
                             "digitos" or "digits" => NumberMode.Digits,
                             "verbatim" => NumberMode.Verbatim,
                             "contextual" => NumberMode.Contextual,
-                            _ => Invalid(reportError, "--numeros", numbers, NumberMode.Contextual)
+                            _ => Invalid(Report, "--numeros", numbers, NumberMode.Contextual)
                         };
                     break;
                 case "--emojis":
-                    if (Next(args, ref i, out var emojis, reportError))
+                    if (Next(args, ref i, out var emojis, Report))
                     {
                         state.EmojiMode = emojis.Equals("omitir", StringComparison.OrdinalIgnoreCase) ||
                                           emojis.Equals("omit", StringComparison.OrdinalIgnoreCase)
@@ -130,38 +153,38 @@ public static class CliCommandLine
                             : emojis.Equals("interpretar", StringComparison.OrdinalIgnoreCase) ||
                               emojis.Equals("interpret", StringComparison.OrdinalIgnoreCase)
                                 ? EmojiMode.Interpret
-                                : Invalid(reportError, "--emojis", emojis, EmojiMode.Interpret);
+                                : Invalid(Report, "--emojis", emojis, EmojiMode.Interpret);
                     }
                     break;
                 case "--voz":
-                    if (Next(args, ref i, out var voice, reportError))
+                    if (Next(args, ref i, out var voice, Report))
                         state.PendingVoice = voice;
                     break;
                 case "--velocidad":
-                    if (Next(args, ref i, out var speed, reportError))
+                    if (Next(args, ref i, out var speed, Report))
                     {
                         if (CliOptionValidator.TryParseRate(speed, out var parsedRate))
                             state.Rate = parsedRate;
                         else
-                            Invalid(reportError, "--velocidad", speed, 1.0);
+                            Invalid(Report, "--velocidad", speed, 1.0);
                     }
                     break;
                 case "--volumen":
-                    if (Next(args, ref i, out var vol, reportError))
+                    if (Next(args, ref i, out var vol, Report))
                     {
                         if (CliOptionValidator.TryParseVolume(vol, out var parsedVolume))
                             state.Volume = parsedVolume / 100.0;
                         else
-                            Invalid(reportError, "--volumen", vol, 1.0);
+                            Invalid(Report, "--volumen", vol, 1.0);
                     }
                     break;
                 case "--guardar":
-                    if (Next(args, ref i, out var savePath, reportError))
+                    if (Next(args, ref i, out var savePath, Report))
                         state.SavePath = savePath;
                     break;
                 case "--lenguaje":
                 case "--language":
-                    if (Next(args, ref i, out var language, reportError))
+                    if (Next(args, ref i, out var language, Report))
                         state.Language = language;
                     break;
                 default:
@@ -169,6 +192,8 @@ public static class CliCommandLine
                     break;
             }
         }
+
+        errorCount = errors;
         return rest;
     }
 
@@ -180,17 +205,23 @@ public static class CliCommandLine
     }
 
     private static bool Next(string[] args, ref int index, out string value,
-        Action<string>? reportError)
+        Action<string> reportError)
     {
         if (index + 1 < args.Length && !KnownOptions.Contains(args[index + 1]))
         {
+            var option = args[index];
             value = args[++index];
-            return true;
+            // Un valor vacío no es un valor: '--guardar ""' no debe ignorarse en
+            // silencio y '--voz ""' no debe dejar la voz anterior sin aviso.
+            if (!string.IsNullOrWhiteSpace(value))
+                return true;
+            reportError($"La opción '{option}' necesita un valor no vacío.");
+            return false;
         }
         // El token siguiente es otra opción: no se consume como valor, para que
         // '--voz --codigo' no convierta '--codigo' en un nombre de voz.
         value = string.Empty;
-        reportError?.Invoke($"Falta el valor de la opción '{args[index]}'.");
+        reportError($"Falta el valor de la opción '{args[index]}'.");
         return false;
     }
 }

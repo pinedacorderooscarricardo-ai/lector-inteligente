@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
+using Lector.Core;
 
 namespace Lector.Infrastructure.Documents;
 
@@ -27,7 +28,7 @@ internal static partial class PdfTextExtractor
     {
         ct.ThrowIfCancellationRequested();
         var raw = Encoding.Latin1.GetString(pdf);
-        var fontMaps = BuildFontMaps(raw);
+        var fontMaps = BuildFontMaps(raw, budget);
         var sb = new BudgetStringBuilder(budget);
         foreach (var (objectNumber, stream, dict) in EnumerateStreams(raw, pdf))
         {
@@ -40,8 +41,9 @@ internal static partial class PdfTextExtractor
             byte[] data = stream;
             if (dict.Contains("FlateDecode", StringComparison.OrdinalIgnoreCase))
             {
-                try { data = Inflate(stream); }
-                catch (InvalidDataException) { continue; }
+                // Un flujo dañado se omite; el agotamiento del presupuesto, no.
+                try { data = Inflate(stream, budget); }
+                catch (InvalidDataException ex) when (!ImportBudget.IsExceeded(ex)) { continue; }
             }
 
             var text = ConvertToText(data);
@@ -56,20 +58,41 @@ internal static partial class PdfTextExtractor
         return Normalize(sb.ToString());
     }
 
+    /// <summary>
+    /// Ventana máxima del diccionario que precede a un flujo. Un diccionario PDF
+    /// real ocupa unos pocos KB; el tope evita que un archivo lleno de 'stream'
+    /// copie el prefijo entero en cada iteración (coste cuadrático de memoria).
+    /// </summary>
+    private const int MaxDictionaryWindow = 64 * 1024;
+
     private static IEnumerable<(int? ObjectNumber, byte[] Data, string Dict)> EnumerateStreams(
         string latin, byte[] pdf)
     {
         var position = 0;
+        // Búsqueda monotónica del último 'obj' anterior a cada 'stream': nunca
+        // retrocede, así que el total del documento es lineal. Un LastIndexOf
+        // por flujo era cuadrático con muchos 'stream' y ningún 'obj'.
+        var objSearch = 0;
+        var lastObj = -1;
         while (position < latin.Length)
         {
             var start = latin.IndexOf("stream", position, StringComparison.Ordinal);
             if (start < 0) yield break;
 
-            // El filtro puede estar en un diccionario anidado: hay que buscar desde
-            // el 'obj' que abre el objeto, no solo desde el último '<<'.
-            var objStart = latin.LastIndexOf("obj", start, StringComparison.Ordinal);
-            var dict = objStart >= 0 ? latin[(objStart + 3)..start] : latin[..start];
-            var objectNumber = TryReadObjectNumber(latin, objStart);
+            while (objSearch < latin.Length)
+            {
+                var candidate = latin.IndexOf("obj", objSearch, StringComparison.Ordinal);
+                if (candidate < 0)
+                {
+                    // No hay más 'obj': sin esto cada 'stream' restante volvía a
+                    // recorrer todo el documento buscando en vano.
+                    objSearch = latin.Length;
+                    break;
+                }
+                if (candidate >= start) break;
+                lastObj = candidate;
+                objSearch = candidate + "obj".Length;
+            }
 
             var dataStart = start + "stream".Length;
             if (dataStart < latin.Length && latin[dataStart] == '\r') dataStart++;
@@ -84,7 +107,14 @@ internal static partial class PdfTextExtractor
                 length--;
 
             if (length > 0)
-                yield return (objectNumber, pdf.AsSpan(dataStart, length).ToArray(), dict);
+            {
+                // El diccionario (hasta 64 K) solo se materializa cuando hay datos.
+                var dictStart = lastObj >= 0 ? lastObj + "obj".Length : 0;
+                if (start - dictStart > MaxDictionaryWindow)
+                    dictStart = start - MaxDictionaryWindow;
+                yield return (TryReadObjectNumber(latin, lastObj),
+                    pdf.AsSpan(dataStart, length).ToArray(), latin[dictStart..start]);
+            }
 
             position = end + "endstream".Length;
         }
@@ -110,7 +140,7 @@ internal static partial class PdfTextExtractor
             CultureInfo.InvariantCulture, out var number) ? number : null;
     }
 
-    private static byte[] Inflate(byte[] data)
+    private static byte[] Inflate(byte[] data, ImportBudget budget)
     {
         using var input = new MemoryStream(data);
         using var zlib = new ZLibStream(input, CompressionMode.Decompress);
@@ -125,6 +155,10 @@ internal static partial class PdfTextExtractor
             total += read;
             if (total > MaxDecompressedBytes)
                 throw new InvalidDataException("El flujo comprimido supera el límite de descompresión.");
+            // La descompresión también paga el presupuesto global: muchos flujos
+            // de 50 MB (cuyo texto no se emite) no pueden consumir CPU y memoria
+            // sin tope aunque cada uno respete el límite individual.
+            budget.Charge(read);
             output.Write(buffer, 0, read);
         }
         return output.ToArray();
@@ -463,17 +497,41 @@ internal static partial class PdfTextExtractor
             sb.Append(Encoding.Latin1.GetString(bytes.ToArray()));
     }
 
+    /// <summary>
+    /// Una sola pasada: recorta cada línea y descarta las vacías sin crear un
+    /// string por línea (millones de líneas agotaban la memoria antes).
+    /// </summary>
     private static string Normalize(string text)
     {
-        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n')
-            .Split('\n').Select(l => l.Trim()).ToArray();
-        return string.Join("\n", lines.Where(l => l.Length > 0));
+        var sb = new StringBuilder(text.Length);
+        var lineStart = 0;
+        for (var i = 0; i <= text.Length; i++)
+        {
+            if (i < text.Length && text[i] is not ('\r' or '\n'))
+                continue;
+
+            AppendTrimmedLine(sb, text, lineStart, i);
+            if (i < text.Length && text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+                i++;
+            lineStart = i + 1;
+        }
+        return sb.ToString();
+    }
+
+    private static void AppendTrimmedLine(StringBuilder sb, string text, int start, int end)
+    {
+        while (start < end && char.IsWhiteSpace(text[start])) start++;
+        while (end > start && char.IsWhiteSpace(text[end - 1])) end--;
+        if (start >= end) return;
+        if (sb.Length > 0) sb.Append('\n');
+        sb.Append(text, start, end - start);
     }
 
     [GeneratedRegex(@"/Subtype\s*/Image|/Length1\b|/Type\s*/XRef|/Type\s*/ObjStm",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexSafety.TimeoutMilliseconds)]
     private static partial Regex NonContentStreamPattern();
 
-    [GeneratedRegex(@"/Subtype\s*/Type0\b", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"/Subtype\s*/Type0\b", RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexSafety.TimeoutMilliseconds)]
     private static partial Regex Type0Pattern();
 }

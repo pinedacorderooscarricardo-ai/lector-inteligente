@@ -8,7 +8,11 @@ namespace Lector.Infrastructure.Storage;
 /// <summary>Almacenamiento local SQLite para ajustes y perfiles de voz.</summary>
 public sealed class LocalStore : IDisposable
 {
-    private const int BusyTimeoutMilliseconds = 5_000;
+    // Espera máxima cuando otra conexión mantiene el bloqueo de escritura.
+    // 5 s se agotaban con 8 escritores concurrentes en discos lentos (las pruebas
+    // de concurrencia fallaban con 'database is locked'); 30 s es el valor por
+    // defecto de Microsoft.Data.Sqlite y deja margen sin bloquear indefinidamente.
+    private const int BusyTimeoutMilliseconds = 30_000;
     /// <summary>Versión del esquema que escribe esta aplicación.</summary>
     public const int CurrentSchemaVersion = 3;
     // Copias de seguridad: como mucho una al día y solo se conservan las tres últimas.
@@ -107,7 +111,9 @@ public sealed class LocalStore : IDisposable
         var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
         connection.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = $"PRAGMA busy_timeout={BusyTimeoutMilliseconds};";
+        // Borrar filas (historial, preferencias) deja de conservar su contenido en
+        // páginas libres: las escrituras de esta conexión las sobrescriben a ceros.
+        command.CommandText = $"PRAGMA secure_delete=ON; PRAGMA busy_timeout={BusyTimeoutMilliseconds};";
         command.ExecuteNonQuery();
         return connection;
     }
@@ -502,7 +508,22 @@ public sealed class LocalStore : IDisposable
                 continue;
             }
 
-            result.Add(new VoiceProfile(id, name, voiceId, engineId, rate, volume, pitch));
+            // Un perfil con rangos fuera de límite (Rate=999, nombre vacío…) es
+            // tan inaplicable como una fila con tipos corruptos: se descarta al
+            // leer para que no llegue a la lista ni se pueda re-persistir.
+            var profile = new VoiceProfile(id, name, voiceId, engineId, rate, volume, pitch);
+            try
+            {
+                Voice.VoicePersistence.ValidateProfile(profile);
+            }
+            catch (ArgumentException)
+            {
+                _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                    "LocalStore.GetProfiles: fila fuera de rango descartada.");
+                continue;
+            }
+
+            result.Add(profile);
         }
         return result;
     }
@@ -547,10 +568,11 @@ public sealed class LocalStore : IDisposable
         using var transaction = connection.BeginTransaction(deferred: false);
 
         // Misma ruta = mismo documento: se refresca su posición, no se duplica.
+        // NOCASE: en Windows «C:\Docs\a.txt» y «c:\docs\A.txt» son el mismo archivo.
         using (var dedupe = connection.CreateCommand())
         {
             dedupe.Transaction = transaction;
-            dedupe.CommandText = "DELETE FROM ReadingHistory WHERE SourcePath = $path";
+            dedupe.CommandText = "DELETE FROM ReadingHistory WHERE SourcePath = $path COLLATE NOCASE";
             dedupe.Parameters.AddWithValue("$path", entry.SourcePath);
             dedupe.ExecuteNonQuery();
         }

@@ -13,5 +13,12 @@ public sealed class ExitCommand : CliCommand
     }
 
     public override Task<CliCommandOutcome> ExecuteAsync(CliCommandContext context,
-        IReadOnlyList<string> arguments) => Task.FromResult(CliCommandOutcome.Success);
+        IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        // El bucle comprueba esta marca tras el despacho: así 'salir' también
+        // termina cuando llegó precedido de opciones ('--sin-hablar salir').
+        context.State.ExitRequested = true;
+        return Task.FromResult(CliCommandOutcome.Success);
+    }
 }

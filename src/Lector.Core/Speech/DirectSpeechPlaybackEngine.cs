@@ -97,16 +97,28 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
     /// Cuerpo de <see cref="PlayAsync"/> sin la compuerta de sesión (el llamador la
     /// tiene tomada): arranca una sesión nueva desde <paramref name="startIndex"/>
     /// (0 salvo en un salto, que reanuda a mitad conservando la petición).
+    /// <paramref name="preSegmented"/> es la segmentación de la sesión vigente
+    /// cuando el llamador es un salto: reutilizarla evita repetir O(documento)
+    /// sobre todo el texto en cada salto.
     /// </summary>
-    private async Task PlayCoreAsync(PlaybackRequest request, CancellationToken ct, int startIndex)
+    private async Task PlayCoreAsync(PlaybackRequest request, CancellationToken ct, int startIndex,
+        IReadOnlyList<TextSegment>? preSegmented = null)
     {
         await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
 
-        var effectiveMaxLength = request.MaxFragmentLength;
-        if (_engine.MaxUtteranceLength is var engineMax and > 0)
-            effectiveMaxLength = Math.Min(effectiveMaxLength, engineMax);
+        IReadOnlyList<TextSegment> segments;
+        if (preSegmented is not null)
+        {
+            segments = preSegmented;
+        }
+        else
+        {
+            var effectiveMaxLength = request.MaxFragmentLength;
+            if (_engine.MaxUtteranceLength is var engineMax and > 0)
+                effectiveMaxLength = Math.Min(effectiveMaxLength, engineMax);
 
-        var segments = _segmenter.Segment(request.SpokenText, effectiveMaxLength);
+            segments = _segmenter.Segment(request.SpokenText, effectiveMaxLength);
+        }
 
         // Validar una vez, antes de crear la sesión/reserva: un Rate/Volume/Pitch
         // inválido debe fallar de forma síncrona desde PlayAsync, no a mitad del
@@ -433,11 +445,13 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         {
             PlaybackRequest? request;
             CancellationToken callerToken;
+            IReadOnlyList<TextSegment>? segments;
             int target;
             lock (_sync)
             {
                 request = _activeRequest;
                 callerToken = _activeCallerToken;
+                segments = _activeSegments;
                 if (request is null || _totalFragments == 0 ||
                     !PlaybackStateMachine.IsActive(_states.State))
                     return;
@@ -452,7 +466,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             if (_states.State != PlaybackState.Stopped)
                 return;
 
-            await PlayCoreAsync(request, callerToken, target).ConfigureAwait(false);
+            await PlayCoreAsync(request, callerToken, target, segments).ConfigureAwait(false);
         }
         finally
         {
@@ -475,11 +489,13 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         {
             PlaybackRequest? request;
             CancellationToken callerToken;
+            IReadOnlyList<TextSegment>? segments;
             int target;
             lock (_sync)
             {
                 request = _activeRequest;
                 callerToken = _activeCallerToken;
+                segments = _activeSegments;
                 if (request is null || _totalFragments == 0 ||
                     !PlaybackStateMachine.IsActive(_states.State))
                     return;
@@ -495,7 +511,7 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
             if (_states.State != PlaybackState.Stopped)
                 return;
 
-            await PlayCoreAsync(request, callerToken, target).ConfigureAwait(false);
+            await PlayCoreAsync(request, callerToken, target, segments).ConfigureAwait(false);
         }
         finally
         {

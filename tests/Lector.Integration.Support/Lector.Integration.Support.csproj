@@ -2,7 +2,6 @@
   <PropertyGroup>
     <RootNamespace>Lector.Integration.Support</RootNamespace>
     <AssemblyName>Lector.Integration.Support</AssemblyName>
-    <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lector.Core\Lector.Core.csproj" />

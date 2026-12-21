@@ -19,15 +19,28 @@ namespace Lector.Core.CodeAnalysis;
 /// </summary>
 internal static class StatementNarrator
 {
-    /// <summary>Datos ya narrados de una instrucción, compartidos por los manejadores.</summary>
+    /// <summary>
+    /// Datos de una instrucción compartidos por los manejadores. Nombre, tipo y
+    /// valor se narran solo la primera vez que se leen: un comentario o un
+    /// import no paga la narración completa de la expresión.
+    /// </summary>
     private sealed record NarrationContext(
         ParsedStatement Statement,
         CodeReadingOptions Options,
         bool Spanish,
         NarrationPolicy Policy,
-        string Name,
-        string Type,
-        string Value);
+        Func<string> NameFactory,
+        Func<string> TypeFactory,
+        Func<string> ValueFactory)
+    {
+        private string? _name;
+        private string? _type;
+        private string? _value;
+
+        public string Name => _name ??= NameFactory();
+        public string Type => _type ??= TypeFactory();
+        public string Value => _value ??= ValueFactory();
+    }
 
     public static CodeStatement Narrate(ParsedStatement statement, CodeReadingOptions options)
     {
@@ -43,11 +56,11 @@ internal static class StatementNarrator
             options,
             es,
             policy,
-            Name: Pronounce(statement.Name, options),
-            Type: TypeName(statement.TypeName, es,
+            NameFactory: () => Pronounce(statement.Name, options),
+            TypeFactory: () => TypeName(statement.TypeName, es,
                 options.IdentifierStyle == IdentifierPronunciation.Natural),
-            Value: ExpressionNarrator.NarrateTokens(statement.ValueTokens ?? Array.Empty<CodeToken>(),
-                options.Culture, policy));
+            ValueFactory: () => ExpressionNarrator.NarrateTokens(
+                statement.ValueTokens ?? Array.Empty<CodeToken>(), options.Culture, policy));
 
         var (natural, explanation) = statement.Kind switch
         {
@@ -100,7 +113,12 @@ internal static class StatementNarrator
 
     private static (string Natural, string Explanation) NarrateDeclaration(NarrationContext context)
     {
-        var (statement, options, es, _, name, type, value) = context;
+        var statement = context.Statement;
+        var options = context.Options;
+        var es = context.Spanish;
+        var name = context.Name;
+        var type = context.Type;
+        var value = context.Value;
 
         var natural = string.Empty;
         var explanation = string.Empty;
@@ -209,7 +227,12 @@ internal static class StatementNarrator
 
     private static (string Natural, string Explanation) NarrateDefinition(NarrationContext context)
     {
-        var (statement, options, es, _, name, type, value) = context;
+        var statement = context.Statement;
+        var options = context.Options;
+        var es = context.Spanish;
+        var name = context.Name;
+        var type = context.Type;
+        var value = context.Value;
 
         var natural = string.Empty;
         var explanation = string.Empty;
@@ -253,7 +276,12 @@ internal static class StatementNarrator
 
     private static (string Natural, string Explanation) NarrateControlFlow(NarrationContext context)
     {
-        var (statement, options, es, policy, name, _, value) = context;
+        var statement = context.Statement;
+        var options = context.Options;
+        var es = context.Spanish;
+        var policy = context.Policy;
+        var name = context.Name;
+        var value = context.Value;
 
         var natural = string.Empty;
         var explanation = string.Empty;
@@ -398,7 +426,11 @@ internal static class StatementNarrator
 
     private static (string Natural, string Explanation) NarrateAssignmentCallOrReturn(NarrationContext context)
     {
-        var (statement, options, es, _, name, _, value) = context;
+        var statement = context.Statement;
+        var options = context.Options;
+        var es = context.Spanish;
+        var name = context.Name;
+        var value = context.Value;
 
         var natural = string.Empty;
         var explanation = string.Empty;
@@ -492,7 +524,11 @@ internal static class StatementNarrator
 
     private static (string Natural, string Explanation) NarrateMarkupOrData(NarrationContext context)
     {
-        var (statement, options, es, _, name, _, value) = context;
+        var statement = context.Statement;
+        var options = context.Options;
+        var es = context.Spanish;
+        var name = context.Name;
+        var value = context.Value;
 
         var natural = string.Empty;
         var explanation = string.Empty;
@@ -832,9 +868,14 @@ internal static class StatementNarrator
         bool spanish)
     {
         var tokens = statement.Tokens;
-        var open = Array.FindIndex(tokens.ToArray(), t => t.Is("{"));
+        // Sin ToArray(): se recorre la lista dos veces como mucho y no se copia.
+        var open = -1;
+        for (var i = 0; i < tokens.Count; i++)
+            if (tokens[i].Is("{")) { open = i; break; }
         if (open < 0) return string.Empty;
-        var close = Array.FindLastIndex(tokens.ToArray(), t => t.Is("}"));
+        var close = -1;
+        for (var i = tokens.Count - 1; i >= 0; i--)
+            if (tokens[i].Is("}")) { close = i; break; }
         if (close <= open) close = tokens.Count;
 
         var policy = NarrationPolicy.FromOptions(options);

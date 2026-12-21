@@ -210,33 +210,54 @@ public static class ExpressionNarrator
     {
         var questions = new HashSet<int>();
         var colons = new HashSet<int>();
-        for (var t = 0; t < tokens.Count; t++)
+        var count = tokens.Count;
+        if (count == 0)
+            return (questions, colons);
+
+        // Una sola pasada: scanResult[j] es el ':' de nivel 0 que encontraría
+        // un escaneo que empezara en j (-1 si no hay). Un abridor salta a la
+        // posición siguiente a su cierre emparejado. Cada '?' se resuelve en
+        // O(1) en vez de recorrer el resto de la expresión (coste cuadrático
+        // con una línea larga de '?' o '<' sin emparejar).
+        var closingFor = new int[count];
+        Array.Fill(closingFor, -1);
+        var openers = new Stack<int>();
+        for (var i = 0; i < count; i++)
+        {
+            var text = tokens[i].Text;
+            if (text is "(" or "[" or "{")
+                openers.Push(i);
+            else if (text is (")" or "]" or "}") && openers.Count > 0)
+                closingFor[openers.Pop()] = i;
+        }
+
+        var scanResult = new int[count + 1];
+        scanResult[count] = -1;
+        for (var i = count - 1; i >= 0; i--)
+        {
+            var text = tokens[i].Text;
+            if (text == ":")
+                scanResult[i] = i;
+            else if (text is ";" or ")" or "]" or "}")
+                scanResult[i] = -1;
+            else if (text is "(" or "[" or "{")
+            {
+                var closing = closingFor[i];
+                scanResult[i] = closing >= 0 ? scanResult[closing + 1] : -1;
+            }
+            else
+                scanResult[i] = scanResult[i + 1];
+        }
+
+        for (var t = 0; t + 1 < count; t++)
         {
             if (tokens[t].Text != "?")
                 continue;
-            var depth = 0;
-            for (var j = t + 1; j < tokens.Count; j++)
-            {
-                var candidate = tokens[j];
-                if (candidate.Text is "(" or "[" or "{")
-                    depth++;
-                else if (candidate.Text is ")" or "]" or "}")
-                {
-                    if (depth == 0)
-                        break;
-                    depth--;
-                }
-                else if (depth == 0 && candidate.Text == ";")
-                {
-                    break;
-                }
-                else if (depth == 0 && candidate.Text == ":")
-                {
-                    questions.Add(t);
-                    colons.Add(j);
-                    break;
-                }
-            }
+            var colon = scanResult[t + 1];
+            if (colon < 0)
+                continue;
+            questions.Add(t);
+            colons.Add(colon);
         }
         return (questions, colons);
     }
@@ -246,29 +267,51 @@ public static class ExpressionNarrator
         // La marca exige un '>' emparejado seguido de '(' o '{' (llamada o
         // constructor), que es donde el ángulo no puede ser una comparación.
         var genericAngles = new HashSet<int>();
-        for (var t = 0; t < tokens.Count; t++)
+        var count = tokens.Count;
+        if (count < 2)
+            return genericAngles;
+
+        // Empareja cada '<' con su '>' de cierre en una sola pasada con pila:
+        // es el mismo '>' que encontraba el escaneo hacia delante, pero sin
+        // repetir el recorrido por cada '<' candidato.
+        var closingFor = new int[count];
+        Array.Fill(closingFor, -1);
+        var opens = new Stack<int>();
+        for (var i = 0; i < count; i++)
         {
-            if (tokens[t].Text != "<" || t == 0 ||
+            var text = tokens[i].Text;
+            if (text == "<")
+                opens.Push(i);
+            else if (text == ">" && opens.Count > 0)
+                closingFor[opens.Pop()] = i;
+        }
+
+        // Marcado por rangos con diferencia: varios genéricos solapados no
+        // repiten el recorrido del tramo marcado.
+        var coverage = new int[count + 1];
+        var any = false;
+        for (var t = 1; t < count; t++)
+        {
+            if (tokens[t].Text != "<" ||
                 tokens[t - 1].Kind is not (CodeTokenKind.Identifier or CodeTokenKind.Keyword))
                 continue;
-            var angleDepth = 0;
-            for (var j = t; j < tokens.Count; j++)
-            {
-                if (tokens[j].Text == "<") angleDepth++;
-                else if (tokens[j].Text == ">")
-                {
-                    angleDepth--;
-                    if (angleDepth == 0)
-                    {
-                        if (j + 1 < tokens.Count && tokens[j + 1].Text is "(" or "{")
-                        {
-                            for (var k = t; k <= j; k++)
-                                genericAngles.Add(k);
-                        }
-                        break;
-                    }
-                }
-            }
+            var closing = closingFor[t];
+            if (closing < 0 || closing + 1 >= count ||
+                tokens[closing + 1].Text is not ("(" or "{"))
+                continue;
+            coverage[t]++;
+            coverage[closing + 1]--;
+            any = true;
+        }
+        if (!any)
+            return genericAngles;
+
+        var depth = 0;
+        for (var i = 0; i < count; i++)
+        {
+            depth += coverage[i];
+            if (depth > 0)
+                genericAngles.Add(i);
         }
         return genericAngles;
     }

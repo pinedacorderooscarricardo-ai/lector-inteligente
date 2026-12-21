@@ -111,9 +111,16 @@ public sealed class ReadingCoordinator
     public async Task<PreparedReading> PrepareAsync(ReadingRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        // La ruta corta es síncrona: sin esta comprobación bloqueaba al llamador
+        // aunque el token ya estuviera cancelado.
+        ct.ThrowIfCancellationRequested();
         if (request.Content.Length < 16_000)
             return Prepare(request);
-        return await Task.Run(() => Prepare(request), ct).ConfigureAwait(false);
+        return await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return Prepare(request);
+        }, ct).ConfigureAwait(false);
     }
 
     public Task PlayAsync(PreparedReading reading, CancellationToken ct = default)

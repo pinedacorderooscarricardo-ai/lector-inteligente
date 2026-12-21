@@ -315,6 +315,28 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public async Task DocumentImporter_DoesNotRepeatSpineEntries()
+    {
+        var path = TempFile(".epub");
+        try
+        {
+            CreateZip(path,
+                ("META-INF/container.xml", """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"""),
+                ("OEBPS/content.opf", """<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><manifest><item id="c1" href="cap1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c1"/><itemref idref="c1"/></spine></package>"""),
+                ("OEBPS/cap1.xhtml", """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hola EPUB</p></body></html>"""));
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            // Un spine con el mismo itemref repetido no debe re-parsear ni repetir
+            // el capítulo: se deduplica antes de cargar cada entrada.
+            var first = document.Content.IndexOf("Hola EPUB", StringComparison.Ordinal);
+            Assert.True(first >= 0);
+            Assert.Equal(first, document.Content.LastIndexOf("Hola EPUB", StringComparison.Ordinal));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task DocumentImporter_ExtractsSimplePdfText()
     {
         var path = TempFile(".pdf");
@@ -381,6 +403,90 @@ public class InfrastructureTests
             Assert.Same(import, finished);
             try { await import; }
             catch (InvalidDataException) { /* esperado: el flujo malformado no tiene texto */ }
+        }
+        finally { File.Delete(path); }
+    }
+
+    // Regresión de seguridad: el último 'obj' se buscaba con LastIndexOf por
+    // cada 'stream' (cuadrático con muchos flujos y ningún objeto) y el
+    // diccionario copiaba todo el prefijo anterior en cada iteración.
+    [Fact]
+    public async Task DocumentImporter_ManyPdfStreamKeywordsDoesNotHang()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            var pdf = new StringBuilder("%PDF-1.4\n");
+            for (var i = 0; i < 200_000; i++)
+                pdf.Append("stream");
+            pdf.Append("\n%%EOF\n");
+            File.WriteAllText(path, pdf.ToString(), Encoding.Latin1);
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var import = DocumentImporter.ImportAsync(path);
+            var finished = await Task.WhenAny(import,
+                Task.Delay(Timeout.InfiniteTimeSpan, timeout.Token));
+            Assert.Same(import, finished);
+            try { await import; }
+            catch (InvalidDataException) { /* esperado: no hay texto extraíble */ }
+        }
+        finally { File.Delete(path); }
+    }
+
+    // Regresión de seguridad: varios flujos FlateDecode grandes (cuyo texto no
+    // se emite) consumían CPU y memoria sin tope; ahora la descompresión paga
+    // el presupuesto global de la importación.
+    [Fact]
+    public async Task DocumentImporter_ChargesPdfDecompressionToGlobalBudget()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            var stream = CompressZlib(new byte[4 * 1024 * 1024]);
+            using var pdf = new MemoryStream();
+            void Write(string text) => pdf.Write(Encoding.Latin1.GetBytes(text));
+            Write("%PDF-1.4\n");
+            for (var i = 1; i <= 2; i++)
+            {
+                Write($"{i} 0 obj << /Filter /FlateDecode /Length {stream.Length} >> stream\n");
+                pdf.Write(stream);
+                Write("\nendstream endobj\n");
+            }
+            Write("trailer << /Root 1 0 R >>\n%%EOF\n");
+            await File.WriteAllBytesAsync(path, pdf.ToArray());
+
+            var ex = await Assert.ThrowsAsync<InvalidDataException>(
+                () => DocumentImporter.ImportAsync(path, budget: new ImportBudget(1_000_000)));
+
+            Assert.Contains("presupuesto", ex.Message, StringComparison.Ordinal);
+        }
+        finally { File.Delete(path); }
+    }
+
+    // Regresión de seguridad: el tamaño se comprobaba antes de leer; entre
+    // ambas cosas el archivo puede crecer o ser sustituido. El lector acotado
+    // corta por bytes leídos, no por el tamaño observado.
+    [Fact]
+    public async Task ReadBoundedAsync_RejectsFileLargerThanLimit()
+    {
+        var path = TempFile(".txt", new string('a', 4096));
+        try
+        {
+            var ex = await Assert.ThrowsAsync<InvalidDataException>(
+                () => DocumentImporter.ReadBoundedAsync(path, maxBytes: 1024, CancellationToken.None));
+            Assert.Contains("1024 bytes", ex.Message, StringComparison.Ordinal);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task ReadBoundedAsync_AcceptsFileExactlyAtTheLimit()
+    {
+        var path = TempFile(".txt", new string('a', 1024));
+        try
+        {
+            var bytes = await DocumentImporter.ReadBoundedAsync(path, 1024, CancellationToken.None);
+            Assert.Equal(1024, bytes.Length);
         }
         finally { File.Delete(path); }
     }
@@ -1260,6 +1366,43 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public void LocalStore_GetProfilesSkipsOutOfRangeRows()
+    {
+        var path = TempFile(".db");
+        try
+        {
+            using (var store = new LocalStore(path))
+            {
+                store.SaveProfile(new VoiceProfile("p1", "Principal", "v-local", "local", 1.0, 1.0, 1.0));
+
+                using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}");
+                connection.Open();
+                using var command = connection.CreateCommand();
+                // Rate=999 es un double válido pero inaplicable: debe descartarse
+                // igual que una fila con tipos corruptos.
+                command.CommandText =
+                    "INSERT INTO VoiceProfiles(Id, Name, VoiceId, EngineId, Rate, Volume, Pitch) " +
+                    "VALUES('bad', 'Malo', 'v', 'local', 999.0, 1.0, 1.0);";
+                command.ExecuteNonQuery();
+            }
+
+            using var reopened = new LocalStore(path);
+            var profiles = reopened.GetProfiles();
+            Assert.Single(profiles);
+            Assert.Equal("p1", profiles[0].Id);
+
+            // El perfil inválido no se puede duplicar porque nunca se ofrece.
+            using var managerStore = new LocalStore(path);
+            Assert.Null(new VoiceManager(managerStore).DuplicateProfile("bad"));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void VoiceManager_SaveProfileRejectsIncompleteData()
     {
         using var store = new LocalStore(TempFile(".db"));
@@ -1571,7 +1714,13 @@ public class InfrastructureTests
     {
         using var store = new LocalStore(TempFile(".db"));
         var manager = new VoiceManager(store) { ProbeTimeout = TimeSpan.FromMilliseconds(40) };
-        var engine = new FakeEngine("local", false, true, synthesisDelay: TimeSpan.FromMilliseconds(600));
+        var engine = new FakeEngine("local", false, true);
+        // La síntesis queda retenida hasta que la cancele el tiempo límite: con un
+        // retardo fijo de 600 ms, una sobrecarga del host podía retrasar el
+        // temporizador de 40 ms lo suficiente para que la síntesis terminase antes
+        // y la prueba acusase un falso positivo (el audio de prueba no vacío se
+        // considera plausible). La compuerta solo se libera por cancelación.
+        engine.SynthesisGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         manager.RegisterEngine(engine);
         var errors = new List<string>();
         manager.ErrorOccurred += (_, e) => errors.Add(e.Message);
@@ -1745,6 +1894,14 @@ public class InfrastructureTests
         return stream.ToArray();
     }
 
+    private static byte[] CompressZlib(byte[] data)
+    {
+        using var output = new MemoryStream();
+        using (var zlib = new ZLibStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
+            zlib.Write(data);
+        return output.ToArray();
+    }
+
     private static string TempFile(string extension, string? content = null)
     {
         var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}{extension}");
@@ -1844,6 +2001,9 @@ public class InfrastructureTests
         public List<SpeechEngineState> RestoredStates { get; } = new();
         public Action? OnSynthesisStarted { get; set; }
 
+        /// <summary>Si se fija, la síntesis espera a esta señal respetando el token (solo la cancelación la libera).</summary>
+        public TaskCompletionSource? SynthesisGate { get; set; }
+
         public Task<IReadOnlyList<SpeechVoice>> GetAvailableVoicesAsync(CancellationToken ct = default)
         {
             EnumerationCalls++;
@@ -1877,7 +2037,9 @@ public class InfrastructureTests
             {
                 if (_synthesisError is not null)
                     throw _synthesisError;
-                if (_synthesisDelay > TimeSpan.Zero)
+                if (SynthesisGate is not null)
+                    await SynthesisGate.Task.WaitAsync(ct).ConfigureAwait(false);
+                else if (_synthesisDelay > TimeSpan.Zero)
                     await Task.Delay(_synthesisDelay, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 return new MemoryStream(_works ? _audioBytes : Array.Empty<byte>());

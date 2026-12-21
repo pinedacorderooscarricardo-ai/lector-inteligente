@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using Lector.Core;
 
 namespace Lector.Infrastructure.Documents;
 
@@ -16,6 +17,10 @@ internal static class ZipTextExtractor
     // Tope de anidación: el recorrido es iterativo, pero la profundidad la fija
     // el documento y un valor arbitrario agota la pila o el presupuesto de CPU.
     private const int MaxNestingDepth = 128;
+
+    // Tope de capítulos del spine: un OPF manipulado no debe multiplicar las
+    // lecturas del ZIP ni el trabajo de análisis.
+    private const int MaxSpineItems = 10_000;
 
     public static string ExtractDocx(string path, ImportBudget budget, CancellationToken ct = default)
     {
@@ -63,10 +68,14 @@ internal static class ZipTextExtractor
                 if (opf is not null)
                 {
                     var opfXml = LoadSafe(opf, ct);
+                    // Un spine puede repetir el mismo itemref: se conserva el
+                    // orden de la primera aparición y se acota el total.
                     var ids = opfXml.Descendants()
                         .Where(e => e.Name.LocalName == "itemref")
                         .Select(e => e.Attribute("idref")?.Value)
                         .Where(v => v is not null)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Take(MaxSpineItems)
                         .ToArray();
 
                     var items = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -79,16 +88,31 @@ internal static class ZipTextExtractor
                         items.TryAdd(id, href);
                     }
 
+                    // Índice de entradas por ruta normalizada y por cada sufijo de
+                    // segmento: resuelve el spine y el respaldo del href sin
+                    // recorrer el ZIP entero por cada referencia.
+                    var entriesBySuffix = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var archiveEntry in archive.Entries)
+                    {
+                        var normalized = NormalizePath(archiveEntry.FullName);
+                        if (normalized.Length == 0) continue;
+                        entriesBySuffix.TryAdd(normalized, archiveEntry);
+                        for (var slash = normalized.IndexOf('/'); slash >= 0;
+                             slash = normalized.IndexOf('/', slash + 1))
+                            entriesBySuffix.TryAdd(normalized[(slash + 1)..], archiveEntry);
+                    }
+
                     var baseDir = Path.GetDirectoryName(rootFile.Replace('\\', '/')) ?? string.Empty;
+                    var seenEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var id in ids)
                     {
                         if (id is null || !items.TryGetValue(id, out var rawHref)) continue;
                         var decodedHref = Uri.UnescapeDataString(rawHref.Replace('\\', '/'));
                         var combined = string.IsNullOrEmpty(baseDir) ? decodedHref : $"{baseDir}/{decodedHref}";
-                        var full = NormalizePath(combined);
-                        var entry = archive.GetEntry(full) ?? archive.Entries.FirstOrDefault(e =>
-                            e.FullName.EndsWith(NormalizePath(decodedHref), StringComparison.OrdinalIgnoreCase));
-                        if (entry is not null)
+                        if (!entriesBySuffix.TryGetValue(NormalizePath(combined), out var entry) &&
+                            !entriesBySuffix.TryGetValue(NormalizePath(decodedHref), out entry))
+                            continue;
+                        if (seenEntries.Add(entry.FullName))
                             ordered.Add(entry);
                     }
                 }
@@ -100,7 +124,7 @@ internal static class ZipTextExtractor
             ordered.AddRange(archive.Entries.Where(e =>
                 e.FullName.EndsWith(".xhtml", StringComparison.OrdinalIgnoreCase) ||
                 e.FullName.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ||
-                e.FullName.EndsWith(".htm", StringComparison.OrdinalIgnoreCase)));
+                e.FullName.EndsWith(".htm", StringComparison.OrdinalIgnoreCase)).Take(MaxSpineItems));
         }
 
         var blocks = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -203,7 +227,17 @@ internal static class ZipTextExtractor
             var markup = ReadLimited(text, ct);
             using var sanitized = new StringReader(SanitizeMarkup(markup));
             using var reader = XmlReader.Create(sanitized, CreateSettings());
-            return LoadSafeCore(reader);
+            try
+            {
+                return LoadSafeCore(reader);
+            }
+            catch (XmlException ex)
+            {
+                // El saneado no bastó: el documento está dañado, no es un fallo
+                // interno. Se normaliza a InvalidDataException, que el usuario ve
+                // como «formato no válido» en lugar de «error inesperado».
+                throw new InvalidDataException("El XML del documento no es válido.", ex);
+            }
         }
     }
 
@@ -306,9 +340,17 @@ internal static class ZipTextExtractor
         return end >= 0 ? trimmed[(end + 2)..] : text;
     }
 
+    /// <summary>
+    /// Entidades HTML con nombre del marcado XHTML. El patrón es lineal, pero
+    /// lleva el límite de tiempo del proyecto por defensa en profundidad: el
+    /// texto proviene de un documento no confiable.
+    /// </summary>
+    private static readonly Regex NamedEntityPattern =
+        new(@"&([A-Za-z][A-Za-z0-9]+);", RegexOptions.None, RegexSafety.Timeout);
+
     /// <summary>Convierte entidades HTML no predefinidas (&amp;nbsp;, &amp;mdash;…) a caracteres.</summary>
     private static string ExpandNamedEntities(string text) =>
-        Regex.Replace(text, @"&([A-Za-z][A-Za-z0-9]+);", match =>
+        NamedEntityPattern.Replace(text, match =>
         {
             var name = match.Groups[1].Value;
             // Las cinco entidades XML predefinidas deben seguir siendo referencias.

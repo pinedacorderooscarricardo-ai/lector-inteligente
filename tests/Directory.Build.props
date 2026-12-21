@@ -1,0 +1,41 @@
+<Project>
+  <!-- Hereda la configuración común del repositorio (TFM, nullable, warnaserror). -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)..'))" />
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!--
+    Una sola definición de «proyecto ejecutable de pruebas»: las suites unitarias
+    (*.Tests) y los dos hosts de integración. Lector.Integration.Support es una
+    biblioteca de soporte y Lector.Benchmarks una herramienta manual: ninguno
+    necesita el SDK de pruebas.
+  -->
+  <PropertyGroup>
+    <LectorTestProject Condition="$(MSBuildProjectName.EndsWith('.Tests')) Or ($(MSBuildProjectName.StartsWith('Lector.Integration.')) And '$(MSBuildProjectName)' != 'Lector.Integration.Support')">true</LectorTestProject>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(LectorTestProject)' == 'true'">
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <!-- Paquetes y configuración comunes de las suites de pruebas (antes repetidos
+       en cada .csproj: misma versión y mismas semánticas de assets en todas). -->
+  <ItemGroup Condition="'$(LectorTestProject)' == 'true'">
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <!-- Cobertura de código medible en CI sin cambiar los proyectos de pruebas:
+         se recoge con `dotnet test` y la opción de recolección «XPlat Code Coverage». -->
+    <PackageReference Include="coverlet.collector" Version="10.1.1">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <!-- Configuración del runner compartida, copiada junto al ensamblado de pruebas. -->
+    <None Include="$(MSBuildThisFileDirectory)xunit.runner.json" Link="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -122,7 +122,8 @@ internal sealed class VoicePersistence
             Id = Guid.NewGuid().ToString("N"),
             Name = string.IsNullOrWhiteSpace(newName) ? $"{original.Name} (copia)" : newName.Trim()
         };
-        _store.SaveProfile(copy);
+        // Ruta validada: un perfil cargado inválido no puede re-persistirse tal cual.
+        SaveProfile(copy);
         return copy;
     }
 

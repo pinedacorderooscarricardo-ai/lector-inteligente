@@ -9,7 +9,10 @@
 -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:vm="clr-namespace:Lector.Presentation.ViewModels;assembly=Lector.Presentation"
+             xmlns:models="clr-namespace:Lector.Shared.Models;assembly=Lector.Shared"
              x:Class="Lector.App.Views.MainPage"
+             x:DataType="vm:MainViewModel"
              Title="Leer"
              BackgroundColor="{AppThemeBinding Light={StaticResource AppBackground}, Dark={StaticResource AppBackgroundDark}}"
              Shell.NavBarIsVisible="False">
@@ -28,13 +31,13 @@
                         FontSize="19" Padding="0" WidthRequest="44" HeightRequest="44"
                         VerticalOptions="Center"
                         Clicked="OnSettingsClicked"
-                        AutomationProperties.Name="Configuración"
+                        SemanticProperties.Description="Configuración"
                         ToolTipProperties.Text="Configuración" />
                 <Button Grid.Column="2" x:Name="ThemeButton" Text="🌙" Style="{StaticResource GhostButton}"
                         FontSize="18" Padding="0" WidthRequest="44" HeightRequest="44"
                         VerticalOptions="Center"
                         Clicked="OnThemeClicked"
-                        AutomationProperties.Name="Cambiar tema"
+                        SemanticProperties.Description="Cambiar tema"
                         ToolTipProperties.Text="Cambiar entre modo claro y oscuro" />
             </Grid>
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -42,8 +45,8 @@
                         Title="Seleccionar voz"
                         ItemsSource="{Binding Voices}"
                         SelectedItem="{Binding SelectedVoiceOption}"
-                        ItemDisplayBinding="{Binding Label}"
-                        AutomationProperties.Name="Seleccionar voz" />
+                        ItemDisplayBinding="{Binding Label, x:DataType=models:VoiceOption}"
+                        SemanticProperties.Description="Seleccionar voz" />
                 <Border Grid.Column="1" Padding="10,4" VerticalOptions="Center"
                         BackgroundColor="{AppThemeBinding Light={StaticResource MintPastel}, Dark={StaticResource MintPastelDark}}"
                         Stroke="Transparent" StrokeShape="RoundRectangle 12">

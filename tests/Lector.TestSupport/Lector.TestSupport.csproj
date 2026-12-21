@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lector.TestSupport</RootNamespace>
+    <AssemblyName>Lector.TestSupport</AssemblyName>
+  </PropertyGroup>
+</Project>

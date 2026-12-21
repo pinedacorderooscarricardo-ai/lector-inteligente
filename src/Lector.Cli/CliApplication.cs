@@ -81,6 +81,14 @@ public sealed class CliApplication
             {
                 _errors.ShowException(ex);
             }
+
+            // 'salir' puede llegar precedido de opciones ('--sin-hablar salir'):
+            // el comando se despacha y marca la salida en el estado del despacho.
+            if (_state.ExitRequested)
+            {
+                await _playback.StopAndWaitAsync().ConfigureAwait(false);
+                return;
+            }
         }
     }
 
@@ -99,16 +107,33 @@ public sealed class CliApplication
         _state = CliState.From(_persistentState);
         try
         {
-            var tokens = CliCommandLine.ParseOptions(args, _state, _errors.ShowOptionError);
+            var tokens = CliCommandLine.ParseOptions(args, _state, _errors.ShowOptionError,
+                out var optionErrors);
+            var voiceFailed = false;
             if (!string.IsNullOrWhiteSpace(_state.PendingVoice))
             {
-                await _voices.SelectAsync(_state, _state.PendingVoice).ConfigureAwait(false);
+                // El catálogo espera a que termine la lectura que retiene el
+                // sintetizador; desde el prompt eso bloquearía también los
+                // comandos 'pausa'/'detener'. Se rechaza el cambio sin esperar.
+                if (_playback.IsActive)
+                {
+                    _errors.ShowOptionError(
+                        "Hay una lectura en curso: usa 'detener' antes de cambiar de voz.");
+                    voiceFailed = true;
+                }
+                else
+                {
+                    voiceFailed = !await _voices.SelectAsync(_state, _state.PendingVoice)
+                        .ConfigureAwait(false);
+                }
                 _state.PendingVoice = null;
             }
             if (tokens.Count == 0)
             {
                 _help.Print(_commands.Commands);
-                return true;
+                // Sin comando que ejecutar, una línea con opciones incorrectas
+                // es un error de uso: el código de salida no puede ser 0.
+                return optionErrors == 0 && !voiceFailed;
             }
 
             var command = _commands.Resolve(tokens[0]);
@@ -133,7 +158,9 @@ public sealed class CliApplication
             };
             var outcome = await command.ExecuteAsync(context, tokens.Skip(1).ToArray())
                 .ConfigureAwait(false);
-            return outcome == CliCommandOutcome.Success;
+            // Una voz pedida y no aplicada es un error de uso aunque el comando
+            // restante (p. ej. 'detener') se ejecute igualmente.
+            return outcome == CliCommandOutcome.Success && !voiceFailed;
         }
         finally
         {
