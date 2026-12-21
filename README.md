@@ -40,13 +40,17 @@ LectorInteligente/
 │   ├── Lector.Integration.Support/   Arnés de evidencia para integración
 │   ├── Lector.TestSupport/    Esperas acotadas y temporales compartidos
 │   └── Lector.Benchmarks/     Banco de rendimiento manual (no es suite de CI)
-└── docs/
-    ├── README.md             Índice de la documentación
-    ├── arquitectura/         Arquitectura, ADR, pruebas y CLI
-    ├── informes/             Informes fechados (histórico)
-    ├── entorno/              Análisis del entorno de desarrollo
-    ├── referencias/          Imágenes de referencia del diseño
-    └── superpowers/          Especificaciones y planes de trabajo
+├── docs/
+│   ├── README.md             Índice de la documentación
+│   ├── guia-de-uso.md        Manual de usuario de la app y la consola
+│   ├── arquitectura/         Arquitectura, ADR, pruebas y CLI
+│   ├── informes/             Informes fechados (histórico)
+│   ├── entorno/              Análisis del entorno de desarrollo
+│   ├── referencias/          Imágenes de referencia del diseño
+│   └── superpowers/          Especificaciones y planes de trabajo
+├── installer/                Instalador de Windows (Inno Setup)
+├── scripts/                  Verificación, cobertura, empaquetado y línea base
+└── .github/workflows/        Integración continua
 ```
 
 ## Principios
@@ -96,7 +100,16 @@ elimina `bin/` y `obj/` antes de crear el zip del código fuente.
 Las instrucciones de instalación del entorno están en
 [`docs/entorno/analisis-inicial.md`](docs/entorno/analisis-inicial.md).
 
+## Contribuir
+
+Las convenciones de entorno, pruebas, documentación, commits y seguridad para
+aportar cambios están en [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
 ## Uso rápido
+
+La guía completa de la aplicación (pantallas, importación de documentos, modos de
+lectura, voces, perfiles e historial) está en
+[`docs/guia-de-uso.md`](docs/guia-de-uso.md).
 
 ### Requisitos por plataforma
 

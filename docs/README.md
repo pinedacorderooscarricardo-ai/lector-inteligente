@@ -10,7 +10,9 @@ contradice a un documento fechado, vale el vigente.
 | Pregunta | Documento |
 |---|---|
 | ¿Qué es el proyecto y cómo se compila? | [`../README.md`](../README.md) |
+| ¿Cómo se usa la aplicación? | [`guia-de-uso.md`](guia-de-uso.md) |
 | ¿Qué está hecho, compilado y verificado? | [`estado-de-etapas.md`](estado-de-etapas.md) (registro; la cifra vigente vive en el `README.md` raíz) |
+| ¿Dónde está un informe concreto? | [`informes/README.md`](informes/README.md) (índice de los informes fechados) |
 | ¿Qué se ha auditado y corregido en seguridad? | [`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md) |
 | ¿Cómo está organizado el código? | [`arquitectura/ARQUITECTURA.md`](arquitectura/ARQUITECTURA.md) |
 | ¿Cómo se organizan las pruebas y qué garantiza cada nivel? | [`arquitectura/pruebas.md`](arquitectura/pruebas.md) |
@@ -37,6 +39,7 @@ contradice a un documento fechado, vale el vigente.
 ```
 docs/
 ├── README.md                     Este índice
+├── guia-de-uso.md                Manual de usuario de la app y la consola
 ├── estado-de-etapas.md           Registro cronológico del estado, etapa a etapa
 ├── multiplataforma-voces.md      Matriz de capacidades TTS por plataforma
 ├── diseno-interfaz.md            Borrador de diseño de UI (histórico, con actualizaciones)
@@ -44,13 +47,13 @@ docs/
 ├── cambios-aplicados.md          Registro de las FASES 1–11 iniciales (2026-11-21)
 ├── arquitectura/                 Mapa de capas, pruebas, CLI y ADR
 ├── entorno/                      Análisis del entorno de desarrollo (2026-11-21)
-├── informes/                    Informes fechados de auditorías, refactors y verificaciones
+├── informes/                    Informes fechados de auditorías, refactors y verificaciones (índice en informes/README.md)
 ├── referencias/                 Imágenes de referencia del diseño de interfaz
 └── superpowers/                 Especificaciones y planes de trabajo (2026-11-29)
 ```
 
 Las carpetas son cronológicas: `informes/` recoge cada revisión con su fecha en el
 contenido (y muchas veces en el nombre) y es donde queda la evidencia detallada.
-Los documentos de `arquitectura/` son los únicos que se mantienen al día; el
-`plan-mejora-arquitectura-2026-11-29.md` de esa carpeta es histórico por estar
+Los documentos de `arquitectura/`, la guía de uso y los índices se mantienen al día;
+el `plan-mejora-arquitectura-2026-11-29.md` de esa carpeta es histórico por estar
 fechado.
