@@ -58,6 +58,31 @@ public class PersistenceIntegrityTests
     }
 
     [Fact]
+    public void DeletingHistoryAlsoDeletesBackupsThatCouldRetainIt()
+    {
+        using var db = new TempDatabase();
+        using (var first = new LocalStore(db.DatabasePath))
+        {
+            var history = new ReadingHistoryAdapter(first);
+            history.Add(new ReadingHistoryEntry("h1", "Doc", @"C:\docs\a.txt", "txt", false, 1));
+        }
+
+        // Segunda apertura: la copia diaria protege lo escrito en la anterior.
+        using (new LocalStore(db.DatabasePath)) { }
+        Assert.NotEmpty(db.Backups());
+
+        using var store = new LocalStore(db.DatabasePath);
+        Assert.True(store.DeleteReadingHistory("h1"));
+        Assert.Empty(db.Backups());
+
+        // Se regenera al reabrir y el borrado total del historial también la quita.
+        using (new LocalStore(db.DatabasePath)) { }
+        Assert.NotEmpty(db.Backups());
+        store.ClearReadingHistory();
+        Assert.Empty(db.Backups());
+    }
+
+    [Fact]
     public void CorruptDatabaseIsRestoredFromTheNewestValidBackup()
     {
         using var db = new TempDatabase();

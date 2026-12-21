@@ -15,7 +15,7 @@ public class PauseGateTests
         Assert.False(wait.IsCompleted);
 
         gate.Open();
-        await wait.WaitAsync(TimeSpan.FromSeconds(2));
+        await wait.WaitAsync(SkipTestKit.Timeout);
     }
 
     [Fact]
@@ -48,7 +48,7 @@ public class PauseGateTests
         Assert.False(wait.IsCompleted);
 
         gate.OpenIfCurrent(second);
-        await wait.WaitAsync(TimeSpan.FromSeconds(2));
+        await wait.WaitAsync(SkipTestKit.Timeout);
     }
 
     [Fact]
@@ -66,6 +66,6 @@ public class PauseGateTests
         Assert.False(wait.IsCompleted);
 
         gate.OpenIfCurrent(second);
-        await wait.WaitAsync(TimeSpan.FromSeconds(2));
+        await wait.WaitAsync(SkipTestKit.Timeout);
     }
 }

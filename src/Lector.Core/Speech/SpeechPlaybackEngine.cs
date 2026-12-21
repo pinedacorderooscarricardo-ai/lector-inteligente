@@ -40,6 +40,11 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
     // liberar lo suyo (ver PlaybackSessionHandle).
     private volatile PlaybackSessionHandle? _session;
     private Task? _worker;
+    // Worker que no terminó dentro del plazo de parada: se retiene para no
+    // solapar dos sesiones sobre el mismo sintetizador y se rechazan lecturas
+    // nuevas hasta que termine.
+    private Task? _abandonedWorker;
+    private TimeSpan _workerStopTimeout = TimeSpan.FromSeconds(15);
     private long _generation;
     private volatile bool _producerCompleted;
     private int _played;
@@ -91,6 +96,16 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
 
     public event EventHandler<PlaybackStatus>? StatusChanged;
     public event EventHandler<SpeechError>? ErrorOccurred;
+
+    /// <summary>
+    /// Plazo máximo de espera al worker al detener. Las pruebas lo acortan; en
+    /// producción es holgado para no cortar una detención normal.
+    /// </summary>
+    internal TimeSpan WorkerStopTimeout
+    {
+        get => _workerStopTimeout;
+        set => _workerStopTimeout = value;
+    }
 
     public async Task PlayAsync(PlaybackRequest request, CancellationToken ct = default)
     {
@@ -150,6 +165,16 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             RaiseStatus(PlaybackState.Idle, string.Empty);
             return;
         }
+
+        // Un worker abandonado al detener sigue usando el sintetizador: se
+        // rechaza la lectura nueva hasta que termine, porque dos dueños a la
+        // vez corromperían el estado del motor nativo.
+        Task? abandoned;
+        lock (_sync)
+            abandoned = _abandonedWorker;
+        if (abandoned is { IsCompleted: false })
+            throw new InvalidOperationException(
+                "La lectura anterior aún se está cerrando; espera a que termine e inténtalo de nuevo.");
 
         // Los recursos de la sesión se crean antes de reservar el motor: si
         // una asignación falla, la reserva no queda tomada por una lectura
@@ -563,14 +588,7 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             _worker = null;
         }
         if (worker is not null)
-        {
-            try { await worker.ConfigureAwait(false); }
-            catch (Exception ex) when (ex is OperationCanceledException) { /* esperado */ }
-            catch (Exception ex)
-            {
-                ReportError(new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex));
-            }
-        }
+            await AwaitWorkerAsync(worker).ConfigureAwait(false);
 
         // Cobertura para sesiones sin worker o cuyo finally no llegó a ejecutarse:
         // la liberación es idempotente y solo afecta al handle detenido (los
@@ -599,6 +617,47 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
             Log(DiagnosticLevel.Information, generation,
                 $"Sesión detenida en {sw.ElapsedMilliseconds} ms.");
             RaiseStatus(PlaybackState.Stopped, string.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Espera al worker de la sesión detenida con un plazo. Si no termina (un
+    /// proveedor que ignora la cancelación) no se puede dejar el sintetizador con
+    /// dos dueños: el worker queda en cuarentena y las lecturas nuevas se
+    /// rechazan hasta que termine.
+    /// </summary>
+    private async Task AwaitWorkerAsync(Task worker)
+    {
+        try
+        {
+            await worker.WaitAsync(_workerStopTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            lock (_sync)
+                _abandonedWorker = worker;
+
+            // Se observa su final (incluida una excepción) para retirar la
+            // cuarentena sin dejar la tarea sin observar.
+            _ = worker.ContinueWith(t =>
+            {
+                _ = t.Exception;
+                lock (_sync)
+                {
+                    if (ReferenceEquals(_abandonedWorker, worker))
+                        _abandonedWorker = null;
+                }
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+
+            ReportError(new SpeechError(_engine.Id,
+                $"La lectura anterior no terminó al detenerse en {_workerStopTimeout.TotalSeconds:0.#} s; se bloquean lecturas nuevas hasta que cierre.",
+                true));
+        }
+        catch (Exception ex) when (ex is OperationCanceledException) { /* esperado */ }
+        catch (Exception ex)
+        {
+            ReportError(new SpeechError(_engine.Id, UserFacingErrors.Describe(ex), false, ex));
         }
     }
 
@@ -1067,6 +1126,20 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
+
+        // En el cierre no se puede abandonar al worker: la raíz de composición
+        // libera la salida y el sintetizador justo después y podría seguirlos
+        // usando. Si la parada lo dejó en cuarentena, se espera aquí sin plazo
+        // (el proceso está terminando).
+        Task? abandoned;
+        lock (_sync)
+            abandoned = _abandonedWorker;
+        if (abandoned is not null)
+        {
+            try { await abandoned.ConfigureAwait(false); }
+            catch { /* el pipeline ya reportó el fallo */ }
+        }
+
         Log(DiagnosticLevel.Debug, Interlocked.Read(ref _generation), "Motor liberado.");
 
         // El motor de voz y la salida de audio se inyectan: pertenecen al composition

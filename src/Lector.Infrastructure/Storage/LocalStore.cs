@@ -647,10 +647,38 @@ public sealed class LocalStore : IDisposable
         using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM ReadingHistory WHERE Id = $id";
         command.Parameters.AddWithValue("$id", entryId);
-        return command.ExecuteNonQuery() > 0;
+        var deleted = command.ExecuteNonQuery() > 0;
+        if (deleted)
+            DeleteBackups();
+        return deleted;
     }
 
-    public void ClearReadingHistory() => Execute("DELETE FROM ReadingHistory");
+    public void ClearReadingHistory()
+    {
+        Execute("DELETE FROM ReadingHistory");
+        DeleteBackups();
+    }
+
+    /// <summary>
+    /// Borra las copias de seguridad: conservan el historial que el usuario acaba
+    /// de eliminar y se regeneran en la próxima apertura. Un fallo al borrar una
+    /// copia no deshace el borrado pedido: solo se registra.
+    /// </summary>
+    private void DeleteBackups()
+    {
+        foreach (var backup in EnumerateBackups())
+        {
+            try
+            {
+                File.Delete(backup);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                    $"No se pudo borrar la copia {Path.GetFileName(backup)}: {ex.Message}", ex);
+            }
+        }
+    }
 
     private void Execute(string sql, params (string Name, object? Value)[] parameters)
     {

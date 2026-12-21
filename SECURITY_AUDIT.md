@@ -1,12 +1,12 @@
 # Auditoría de seguridad — Lector Inteligente
 
-**Fecha:** auditoría original 2026-11-28; secciones posteriores hasta 2026-12-19.
+**Fecha:** auditoría original 2026-11-28; secciones posteriores hasta 2026-12-21.
 **Alcance:** `C:\Users\cordero\Desktop\proyecto de texto` (proyecto propio, autorizado).
 **Tipo:** SAST + revisión de secretos + SCA + pruebas dinámicas controladas en local.
 **Estado:** este documento es acumulativo. Cada sección conserva la fecha de su
 medición; las cifras de una sección no son el estado actual. El estado vigente
-(2026-12-19) está al final del documento y en
-[`docs/informes/auditoria-integral-seguridad-2026-12-19.md`](docs/informes/auditoria-integral-seguridad-2026-12-19.md).
+(2026-12-21) está al final del documento; el detalle de la auditoría integral previa,
+en [`docs/informes/auditoria-integral-seguridad-2026-12-19.md`](docs/informes/auditoria-integral-seguridad-2026-12-19.md).
 
 ## Resumen ejecutivo
 
@@ -290,3 +290,26 @@ Riesgos residuales documentados (no corregidos): ventana de pausa al inicio de f
 (R-01), espera sin cota del worker al detener (R-02), copias de seguridad que conservan
 historial borrado (R-05), base sin cifrar en reposo (R-06, decisión) y validación en
 dispositivo Android real (R-10, sin hardware).
+
+## Cierre de riesgos residuales R-01, R-02 y R-05 (2026-12-21)
+
+Los tres riesgos residuales corregibles de la auditoría anterior quedaron cerrados con
+pruebas de regresión. El registro detallado, con las cifras de cada sección, está en
+[`docs/estado-de-etapas.md`](docs/estado-de-etapas.md):
+
+- **R-01 (pausa al inicio de fragmento):** la transición a `Playing` ya no invierte una
+  pausa pedida durante la preparación, y las salidas nativas aplican la pausa justo
+  después de arrancar el reproductor.
+- **R-02 (espera sin cota del worker al detener):** la espera está acotada
+  (`WorkerStopTimeout`, 15 s); si expira, el worker queda en cuarentena y se rechazan
+  lecturas nuevas hasta que termine, sin dejar dos dueños del sintetizador.
+- **R-05 (copias con historial borrado):** borrar o vaciar el historial elimina también
+  las copias `.bak-*`, que se regeneran en la próxima apertura.
+
+| Comprobación | Resultado |
+|---|---|
+| Suites rápidas Core / Infrastructure / CLI / App / Integración Core | ✅ **761 + 196 + 96 + 146 + 21 = 1220/1220** |
+| Integración Windows (SAPI y MediaPlayer reales, clases B/D) | ✅ 31/31 |
+
+Siguen abiertos R-06 (cifrado en reposo, decisión de producto) y R-10 (validación en
+Android real, sin hardware), además de la evaluación perceptual con escucha humana.

@@ -625,6 +625,40 @@ sin cifrar, CI por SHA, limpieza del repositorio), detallados en
 | `Lector.Integration.Windows` (clases B/D, SAPI y MediaPlayer reales) | ✅ **31/31** (antes 30; nueva D-05 de pausa diferida) |
 | `Lector.App` Android `-warnaserror` | ✅ 0 advertencias, 0 errores (2026-12-21) |
 
-Sigue pendiente lo que exige hardware o una decisión de producto: R-02, R-05, cifrado en
+Sigue pendiente lo que exige hardware o una decisión de producto: R-05, cifrado en
 reposo, validación en Android real y evaluación perceptual.
+
+## R-02 (2026-12-21)
+
+La espera al worker al detener está acotada (`WorkerStopTimeout`, 15 s por defecto).
+Si el plazo expira porque un proveedor ignora la cancelación, el motor no se cuelga
+pero tampoco permite dos sesiones sobre el mismo sintetizador: el worker queda en
+cuarentena y las lecturas nuevas se rechazan con un mensaje claro hasta que termine.
+`DisposeAsync` conserva la espera sin plazo en ese caso, porque la raíz de composición
+libera el motor justo después. Prueba de regresión nueva con un proveedor que ignora
+el token.
+
+| Comprobación | Resultado |
+|---|---|
+| `Lector.Core.Tests` | ✅ **761/761** (antes 760; nueva de R-02) |
+| Resto de suites rápidas (Infrastructure/CLI/App/Integración Core) | ✅ 195 + 96 + 146 + 21 |
+| `PauseGateTests` (falló una vez bajo carga con guarda de 2 s) | ✅ 5/5 aislada; guarda alineada al plazo del kit (10 s) y suite completa en verde |
+
+Pendiente restante: R-05, cifrado en reposo, validación en Android real y evaluación
+perceptual.
+
+## R-05 (2026-12-21)
+
+Las copias `.bak-*` conservaban el historial que el usuario acababa de borrar. Ahora
+`DeleteReadingHistory` y `ClearReadingHistory` eliminan las copias tras el borrado (se
+regeneran en la próxima apertura); un fallo al borrarlas se registra sin deshacer el
+borrado pedido. Prueba nueva en `PersistenceIntegrityTests`.
+
+| Comprobación | Resultado |
+|---|---|
+| `Lector.Infrastructure.Tests` | ✅ **196/196** (antes 195) |
+| Resto de suites rápidas | ✅ Core 761, CLI 96, App 146, Integración Core 21 |
+
+Pendiente restante: cifrado en reposo (decisión de producto), validación en Android
+real y evaluación perceptual (hardware y escucha humana).
 

@@ -1,6 +1,6 @@
 # Documentación de Lector Inteligente
 
-Índice y convenciones. Última revisión: 2026-12-20.
+Índice y convenciones. Última revisión: 2026-12-21.
 
 ## 1. Dónde está el estado vigente
 
