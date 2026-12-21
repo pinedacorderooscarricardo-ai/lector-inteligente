@@ -68,8 +68,17 @@ public static class MauiProgram
         // Diagnóstico del núcleo e infraestructura hacia el ILogger del host.
         builder.Services.AddSingleton<IDiagnosticsSink>(sp =>
             new MauiDiagnosticsSink(sp.GetService<ILoggerFactory>()));
+        // Clave del almacén cifrado: Keystore en Android y DPAPI del usuario en Windows.
+        // Nunca se guarda junto a la base de datos en claro.
+#if ANDROID
+        builder.Services.AddSingleton<IStorageKeyProvider>(_ => new SecureStorageKeyProvider());
+#elif WINDOWS
+        builder.Services.AddSingleton<IStorageKeyProvider>(_ =>
+            new DpapiStorageKeyProvider(Path.Combine(FileSystem.AppDataDirectory, "lector.key")));
+#endif
         builder.Services.AddSingleton(sp => new LocalStore(
-            Path.Combine(FileSystem.AppDataDirectory, "lector.db"), sp.GetService<IDiagnosticsSink>()));
+            Path.Combine(FileSystem.AppDataDirectory, "lector.db"), sp.GetService<IDiagnosticsSink>(),
+            sp.GetService<IStorageKeyProvider>()));
         builder.Services.AddSingleton<IPreferencesStore, PreferencesStoreAdapter>();
         builder.Services.AddSingleton<IReadingHistoryStore>(
             sp => new ReadingHistoryAdapter(sp.GetRequiredService<LocalStore>()));

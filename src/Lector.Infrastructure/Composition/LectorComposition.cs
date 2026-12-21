@@ -40,13 +40,13 @@ public static class LectorComposition
     /// <summary>Grafo completo de la consola: almacén, voces, lectura e importación.</summary>
     public static LectorServices Create(string databasePath, ISpeechEngine engine,
         ISpeechPlaybackEngine playback, ISpeechEngineCoordinator? coordinator = null,
-        IDiagnosticsSink? diagnostics = null)
+        IDiagnosticsSink? diagnostics = null, IStorageKeyProvider? keyProvider = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(playback);
 
-        var store = new LocalStore(databasePath, diagnostics);
+        var store = new LocalStore(databasePath, diagnostics, keyProvider);
         try
         {
             var catalog = CreateVoiceCatalog(store, engine, coordinator, diagnostics);

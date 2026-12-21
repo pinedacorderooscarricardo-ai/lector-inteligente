@@ -3,8 +3,9 @@
     <RootNamespace>Lector.Infrastructure.Tests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Las pruebas cierran el pool de SQLite directamente; antes llegaba por Infrastructure. -->
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <!-- Las pruebas cierran el pool de SQLite directamente; antes llegaba por Infrastructure.
+         .Core para no traer e_sqlite3 junto al SQLCipher de Infrastructure. -->
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.15" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Lector.TestSupport\Lector.TestSupport.csproj" />

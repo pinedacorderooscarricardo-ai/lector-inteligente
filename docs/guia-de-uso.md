@@ -96,6 +96,7 @@ avanzados:
 | Emojis | `Omit`, `Interpret` | Ignorarlos o narrarlos con su nombre. |
 | Números | `Contextual`, `Digits`, `Verbatim` | Interpretar según el contexto (fechas, horas, porcentajes), leer dígito a dígito o conservar el texto tal cual. |
 | Idioma del texto | `Español`, `English` | Idioma del procesamiento lingüístico; no cambia la voz seleccionada. |
+| Lenguaje del código | `Automático`, `Python`, `C#`, `Java`, `JavaScript`, `TypeScript`, `C`, `C++`, `SQL`, `CSS`, `HTML`, `PHP`, `JSON`, `XML`, `Bash`, `Ruby`, `Go`, `Rust`, `Texto` | Fuerza el lenguaje cuando la detección automática no basta. En `Automático` se detecta por el contenido y por la extensión del documento importado. |
 
 La detección de lenguaje es heurística y no se declara «completa» para ningún
 lenguaje: si no hay evidencia suficiente, el contenido se trata como texto normal.
@@ -131,8 +132,10 @@ Un perfil guarda una voz junto con su velocidad, volumen y tono. En la tarjeta
 | **Duplicar** | Crea una copia del perfil seleccionado. |
 | **Eliminar** | Borra el perfil seleccionado. |
 
-Los perfiles y preferencias se guardan en una base de datos local (SQLite) y se
-restauran al volver a abrir la app.
+Los perfiles y preferencias se guardan en una base de datos local (SQLite) cifrada
+en reposo, cuya clave protege el sistema operativo (DPAPI en Windows, Keystore en
+Android), y se restauran al volver a abrir la app. El tema claro/oscuro es la única
+preferencia que sigue en el almacén propio de la interfaz.
 
 ## 6. Configuración
 

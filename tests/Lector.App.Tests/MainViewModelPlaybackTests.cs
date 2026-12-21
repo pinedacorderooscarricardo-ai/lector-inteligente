@@ -250,6 +250,23 @@ public class MainViewModelPlaybackTests
         Assert.Equal(SymbolMode.Interpret, codeOptions.SymbolMode);
         Assert.Equal(ProcessingCulture.Spanish, codeOptions.Culture);
         Assert.Null(codeOptions.FileName);
+        // «Automático» no fuerza nada: la detección decide por contenido/extensión.
+        Assert.Null(codeOptions.Language);
+    }
+
+    [Fact]
+    public void Play_SelectedProgrammingLanguageForcesCodeLanguage()
+    {
+        var harness = new Harness();
+        var vm = harness.Create();
+        vm.CodeModeEnabled = true;
+        vm.ProgrammingLanguage = "C#";
+        vm.Text = "class X {}";
+
+        vm.PlayCommand.Execute(null);
+
+        var codeOptions = Assert.Single(harness.CodeEngine.SeenOptions);
+        Assert.Equal("C#", codeOptions!.Language);
     }
 
     [Fact]

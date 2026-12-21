@@ -12,7 +12,8 @@
          Misma versión que Lector.App para no arrastrar dos ensamblados distintos. -->
     <PackageReference Include="System.Speech" Version="10.0.15" />
     <!-- Program cierra el pool de SQLite al terminar; antes llegaba de forma transitiva. -->
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <!-- .Core: el proveedor nativo (SQLCipher) llega con Lector.Infrastructure. -->
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.15" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Lector.Core\Lector.Core.csproj" />

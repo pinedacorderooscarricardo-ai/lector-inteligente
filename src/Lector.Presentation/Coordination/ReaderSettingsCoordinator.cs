@@ -16,7 +16,8 @@ public sealed record ReaderSettings(
     string EmojiMode,
     string NumberMode,
     string CodeReadingMode,
-    string ReadingCulture);
+    string ReadingCulture,
+    string ProgrammingLanguage);
 
 /// <summary>
 /// Carga, valida y persiste las preferencias del lector. Un fallo de escritura no
@@ -24,6 +25,9 @@ public sealed record ReaderSettings(
 /// </summary>
 public sealed class ReaderSettingsCoordinator
 {
+    /// <summary>Opción que deja la detección de lenguaje en manos del motor.</summary>
+    public const string AutomaticLanguage = "Automático";
+
     private readonly IPreferencesStore _preferences;
     // Serializa las escrituras: el ViewModel guarda en modo fire-and-forget desde
     // los setters (p. ej. un Slider) y sin esta compuerta dos guardados de la
@@ -48,13 +52,15 @@ public sealed class ReaderSettingsCoordinator
         IReadOnlyCollection<string> emojiModes,
         IReadOnlyCollection<string> numberModes,
         IReadOnlyCollection<string> codeReadingModes,
-        IReadOnlyCollection<string> readingCultures)
+        IReadOnlyCollection<string> readingCultures,
+        IReadOnlyCollection<string> programmingLanguages)
     {
         ArgumentNullException.ThrowIfNull(symbolModes);
         ArgumentNullException.ThrowIfNull(emojiModes);
         ArgumentNullException.ThrowIfNull(numberModes);
         ArgumentNullException.ThrowIfNull(codeReadingModes);
         ArgumentNullException.ThrowIfNull(readingCultures);
+        ArgumentNullException.ThrowIfNull(programmingLanguages);
 
         return new ReaderSettings(
             CodeModeEnabled: _preferences.Get<bool?>("CodeModeEnabled") ?? false,
@@ -68,7 +74,9 @@ public sealed class ReaderSettingsCoordinator
             EmojiMode: Pick(_preferences.Get<string?>("EmojiMode"), emojiModes, "Interpret"),
             NumberMode: Pick(_preferences.Get<string?>("NumberMode"), numberModes, "Contextual"),
             CodeReadingMode: Pick(_preferences.Get<string?>("CodeReadingMode"), codeReadingModes, "Natural"),
-            ReadingCulture: Pick(_preferences.Get<string?>("ReadingCulture"), readingCultures, "Español"));
+            ReadingCulture: Pick(_preferences.Get<string?>("ReadingCulture"), readingCultures, "Español"),
+            ProgrammingLanguage: Pick(_preferences.Get<string?>("ProgrammingLanguage"),
+                programmingLanguages, AutomaticLanguage));
     }
 
     /// <summary>

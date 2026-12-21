@@ -46,6 +46,7 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 - [R-01 y mantenimiento (2026-12-21)](#r-01-y-mantenimiento-2026-12-21)
 - [R-02 (2026-12-21)](#r-02-2026-12-21)
 - [R-05 (2026-12-21)](#r-05-2026-12-21)
+- [Cifrado en reposo y selector de lenguaje (2026-12-21)](#cifrado-en-reposo-y-selector-de-lenguaje-2026-12-21)
 
 ## Evidencia base (2026-12-08)
 
@@ -698,4 +699,36 @@ borrado pedido. Prueba nueva en `PersistenceIntegrityTests`.
 
 Pendiente restante: cifrado en reposo (decisión de producto), validación en Android
 real y evaluación perceptual (hardware y escucha humana).
+
+## Cifrado en reposo y selector de lenguaje (2026-12-21)
+
+- **R-06 (base sin cifrar en reposo), resuelto.** El almacén local usa SQLCipher
+  (`SQLitePCLRaw.bundle_e_sqlcipher`): base, WAL y copias de seguridad quedan
+  cifrados con AES-256. La clave de 32 bytes no se guarda en claro junto a la base:
+  - Windows (app y consola): DPAPI del usuario en `lector.key`.
+  - Android: Keystore del sistema a través de `SecureStorage`.
+  Las bases existentes se migran en la primera apertura (`sqlcipher_export` a un
+  temporal, verificación y sustitución del original); al cifrar se borran las
+  copias internas en claro, que se regeneran ya cifradas. Un testigo HMAC
+  distingue una clave equivocada de una base corrupta: con clave equivocada no se
+  pone nada en cuarentena.
+- **Selector de lenguaje de programación** en la app (Opciones avanzadas y
+  Configuración): «Automático» deja decidir a la detección por contenido y por la
+  extensión del documento importado; el resto fuerza el lenguaje en
+  `CodeOptions.Language`. La preferencia se persiste y se valida como las demás.
+
+| Comprobación | Resultado |
+|---|---|
+| `Lector.Core.Tests` | ✅ 761/761 |
+| `Lector.Infrastructure.Tests` | ✅ **202/202** (antes 196; 6 nuevas de cifrado) |
+| `Lector.Cli.Tests` | ✅ 96/96 |
+| `Lector.App.Tests` | ✅ **148/148** (antes 146; 2 nuevas del selector) |
+| `Lector.Integration.Core` (clase A) | ✅ 21/21 |
+| Total | ✅ **1228/1228** (antes 1220; ninguna prueba eliminada) |
+| `Lector.App` Windows Release `-warnaserror` | ✅ 0 errores, 0 advertencias (XamlC incluido) |
+| `Lector.App` Android `-warnaserror` | ✅ 0 errores, 0 advertencias (2026-12-21) |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
+
+Sigue pendiente lo que exige hardware o escucha humana: validación en Android real
+y evaluación perceptual (R-10).
 

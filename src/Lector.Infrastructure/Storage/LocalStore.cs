@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Lector.Core.Abstractions;
 using Lector.Shared.Models;
@@ -17,17 +18,36 @@ public sealed class LocalStore : IDisposable
     public const int CurrentSchemaVersion = 3;
     // Copias de seguridad: como mucho una al día y solo se conservan las tres últimas.
     public const int MaxBackups = 3;
+    private const string KeyCheckSuffix = ".keycheck";
+    // Testigo de que la clave entregada es la de esta base: sin él, una clave
+    // equivocada produciría el mismo error que un archivo corrupto.
+    private static readonly byte[] KeyCheckMessage = "LectorInteligente/almacen/v1"u8.ToArray();
     private static readonly TimeSpan BackupInterval = TimeSpan.FromHours(24);
     private readonly string _connectionString;
     private readonly string _databasePath;
     private readonly IDiagnosticsSink _diagnostics;
+    private readonly byte[]? _key;
+    private readonly string _keyCheckPath;
     private int _disposed;
 
-    public LocalStore(string databasePath, IDiagnosticsSink? diagnostics = null)
+    /// <summary>
+    /// Almacén local. Con <paramref name="keyProvider"/> la base (y sus copias) se
+    /// cifran con SQLCipher; sin él queda en claro, como en las bases antiguas y
+    /// en las pruebas que no ejercitan el cifrado.
+    /// </summary>
+    public LocalStore(string databasePath, IDiagnosticsSink? diagnostics = null,
+        IStorageKeyProvider? keyProvider = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         _databasePath = databasePath;
         _diagnostics = diagnostics ?? NullDiagnosticsSink.Instance;
+        _keyCheckPath = databasePath + KeyCheckSuffix;
+        _key = keyProvider?.GetKey();
+        if (_key is { Length: not IStorageKeyProvider.KeyLength })
+            throw new ArgumentException(
+                $"La clave del almacén debe tener {IStorageKeyProvider.KeyLength} bytes.",
+                nameof(keyProvider));
+
         var directory = Path.GetDirectoryName(databasePath);
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
@@ -42,11 +62,23 @@ public sealed class LocalStore : IDisposable
             DefaultTimeout = BusyTimeoutMilliseconds / 1000
         }.ToString();
 
+        // Una clave equivocada no se trata como corrupción: se falla con un
+        // mensaje claro antes de abrir, sin apartar jamás el archivo del usuario.
+        if (_key is not null && File.Exists(_keyCheckPath) && !KeyCheckMatches())
+            throw new InvalidDataException(
+                "La clave del almacén no corresponde a la base de datos cifrada.");
+
         try
         {
+            // Bases anteriores al cifrado: se convierten conservando los datos.
+            if (_key is not null && File.Exists(_databasePath) && IsPlaintextDatabase(_databasePath))
+                EncryptExistingDatabase();
+
             Initialize();
+            if (_key is not null)
+                WriteKeyCheckIfMissing();
         }
-        catch (Exception ex) when (IsCorruption(ex))
+        catch (Exception ex) when (IsCorruption(ex) && CanQuarantine())
         {
             // Una base corrupta (archivo truncado, escritura interrumpida) no
             // debe impedir arrancar: se pone en cuarentena —no se borra— y se
@@ -62,6 +94,11 @@ public sealed class LocalStore : IDisposable
                 _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
                     "No hay copias de seguridad válidas que restaurar: se creará una base vacía.");
             }
+
+            // Una copia anterior al cifrado se restaura en claro: se cifra antes
+            // de abrirla con la clave, o SQLCipher no podría leerla.
+            if (_key is not null && File.Exists(_databasePath) && IsPlaintextDatabase(_databasePath))
+                EncryptExistingDatabase();
             Initialize();
         }
     }
@@ -110,12 +147,27 @@ public sealed class LocalStore : IDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var connection = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
         connection.Open();
+
+        // La clave debe aplicarse antes de cualquier otra sentencia, como exige
+        // SQLCipher. Se usa la forma de clave cruda (x'…'): la clave ya son 32
+        // bytes aleatorios, así que el KDF de SQLCipher solo añadiría latencia a
+        // cada apertura de conexión.
+        if (_key is not null)
+            ApplyKey(connection);
+
         using var command = connection.CreateCommand();
         // Borrar filas (historial, preferencias) deja de conservar su contenido en
         // páginas libres: las escrituras de esta conexión las sobrescriben a ceros.
         command.CommandText = $"PRAGMA secure_delete=ON; PRAGMA busy_timeout={BusyTimeoutMilliseconds};";
         command.ExecuteNonQuery();
         return connection;
+    }
+
+    private void ApplyKey(Microsoft.Data.Sqlite.SqliteConnection connection)
+    {
+        using var key = connection.CreateCommand();
+        key.CommandText = $"PRAGMA key = \"x'{Convert.ToHexString(_key!)}'\";";
+        key.ExecuteNonQuery();
     }
 
     private void Initialize()
@@ -359,7 +411,7 @@ public sealed class LocalStore : IDisposable
         return false;
     }
 
-    private static bool IsValidDatabase(string path)
+    private bool IsValidDatabase(string path)
     {
         try
         {
@@ -370,6 +422,10 @@ public sealed class LocalStore : IDisposable
             }.ToString();
             using var connection = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
             connection.Open();
+            // Una copia cifrada solo se puede validar con la misma clave; una
+            // anterior al cifrado (en claro) se valida sin ella.
+            if (_key is not null && !IsPlaintextDatabase(path))
+                ApplyKey(connection);
             using var command = connection.CreateCommand();
             command.CommandText = "PRAGMA quick_check;";
             return string.Equals(command.ExecuteScalar() as string, "ok", StringComparison.Ordinal);
@@ -378,6 +434,188 @@ public sealed class LocalStore : IDisposable
             or IOException or UnauthorizedAccessException)
         {
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Convierte una base SQLite en claro al formato cifrado de SQLCipher sin
+    /// perder datos: exporta a un archivo temporal, lo verifica y solo entonces
+    /// sustituye el original. Las copias internas en claro se borran.
+    /// </summary>
+    private void EncryptExistingDatabase()
+    {
+        _diagnostics.Log(DiagnosticLevel.Information, nameof(LocalStore),
+            "La base de datos no está cifrada: se cifra con la clave del almacén.");
+
+        // Un WAL pendiente contiene escrituras que la conversión debe incluir.
+        using (var plain = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString))
+        {
+            plain.Open();
+            using var checkpoint = plain.CreateCommand();
+            checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+            checkpoint.ExecuteNonQuery();
+        }
+
+        var encryptedPath = _databasePath + ".encrypted";
+        TryDeleteFile(encryptedPath);
+
+        using (var plain = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString))
+        {
+            plain.Open();
+            var version = ReadSchemaVersion(plain);
+
+            using (var attach = plain.CreateCommand())
+            {
+                attach.CommandText =
+                    $"ATTACH DATABASE $path AS encrypted KEY \"x'{Convert.ToHexString(_key!)}'\";";
+                attach.Parameters.AddWithValue("$path", encryptedPath);
+                attach.ExecuteNonQuery();
+            }
+
+            using (var export = plain.CreateCommand())
+            {
+                export.CommandText = "SELECT sqlcipher_export('encrypted');";
+                export.ExecuteNonQuery();
+            }
+
+            // sqlcipher_export copia objetos y datos, pero no la versión de esquema:
+            // sin esto la base cifrada parecería nueva y repetiría migraciones.
+            using (var stamp = plain.CreateCommand())
+            {
+                stamp.CommandText = $"PRAGMA encrypted.user_version = {version};";
+                stamp.ExecuteNonQuery();
+            }
+
+            using var detach = plain.CreateCommand();
+            detach.CommandText = "DETACH DATABASE encrypted;";
+            detach.ExecuteNonQuery();
+        }
+
+        if (!IsValidDatabase(encryptedPath))
+        {
+            TryDeleteFile(encryptedPath);
+            throw new InvalidOperationException(
+                "El cifrado de la base de datos no superó la verificación; se conserva la original sin cifrar.");
+        }
+
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        // Los sidecars del WAL en claro quedarían junto a la base cifrada.
+        foreach (var suffix in new[] { "-wal", "-shm" })
+            TryDeleteFile(_databasePath + suffix);
+        File.Move(encryptedPath, _databasePath, overwrite: true);
+        DeletePlaintextCopies();
+    }
+
+    /// <summary>
+    /// Borra las copias internas (de seguridad y en cuarentena) anteriores al
+    /// cifrado: conservarían en claro justo los datos que se acaban de cifrar.
+    /// Se regeneran solas en las próximas aperturas.
+    /// </summary>
+    private void DeletePlaintextCopies()
+    {
+        var deleted = 0;
+        foreach (var path in EnumerateBackups().Concat(EnumerateQuarantined()).ToArray())
+        {
+            if (TryDeleteFile(path))
+                deleted++;
+        }
+
+        if (deleted > 0)
+            _diagnostics.Log(DiagnosticLevel.Information, nameof(LocalStore),
+                $"Se borraron {deleted} copias internas en claro tras cifrar la base de datos.");
+    }
+
+    private IEnumerable<string> EnumerateQuarantined()
+    {
+        var directory = Path.GetDirectoryName(_databasePath);
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+            return Array.Empty<string>();
+        try
+        {
+            return Directory.EnumerateFiles(directory,
+                Path.GetFileName(_databasePath) + ".corrupt-*").ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    private static bool TryDeleteFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return false;
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Archivo SQLite en claro (o aún vacío): su cabecera es reconocible.</summary>
+    private static bool IsPlaintextDatabase(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite);
+            if (stream.Length == 0)
+                return true;
+            Span<byte> header = stackalloc byte[16];
+            return stream.Read(header) == header.Length &&
+                   header.SequenceEqual("SQLite format 3\0"u8);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Solo se aparta una base cuando consta corrupta y la clave es (o puede ser)
+    /// la correcta: renombrar un archivo cifrado válido por una clave equivocada
+    /// perdería los datos del usuario.
+    /// </summary>
+    private bool CanQuarantine()
+    {
+        if (File.Exists(_keyCheckPath))
+            return KeyCheckMatches();
+        return _key is null || IsPlaintextDatabase(_databasePath);
+    }
+
+    private string ComputeKeyCheck() => Convert.ToBase64String(
+        HMACSHA256.HashData(_key!, KeyCheckMessage));
+
+    private bool KeyCheckMatches()
+    {
+        if (_key is null)
+            return false;
+        try
+        {
+            return string.Equals(File.ReadAllText(_keyCheckPath).Trim(), ComputeKeyCheck(),
+                StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private void WriteKeyCheckIfMissing()
+    {
+        try
+        {
+            if (!File.Exists(_keyCheckPath))
+                File.WriteAllText(_keyCheckPath, ComputeKeyCheck());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _diagnostics.Log(DiagnosticLevel.Warning, nameof(LocalStore),
+                $"No se pudo guardar la verificación de la clave: {ex.Message}", ex);
         }
     }
 

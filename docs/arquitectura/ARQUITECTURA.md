@@ -11,7 +11,7 @@ Este documento describe lo implementado, no lo deseado.
 | `Lector.Shared` | `net10.0` | Modelos y enums compartidos entre capas (voz, reproducción, documentos, errores), formateadores y `UserFacingErrors`. Solo BCL. |
 | `Lector.Core` | `net10.0` | Lógica pura: procesamiento de texto/números/símbolos/emojis, análisis de código, motores de reproducción y **contratos de aplicación** (`IVoiceCatalog`, `IPreferencesStore`, `IDocumentImportService`, `IVoiceProfileStore`). Referencia solo a Shared. |
 | `Lector.Presentation` | `net10.0` | Presentación MVVM: `MainViewModel` y coordinadores de presentación (`Coordination/`). Solo depende de contratos de Core y modelos de Shared; **sin paquetes ni tipos MAUI**. Portapapeles, selector de archivos y despacho de hilo entran por `IClipboardService`, `IFilePickerService` y `IUiDispatcher` (`Platform/`); los comandos usan un `ICommand` propio (`Input/ViewModelCommand`). |
-| `Lector.Infrastructure` | `net10.0` | Adaptadores: SQLite (`LocalStore`), voces (`VoiceManager` con `VoiceEngineRegistry`, `VoiceVerificationService`, `VoiceCatalogReader` y `VoicePersistence`), documentos (TXT/DOCX/EPUB/RTF/PDF) y adaptadores de contratos. Implementa los contratos de Core. |
+| `Lector.Infrastructure` | `net10.0` | Adaptadores: SQLite cifrado con SQLCipher (`LocalStore`), voces (`VoiceManager` con `VoiceEngineRegistry`, `VoiceVerificationService`, `VoiceCatalogReader` y `VoicePersistence`), documentos (TXT/DOCX/EPUB/RTF/PDF) y adaptadores de contratos. Implementa los contratos de Core. |
 | `Lector.App` | `net10.0-android`, `net10.0-windows10.0.19041.0` | UI MAUI (Views), adaptadores nativos de voz/audio (`Speech/`, tras `#if ANDROID`/`#if WINDOWS`) y raíz de composición (`MauiProgram.cs`). |
 | `Lector.Cli` | `net10.0` (requiere Windows en ejecución: SAPI 5) | Consola offline: comandos y servicios sobre el núcleo, presentación de consola y motor SAPI. |
 | `tests/*` | `net10.0` (integración Windows: `net10.0-windows`) | Core, Infrastructure, CLI y presentación (ViewModel real sobre fakes), más integración (Core/Windows), soporte compartido y benchmarks; ver §10. |
@@ -124,7 +124,9 @@ Regla: **el composition root es el único dueño de los servicios inyectados**.
   de cada plataforma; si usara `Dispose`, habría que envolver esos servicios en un
   adaptador `IDisposable` con espera acotada.
 - En la CLI (sin contenedor), `CliRuntime` posee y libera explícitamente en orden inverso:
-  reproductor → motor SAPI → `LectorServices` (almacén SQLite y cola de escritura).
+  reproductor → motor SAPI → `LectorServices` (almacén SQLite cifrado y cola de
+  escritura). La clave del almacén la protege DPAPI en Windows; la app de Android
+  usa el Keystore del sistema a través de `SecureStorage`.
 
 ### Actualización (2026-12-15)
 

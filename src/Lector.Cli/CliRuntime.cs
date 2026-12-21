@@ -5,6 +5,7 @@ using Lector.Cli.Services;
 using Lector.Core.Abstractions;
 using Lector.Core.Speech;
 using Lector.Infrastructure.Composition;
+using Lector.Infrastructure.Storage;
 using Lector.Shared.Errors;
 
 namespace Lector.Cli;
@@ -50,11 +51,14 @@ internal sealed class CliRuntime : IAsyncDisposable
         _playbackEngine.ErrorOccurred += (_, error) =>
             _console.Error.WriteLine($"[aviso de {error.EngineId}] {error.Message}");
 
-        var dbPath = Path.Combine(
+        var dataDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Lector", "lector.db");
+            "Lector");
+        var dbPath = Path.Combine(dataDirectory, "lector.db");
+        // La consola también cifra: la clave queda protegida con DPAPI del usuario.
+        var keyProvider = new DpapiStorageKeyProvider(Path.Combine(dataDirectory, "lector.key"));
         _services = LectorComposition.Create(dbPath, _engine, _playbackEngine, engineCoordinator,
-            _diagnostics);
+            _diagnostics, keyProvider);
 
         var session = new PlaybackSession(_playbackEngine, _console.Out, TimeSpan.FromMinutes(30));
         _playbackService = new CliPlaybackService(_playbackEngine, session,

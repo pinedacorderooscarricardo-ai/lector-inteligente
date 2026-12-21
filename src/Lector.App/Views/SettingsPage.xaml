@@ -38,6 +38,13 @@
                                 SemanticProperties.Description="Idioma del texto" />
                     </VerticalStackLayout>
                     <VerticalStackLayout Spacing="2">
+                        <Label Text="Lenguaje del código" Style="{StaticResource FieldLabel}" />
+                        <Picker Style="{StaticResource PastelPicker}"
+                                ItemsSource="{Binding CodeLanguages}"
+                                SelectedItem="{Binding ProgrammingLanguage}"
+                                SemanticProperties.Description="Lenguaje de programación del código" />
+                    </VerticalStackLayout>
+                    <VerticalStackLayout Spacing="2">
                         <Label Text="Emojis" Style="{StaticResource FieldLabel}" />
                         <Picker Style="{StaticResource PastelPicker}"
                                 ItemsSource="{Binding EmojiModes}"

@@ -1,3 +1,4 @@
+using Lector.Presentation.Coordination;
 using Lector.Shared.Models;
 using Xunit;
 
@@ -285,11 +286,25 @@ public class MainViewModelTests
         vm.NumberMode = "Verbatim";
         vm.CodeReadingMode = "Explicación";
         vm.ReadingCulture = "English";
+        vm.ProgrammingLanguage = "Python";
 
         Assert.Contains(harness.Preferences.Writes, w => w.Key == "EmojiMode" && Equals(w.Value, "Omit"));
         Assert.Contains(harness.Preferences.Writes, w => w.Key == "NumberMode" && Equals(w.Value, "Verbatim"));
         Assert.Contains(harness.Preferences.Writes, w => w.Key == "CodeReadingMode" && Equals(w.Value, "Explicación"));
         Assert.Contains(harness.Preferences.Writes, w => w.Key == "ReadingCulture" && Equals(w.Value, "English"));
+        Assert.Contains(harness.Preferences.Writes, w => w.Key == "ProgrammingLanguage" && Equals(w.Value, "Python"));
+    }
+
+    [Fact]
+    public void Constructor_RestoresProgrammingLanguageAndDiscardsUnknown()
+    {
+        var harness = new Harness();
+        harness.Preferences.Seed("ProgrammingLanguage", "C#");
+        Assert.Equal("C#", harness.Create().ProgrammingLanguage);
+
+        var other = new Harness();
+        other.Preferences.Seed("ProgrammingLanguage", "Klingon");
+        Assert.Equal(ReaderSettingsCoordinator.AutomaticLanguage, other.Create().ProgrammingLanguage);
     }
 
     [Fact]

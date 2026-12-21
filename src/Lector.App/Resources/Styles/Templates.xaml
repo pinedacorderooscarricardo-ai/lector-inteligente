@@ -228,7 +228,7 @@
                 </Grid>
 
                 <VerticalStackLayout Spacing="8" IsVisible="{Binding IsAdvancedExpanded}">
-                    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto"
+                    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto"
                           ColumnSpacing="10" RowSpacing="8">
                         <Label Grid.Row="0" Grid.Column="0" Text="Narración del código"
                                Style="{StaticResource FieldLabel}" VerticalTextAlignment="Center" />
@@ -265,6 +265,13 @@
                                 ItemsSource="{Binding ReadingCultures}"
                                 SelectedItem="{Binding ReadingCulture}"
                                 SemanticProperties.Description="Idioma del texto" />
+
+                        <Label Grid.Row="5" Grid.Column="0" Text="Lenguaje del código"
+                               Style="{StaticResource FieldLabel}" VerticalTextAlignment="Center" />
+                        <Picker Grid.Row="5" Grid.Column="1" Style="{StaticResource PastelPicker}"
+                                ItemsSource="{Binding CodeLanguages}"
+                                SelectedItem="{Binding ProgrammingLanguage}"
+                                SemanticProperties.Description="Lenguaje de programación del código" />
                     </Grid>
                 </VerticalStackLayout>
             </VerticalStackLayout>

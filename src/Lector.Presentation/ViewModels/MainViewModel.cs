@@ -77,6 +77,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _numberMode = nameof(Lector.Shared.Enums.NumberMode.Contextual);
     private string _codeReadingMode = "Natural";
     private string _readingCulture = "Español";
+    private string _programmingLanguage = ReaderSettingsCoordinator.AutomaticLanguage;
     private VoiceOption? _selectedVoiceOption;
     private bool _offlineOnly = true;
     private string _voiceStatus = "Consultando voces…";
@@ -164,7 +165,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         // aplican la primera vez (símbolos interpretados, modo código desactivado).
         // Un fallo del almacén no debe impedir arrancar: se usan los valores por defecto.
         try { ApplySettings(_readerSettings.Load(SymbolModes, EmojiModes, NumberModes,
-            CodeReadingModes, ReadingCultures)); }
+            CodeReadingModes, ReadingCultures, CodeLanguages)); }
         catch (Exception ex)
         {
             Status = $"No se pudieron cargar las preferencias: {UserFacingErrors.Describe(ex)}";
@@ -289,6 +290,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string[] CodeReadingModes { get; } = { "Natural", "Explicación", "Técnico" };
     public string[] ReadingCultures { get; } = { "Español", "English" };
 
+    /// <summary>
+    /// Lenguajes que el usuario puede forzar. Las etiquetas las normaliza el
+    /// detector del núcleo ('C#' → csharp, 'C++' → cpp…); «Automático» es la
+    /// única que no se envía y deja decidir a la detección por contenido/extensión.
+    /// </summary>
+    public string[] CodeLanguages { get; } =
+    {
+        ReaderSettingsCoordinator.AutomaticLanguage, "Python", "C#", "Java", "JavaScript",
+        "TypeScript", "C", "C++", "SQL", "CSS", "HTML", "PHP", "JSON", "XML", "Bash",
+        "Ruby", "Go", "Rust", "Texto"
+    };
+
     public ObservableCollection<VoiceOption> Voices { get; } = new();
 
     public string Text
@@ -383,6 +396,25 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             FireAndForget(() => _readerSettings.SaveAsync("ReadingCulture", value, _lifetimeCts.Token));
         }
     }
+
+    /// <summary>
+    /// Lenguaje forzado para el código. «Automático» no se propaga: el motor
+    /// detecta por contenido y, si el documento se importó, por su extensión.
+    /// </summary>
+    public string ProgrammingLanguage
+    {
+        get => _programmingLanguage;
+        set
+        {
+            if (!Set(ref _programmingLanguage, value)) return;
+            FireAndForget(() => _readerSettings.SaveAsync("ProgrammingLanguage", value, _lifetimeCts.Token));
+        }
+    }
+
+    private string? EffectiveProgrammingLanguage =>
+        _programmingLanguage == ReaderSettingsCoordinator.AutomaticLanguage
+            ? null
+            : _programmingLanguage;
 
     /// <summary>
     /// Solo se ofrecen voces verificadas localmente. Al desactivarlo se muestran todas
@@ -539,6 +571,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _numberMode = settings.NumberMode;
         _codeReadingMode = settings.CodeReadingMode;
         _readingCulture = settings.ReadingCulture;
+        _programmingLanguage = settings.ProgrammingLanguage;
     }
 
     private void LoadProfiles()
@@ -1120,6 +1153,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             CodeModeEnabled, CodeReadingMode, ReadingCulture, SymbolsEnabled,
             SymbolMode, EmojiMode, NumberMode, ReadingRate,
             SourceFileName: sourceFileName,
+            ProgrammingLanguage: EffectiveProgrammingLanguage,
             ReadingVolume: ReadingVolume,
             ReadingPitch: ReadingPitch);
         var voiceId = SelectedVoiceOption?.VoiceId ?? _catalog.DefaultVoiceId;

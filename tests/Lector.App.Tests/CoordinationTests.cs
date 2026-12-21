@@ -16,6 +16,7 @@ public class ReaderSettingsCoordinatorTests
         store.Seed("ReadingPitch", double.NaN);
         store.Seed("SymbolMode", "Verbatim");
         store.Seed("NumberMode", "NoExiste");
+        store.Seed("ProgrammingLanguage", "NoExiste");
         var coordinator = new ReaderSettingsCoordinator(store);
 
         var settings = coordinator.Load(
@@ -23,7 +24,8 @@ public class ReaderSettingsCoordinatorTests
             new[] { "Interpret", "Omit" },
             new[] { "Contextual", "Digits" },
             new[] { "Natural", "Técnico" },
-            new[] { "Español", "English" });
+            new[] { "Español", "English" },
+            new[] { "Automático", "Python", "C#" });
 
         Assert.Equal(5.0, settings.ReadingRate);
         Assert.Equal(0.0, settings.ReadingVolume);
@@ -32,6 +34,7 @@ public class ReaderSettingsCoordinatorTests
         Assert.Equal("Contextual", settings.NumberMode);
         Assert.Equal("Natural", settings.CodeReadingMode);
         Assert.Equal("Español", settings.ReadingCulture);
+        Assert.Equal("Automático", settings.ProgrammingLanguage);
         Assert.True(settings.SymbolsEnabled);
         Assert.True(settings.OfflineOnly);
     }

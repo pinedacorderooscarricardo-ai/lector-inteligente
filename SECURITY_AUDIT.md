@@ -312,5 +312,31 @@ pruebas de regresión. El registro detallado, con las cifras de cada sección, e
 | Suites rápidas Core / Infrastructure / CLI / App / Integración Core | ✅ **761 + 196 + 96 + 146 + 21 = 1220/1220** |
 | Integración Windows (SAPI y MediaPlayer reales, clases B/D) | ✅ 31/31 |
 
-Siguen abiertos R-06 (cifrado en reposo, decisión de producto) y R-10 (validación en
-Android real, sin hardware), además de la evaluación perceptual con escucha humana.
+Sigue abierto R-10 (validación en Android real, sin hardware), además de la
+evaluación perceptual con escucha humana.
+
+## Cifrado en reposo (R-06) y selector de lenguaje (2026-12-21)
+
+- **R-06 cerrado.** El almacén local (`LocalStore`) usa SQLCipher
+  (`SQLitePCLRaw.bundle_e_sqlcipher`): base, WAL y copias de seguridad quedan
+  cifrados con AES-256. La clave de 32 bytes se guarda protegida, nunca en claro:
+  DPAPI del usuario en Windows (`lector.key`, app y consola) y Keystore del
+  sistema en Android (`SecureStorage`). Las bases existentes se migran en la
+  primera apertura (`sqlcipher_export` a un temporal, verificación y sustitución
+  del original); al cifrar se borran las copias internas en claro y se regeneran
+  ya cifradas. Un testigo HMAC distingue una clave equivocada de una base
+  corrupta: con clave equivocada no se pone nada en cuarentena ni se renombra el
+  archivo del usuario. Se mantienen `secure_delete=ON` y la clave cruda (sin KDF
+  repetido en cada conexión).
+- El tema claro/oscuro sigue en el almacén propio de la interfaz: es un dato no
+  sensible y no pasa por la base.
+- **Selector de lenguaje de programación** en la app («Automático» o lenguaje
+  forzado): solo cambia cómo se narra el código; el código del usuario nunca se
+  ejecuta.
+
+| Comprobación | Resultado |
+|---|---|
+| Suites rápidas Core / Infrastructure / CLI / App / Integración Core | ✅ **761 + 202 + 96 + 148 + 21 = 1228/1228** |
+| `Lector.App` Windows Release `-warnaserror` | ✅ 0 errores, 0 advertencias |
+| `Lector.App` Android `-warnaserror` | ✅ 0 errores, 0 advertencias |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
