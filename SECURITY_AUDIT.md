@@ -87,7 +87,7 @@ se reprodujo en diez repeticiones; la verificación final pasa 441/441.
 | F-05 | DOCTYPE de EPUB con coste O(n·k) | MEDIO | **Corregido** |
 | F-06 | Android `allowBackup="true"` | BAJO | **Corregido** |
 | F-07 | Mensajes de error con rutas/detalles internos | BAJO | **Corregido** (`UserFacingErrors.cs`) |
-| F-08 | Dependencias desactualizadas / sin lock file | INFORMATIVO | **Corregido** (lock files y `global.json`); `System.Speech 8.0.0` pendiente |
+| F-08 | Dependencias desactualizadas / sin lock file | INFORMATIVO | **Corregido** (lock files, `global.json` y `System.Speech` 10.0.15) |
 | F-09 | `$` en pronunciaciones personalizadas | INFORMATIVO | **Corregido** |
 | F-10 | Opciones CLI inválidas ignoradas en silencio | MEDIO | **Corregido** |
 | F-11 | `LIKE` sin escapar comodines en SQLite | BAJO | **Corregido** |
@@ -218,6 +218,7 @@ se reprodujo en diez repeticiones; la verificación final pasa 441/441.
 1. `System.Speech` sigue en 8.0.0 (sin CVE conocida): valorar 10.0.15 o versión
    alineada con `net10.0` cuando se confirme compatibilidad. Lock files y SDK ya
    están fijados (`global.json`, `packages.lock.json`).
+   **Resuelto:** actualizado a 10.0.15 (ver F-08).
 2. Workloads `maui-android`/`maui-windows`, JDK 17 y Android SDK instalados
    (2026-12-07). Pendiente: ejecutar pruebas reales en dispositivo/emulador
    (silencios inter-fragmento, persistencia de voz, audio continuo). El ejecutable
