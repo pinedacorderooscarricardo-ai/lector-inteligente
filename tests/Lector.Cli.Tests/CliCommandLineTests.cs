@@ -90,9 +90,11 @@ public class CliCommandLineTests
     }
 
     [Fact]
-    public void ParseOptions_IgnoresOutOfRangeRateAndVolume()
+    public void ParseOptions_OutOfRangeRateAndVolumeFallBackToDefaults()
     {
-        var state = new CliState();
+        // Con valores previos distintos del defecto: un valor inválido debe
+        // anunciarse y dejar el defecto, no conservar el anterior en silencio.
+        var state = new CliState { Rate = 1.5, Volume = 0.4 };
         CliCommandLine.ParseOptions(new[] { "--velocidad", "9", "--volumen", "200" }, state);
 
         Assert.Equal(1.0, state.Rate);

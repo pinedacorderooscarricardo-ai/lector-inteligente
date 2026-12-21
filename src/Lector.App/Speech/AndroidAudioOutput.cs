@@ -43,6 +43,9 @@ public sealed class AndroidAudioOutput : IAudioOutput
     private double _volume = 1.0;
     private int _disposed;
     private bool _pausedByUs;
+    // Pausa pedida mientras el reproductor aún se preparaba: PlayAsync la honra
+    // en cuanto arranca para no reproducir el fragmento entero en pausa.
+    private int _pauseRequested;
     private long _prepareTicks;
     private long _startTicks;
     private int _playbackErrors;
@@ -239,6 +242,16 @@ public sealed class AndroidAudioOutput : IAudioOutput
             player.Start();
             startClock.Stop();
             Interlocked.Exchange(ref _startTicks, startClock.ElapsedTicks);
+
+            // La pausa pudo pedirse durante la preparación, cuando todavía no
+            // había audio sonando: se honra aquí, al arrancar, para no
+            // reproducir el fragmento completo con el estado ya en Paused.
+            if (Volatile.Read(ref _pauseRequested) != 0 && IsPlayingSafe(player))
+            {
+                player.Pause();
+                _pausedByUs = true;
+            }
+
             await completed.Task.WaitAsync(ct).ConfigureAwait(false);
         }
         catch
@@ -257,13 +270,19 @@ public sealed class AndroidAudioOutput : IAudioOutput
     public Task PauseAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        // Se registra antes de mirar el estado: si el fragmento aún se está
+        // preparando, PlayAsync la aplicará en cuanto arranque.
+        Interlocked.Exchange(ref _pauseRequested, 1);
         var player = _player;
         if (player is not null && IsPlayingSafe(player))
         {
             player.Pause();
             // Confirmación real: si sigue sonando, el motor no debe publicar Paused.
             if (IsPlayingSafe(player))
+            {
+                Interlocked.Exchange(ref _pauseRequested, 0);
                 throw new InvalidOperationException("El reproductor de Android no pudo pausar la reproducción en curso.");
+            }
             _pausedByUs = true;
         }
         // Si no había audio, la pausa es diferida: no hay nada que confirmar.
@@ -273,6 +292,8 @@ public sealed class AndroidAudioOutput : IAudioOutput
     public Task ResumeAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        // Una reanudación descarta cualquier pausa diferida aún no aplicada.
+        Interlocked.Exchange(ref _pauseRequested, 0);
         // Solo se reanuda una pausa real. Con una pausa diferida el reproductor
         // puede estar en PlaybackCompleted: Start() replayaría el fragmento anterior.
         if (!_pausedByUs)
@@ -315,6 +336,7 @@ public sealed class AndroidAudioOutput : IAudioOutput
     private void StopInternal()
     {
         _pausedByUs = false;
+        Interlocked.Exchange(ref _pauseRequested, 0);
         Complete();
         try
         {

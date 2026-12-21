@@ -110,9 +110,9 @@ public class CliApplicationTests
         Assert.True(await host.DispatchAsync("velocidad", "9"));
         Assert.True(await host.DispatchAsync("volumen", "200"));
 
-        Assert.Contains("La velocidad debe estar entre 0.5 y 2.0.", host.Console.ErrorText,
+        Assert.Contains("La velocidad debe estar en el rango 0.5 a 2.0.", host.Console.ErrorText,
             StringComparison.Ordinal);
-        Assert.Contains("El volumen debe estar entre 0 y 100.", host.Console.ErrorText,
+        Assert.Contains("El volumen debe estar en el rango 0 a 100.", host.Console.ErrorText,
             StringComparison.Ordinal);
     }
 

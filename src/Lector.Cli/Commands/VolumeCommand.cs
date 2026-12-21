@@ -6,7 +6,7 @@ namespace Lector.Cli.Commands;
 public sealed class VolumeCommand : CliCommand
 {
     public VolumeCommand()
-        : base("volumen", "volumen <n>", "Volumen de 0 a 100", "volume")
+        : base("volumen", "volumen <n>", $"Volumen de {CliOptionValidator.VolumeRange}", "volume")
     {
     }
 
@@ -18,7 +18,7 @@ public sealed class VolumeCommand : CliCommand
 
         if (arguments.Count == 0)
         {
-            context.Errors.ShowUsage("volumen <0 a 100>");
+            context.Errors.ShowUsage($"volumen <{CliOptionValidator.VolumeRange}>");
             return Task.FromResult(CliCommandOutcome.Failure);
         }
 

@@ -1,6 +1,6 @@
 # Arquitectura de Lector Inteligente
 
-**Actualizado:** 2026-12-14
+**Actualizado:** 2026-12-20
 **Fuente de verdad:** los `.csproj` de la solución y los ADR de `docs/arquitectura/`.
 Este documento describe lo implementado, no lo deseado.
 
@@ -14,7 +14,7 @@ Este documento describe lo implementado, no lo deseado.
 | `Lector.Infrastructure` | `net10.0` | Adaptadores: SQLite (`LocalStore`), voces (`VoiceManager` con `VoiceEngineRegistry`, `VoiceVerificationService`, `VoiceCatalogReader` y `VoicePersistence`), documentos (TXT/DOCX/EPUB/RTF/PDF) y adaptadores de contratos. Implementa los contratos de Core. |
 | `Lector.App` | `net10.0-android`, `net10.0-windows10.0.19041.0` | UI MAUI (Views), adaptadores nativos de voz/audio (`Speech/`, tras `#if ANDROID`/`#if WINDOWS`) y raíz de composición (`MauiProgram.cs`). |
 | `Lector.Cli` | `net10.0` (requiere Windows en ejecución: SAPI 5) | Consola offline: comandos y servicios sobre el núcleo, presentación de consola y motor SAPI. |
-| `tests/*` | `net10.0` | Core, Infrastructure, CLI y presentación (ViewModel real sobre fakes; ver §10). |
+| `tests/*` | `net10.0` (integración Windows: `net10.0-windows`) | Core, Infrastructure, CLI y presentación (ViewModel real sobre fakes), más integración (Core/Windows), soporte compartido y benchmarks; ver §10. |
 
 ## 2. Grafo de dependencias real
 
@@ -48,6 +48,10 @@ flowchart TB
 
 El grafo es un DAG hacia `Lector.Shared`: no hay ciclos ni inversiones de capa
 (`Shared ← Core ← {Presentation, Infrastructure} ← {App, Cli}`).
+
+El diagrama muestra solo las capas de producto y las cuatro suites unitarias; las
+suites de integración (`Lector.Integration.Core/Windows/Support`), el soporte de
+pruebas y los benchmarks se listan en el §10.
 
 ## 3. Reglas de dependencia
 
@@ -176,14 +180,22 @@ Detalle y evidencia: `docs/informes/refactor-mainviewmodel.md`,
 | `Lector.Infrastructure.Tests` | SQLite, voces, documentos, adaptadores, composición y límites |
 | `Lector.Cli.Tests` | Parseo de argumentos y opciones, registro y despacho de comandos, servicios de lectura/reproducción/voces, presentación, sesión de reproducción y coordinador |
 | `Lector.App.Tests` | `Lector.Presentation`: ViewModel (voz, perfiles, reproducción e importación) sobre fakes y pruebas directas de sus coordinadores |
+| `Lector.Integration.Core` | Integración del motor real con proveedor TTS sintético y salida de audio en memoria (clase A) |
+| `Lector.Integration.Windows` | Adaptadores Windows reales enlazados desde `Lector.App`: SAPI, MediaPlayer y captura loopback WASAPI (clases B/D) |
+| `Lector.Integration.Support` | Arnés de evidencia de integración (JSONL/WAV), analizador WAV/PCM y proveedor sintético |
+| `Lector.TestSupport` | Esperas acotadas, señales compartidas y temporales aislados |
+| `Lector.Benchmarks` | Banco de rendimiento manual con `Stopwatch` y `GC.GetAllocatedBytesForCurrentThread` (no es suite de CI) |
 | Guardas (`scripts/comprobar-capas.ps1`) | Capas de UI, presentación (sin MAUI) y CLI, y grafo de proyectos |
 
 Las pruebas arquitectónicas compiladas (`tests/*/LayerBoundariesTests.cs`) se ejecutan con
 `dotnet test` y comprueban la dirección de las capas, las referencias de ensamblado y las
 referencias declaradas en los `.csproj` (`ProjectReference`/`PackageReference`), sin
-depender de que MAUI pueda compilarse en el entorno.
+depender de que MAUI pueda compilarse en el entorno. La organización de las suites, sus
+clases A/B/C/D y su ejecución en CI se detallan en `docs/arquitectura/pruebas.md`.
 
-La prueba de audio real en dispositivo sigue pendiente (ver `docs/estado-de-etapas.md`).
+En Windows la integración real de audio ya se ejecuta (SAPI, MediaPlayer y clase D con
+captura loopback); la prueba en dispositivo Android y la evaluación perceptual siguen
+pendientes (ver `docs/estado-de-etapas.md`).
 
 ## 11. Diagnóstico
 
@@ -197,3 +209,14 @@ embudos de error de los dos motores de reproducción y de `VoiceManager`
 los fallos de importación de documentos (solo el nombre del archivo, nunca el
 contenido del usuario). Las raíces de composición (`MauiProgram`,
 `LectorComposition.Create`) reciben el destino como parámetro opcional.
+
+### Actualización (2026-12-20)
+
+- **CLI:** refactor del 2026-12-17 en `Program` (entrada mínima), `CliRuntime`
+  (composition root), `CliApplication` (despacho y estado), `Commands/`, `Services/`,
+  `Presentation/` y `Configuration/`. Detalle en `cli.md`.
+- **Pruebas de integración:** `Lector.Integration.Core/Support/Windows` están en la
+  solución y en CI (clases A/B; la clase D solo en equipos con endpoint de audio). La
+  organización completa está en `pruebas.md`.
+- **Sin cambios de capas** en las auditorías del motor de reproducción (2026-12-18) y de
+  seguridad y robustez (2026-12-19/20): se mantienen las reglas del §3 y el grafo del §2.

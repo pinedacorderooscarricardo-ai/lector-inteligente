@@ -13,6 +13,13 @@ public static class CliOptionValidator
     public const int MinVolume = 0;
     public const int MaxVolume = 100;
 
+    /// <summary>Rango de velocidad tal y como se muestra al usuario (0.5 a 2.0).</summary>
+    public static string RateRange =>
+        $"{MinRate.ToString("0.0#", CultureInfo.InvariantCulture)} a {MaxRate.ToString("0.0#", CultureInfo.InvariantCulture)}";
+
+    /// <summary>Rango de volumen tal y como se muestra al usuario (0 a 100).</summary>
+    public static string VolumeRange => $"{MinVolume} a {MaxVolume}";
+
     /// <summary>Velocidad válida (0.5 a 2.0), con cultura invariante.</summary>
     public static bool TryParseRate(string? value, out double rate) =>
         double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out rate)

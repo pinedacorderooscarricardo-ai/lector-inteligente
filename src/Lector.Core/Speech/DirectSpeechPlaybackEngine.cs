@@ -364,7 +364,12 @@ public sealed class DirectSpeechPlaybackEngine : ISpeechPlaybackEngine
         var gateVersion = _pauseGate.Close();
         lock (_sync)
         {
-            _pauseGateVersion = gateVersion;
+            // Las versiones de la compuerta solo crecen. Si dos pausas se solapan,
+            // una escritura tardía de la más antigua no debe retroceder la versión:
+            // Resume abriría una compuerta que ya no es la actual y la reproducción
+            // quedaría bloqueada para siempre.
+            if (gateVersion > _pauseGateVersion)
+                _pauseGateVersion = gateVersion;
         }
 
         var (text, current, total) = Snapshot();

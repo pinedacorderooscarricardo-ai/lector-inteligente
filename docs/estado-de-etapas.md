@@ -4,6 +4,12 @@
 Auditoría inicial: [`auditoria-tecnica-inicial.md`](auditoria-tecnica-inicial.md).
 Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 
+> **Registro cronológico:** cada sección conserva las cifras de su fecha y las
+> antiguas son instantáneas históricas, no estado actual. Para el estado vigente
+> consulta [`../README.md`](../README.md) y
+> [`arquitectura/pruebas.md`](arquitectura/pruebas.md); este documento aporta el
+> historial y la evidencia de cada etapa.
+
 ## Evidencia base (2026-12-08)
 
 | Comando | Resultado |
@@ -98,8 +104,9 @@ del informe integral):
 
 ## Actualización de interfaz según imagen de referencia (2026-12-11)
 
-La UI de `Lector.App` se rehízo siguiendo la imagen `WhatsApp Image 2026-12-10 at
-6.18.58 PM.jpeg` (versionada en la raíz del repositorio): paleta roja granate/dorada/crema,
+La UI de `Lector.App` se rehízo siguiendo la imagen
+[`docs/referencias/imagen-referencia-ui-2026-12-10.jpeg`](referencias/imagen-referencia-ui-2026-12-10.jpeg)
+(antes en la raíz del repositorio): paleta roja granate/dorada/crema,
 barra lateral roja, cabecera del documento, paneles «Modos de lectura» y «Voz y
 reproducción» y reproductor inferior. En ventana ancha (≥1120 px) se reproduce ese
 layout; en estrecha (móvil) las mismas secciones —plantillas `DataTemplate` compartidas
@@ -577,4 +584,47 @@ Informe completo: [`informes/auditoria-integral-seguridad-2026-12-19.md`](inform
 | `Lector.App` Windows / Android `-warnaserror` | ✅ 0 errores, 0 advertencias (2026-12-19) |
 | `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
 | Pendiente | Ventana de pausa al inicio de fragmento; espera sin cota al worker; copias de seguridad con historial borrado; dispositivo Android real y evaluación perceptual (sin hardware). |
+
+## Corrección de pendientes sin hardware (2026-12-20)
+
+Cuatro fallas documentadas en auditorías previas, corregidas sin cambios de producto ni
+hardware. Verificación: Core 759, Infrastructure 195, CLI 96, App 146 e Integración Core 21
+(**1217/1217** en verde); `Lector.Cli` compila con `-warnaserror` (0 advertencias, 0 errores).
+
+| Área | Corrección |
+|---|---|
+| CLI (`--velocidad`/`--volumen`) | El valor por defecto se descartaba: un valor inválido conservaba el anterior mientras el mensaje decía usar el defecto. Ahora se aplica el defecto, como en el resto de opciones, con prueba de regresión. |
+| CLI (rangos) | Los mensajes de velocidad y volumen usan los constantes de `CliOptionValidator` (`RateRange`/`VolumeRange`): cada rango se define una sola vez. |
+| Motor directo (`_pauseGateVersion`) | La versión de la compuerta solo se actualiza si crece: dos pausas solapadas ya no pueden retrocederla y dejar la reproducción bloqueada tras `Resume`. |
+| `SymbolProcessor` | El enlazado de vecinos es una sola pasada sobre objetos mutables: sin copiar cada token dos veces y con `Previous`/`Next` coherentes entre sí. |
+
+Las dos correcciones internas (compuerta y enlazado) no admiten una prueba determinista
+nueva; se cubren con las suites existentes. Pendientes restantes: los que exigen hardware
+(Android real, evaluación perceptual) o una decisión de producto (R-01, R-02, R-05, copias
+sin cifrar, CI por SHA, limpieza del repositorio), detallados en
+`informes/auditoria-integral-seguridad-2026-12-19.md` y
+`informes/auditoria-correccion-2026-12-20.md`.
+
+## R-01 y mantenimiento (2026-12-21)
+
+- **R-01 (pausa al inicio de fragmento), corregido.** La pausa pedida mientras el
+  fragmento se preparaba podía no encontrar audio sonando y el fragmento se reproducía
+  entero con el estado ya en `Paused`. Tres piezas: `PlaybackStateMachine.TryMarkPlaying`
+  (transición atómica que no invierte una pausa), el consumidor la usa antes de publicar
+  `Playing`, y `WindowsAudioOutput`/`AndroidAudioOutput` registran la petición de pausa y
+  la aplican justo después de arrancar el reproductor.
+- **CI fijado por SHA** en `.github/workflows/ci.yml`: `checkout`, `setup-dotnet`,
+  `upload-artifact` y `setup-java` ya no dependen de etiquetas móviles `@v4`.
+- **Limpieza del repositorio**: eliminados 8 logs del instalador que seguían versionados
+  (ya ignorados por `.gitignore`); la imagen de referencia de UI se movió de la raíz a
+  `docs/referencias/imagen-referencia-ui-2026-12-10.jpeg`.
+
+| Comprobación | Resultado |
+|---|---|
+| `Lector.Core.Tests` | ✅ **760/760** (antes 759; nueva de `TryMarkPlaying`) |
+| `Lector.Integration.Windows` (clases B/D, SAPI y MediaPlayer reales) | ✅ **31/31** (antes 30; nueva D-05 de pausa diferida) |
+| `Lector.App` Android `-warnaserror` | ✅ 0 advertencias, 0 errores (2026-12-21) |
+
+Sigue pendiente lo que exige hardware o una decisión de producto: R-02, R-05, cifrado en
+reposo, validación en Android real y evaluación perceptual.
 

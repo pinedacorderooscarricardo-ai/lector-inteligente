@@ -145,6 +145,28 @@ public class PlaybackStateMachineTests
     }
 
     [Fact]
+    public void TryMarkPlaying_NoInvierteUnaPausa_YExigeGeneracionVigente()
+    {
+        foreach (var desde in Enum.GetValues<PlaybackState>())
+        {
+            var (machine, generation) = Reach(desde);
+            // Solo publica Playing si no hay pausa y la transición es válida
+            // (o si ya estaba en Playing).
+            var esperado = desde != PlaybackState.Paused &&
+                (desde == PlaybackState.Playing ||
+                 ValidTransitions[desde].Contains(PlaybackState.Playing));
+
+            var resultado = machine.TryMarkPlaying(generation);
+
+            Assert.True(esperado == resultado, $"TryMarkPlaying desde {desde}: {resultado}.");
+            Assert.Equal(esperado ? PlaybackState.Playing : desde, machine.State);
+            // Una generación antigua no publica ni altera nada.
+            Assert.False(machine.TryMarkPlaying(generation - 1));
+            Assert.Equal(esperado ? PlaybackState.Playing : desde, machine.State);
+        }
+    }
+
+    [Fact]
     public void PredicadosEstaticos_SonCoherentesYExhaustivos()
     {
         foreach (var state in Enum.GetValues<PlaybackState>())

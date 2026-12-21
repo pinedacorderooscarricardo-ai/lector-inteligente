@@ -7,7 +7,8 @@ namespace Lector.Cli.Commands;
 public sealed class RateCommand : CliCommand
 {
     public RateCommand()
-        : base("velocidad", "velocidad <n>", "Velocidad de 0.5 a 2.0 (1.0 = normal)", "rate")
+        : base("velocidad", "velocidad <n>",
+            $"Velocidad de {CliOptionValidator.RateRange} (1.0 = normal)", "rate")
     {
     }
 
@@ -19,7 +20,7 @@ public sealed class RateCommand : CliCommand
 
         if (arguments.Count == 0)
         {
-            context.Errors.ShowUsage("velocidad <0.5 a 2.0>");
+            context.Errors.ShowUsage($"velocidad <{CliOptionValidator.RateRange}>");
             return Task.FromResult(CliCommandOutcome.Failure);
         }
 

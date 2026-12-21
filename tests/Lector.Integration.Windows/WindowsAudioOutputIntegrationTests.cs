@@ -179,4 +179,98 @@ public sealed class WindowsAudioOutputIntegrationTests
             scope.Log("duracion_wav_ms", WavSignalAnalyzer.Analyze(wav).Duration.TotalMilliseconds);
         });
     }
+
+    [Fact]
+    public async Task D05_La_pausa_pedida_durante_la_preparacion_se_honra_al_arrancar()
+    {
+        await Evidence.RunAsync("D-05 pausa diferida al arrancar el fragmento", async scope =>
+        {
+            await using var engine = TryCreateEngine();
+            if (engine is null) { SkipWithoutSapi(scope); return; }
+            scope.SetProvider(engine.Id);
+            if (SkipWithoutAudio(scope)) return;
+
+            var wav = await SynthesizeAsync(engine, string.Join(" ", Enumerable.Repeat(
+                "Frase para que el fragmento dure lo suficiente y la pausa llegue antes del arranque.", 6)));
+            await using var output = new WindowsAudioOutput();
+
+            // La copia del stream tarda medio segundo a propósito: la pausa
+            // llega siempre antes de que el reproductor arranque, la ventana
+            // exacta que documentó la auditoría del motor.
+            var slow = new SlowReadStream(wav, TimeSpan.FromMilliseconds(500));
+            var play = output.PlayAsync(slow);
+            await output.PauseAsync().WaitAsync(ConditionGuard);
+
+            // Margen para que la copia termine y PlayAsync haya arrancado el
+            // reproductor: si la pausa diferida no se honrara, el fragmento ya
+            // llevaría más de un segundo reproducido.
+            await Task.Delay(1500);
+            Assert.False(output.IsPlaying, "El audio arrancó durante una pausa diferida.");
+            Assert.True(output.Position < TimeSpan.FromMilliseconds(250),
+                $"El fragmento avanzó {output.Position.TotalMilliseconds:0} ms en pausa.");
+            Assert.False(play.IsCompleted);
+
+            var paused = output.Position;
+            await output.ResumeAsync().WaitAsync(ConditionGuard);
+            Assert.True(await WindowsEnvironment.WaitUntilAsync(() => output.Position > paused, ConditionGuard),
+                "La posición no avanzó tras reanudar.");
+            await play.WaitAsync(PlayGuard);
+
+            Assert.Equal(0, output.PlaybackErrors);
+            scope.Log("posicion_en_pausa_ms", paused.TotalMilliseconds);
+        });
+    }
+
+    /// <summary>
+    /// Stream no buscable que reparte un retardo total entre sus lecturas para
+    /// que la preparación de la salida tarde un tiempo conocido.
+    /// </summary>
+    private sealed class SlowReadStream : Stream
+    {
+        private readonly MemoryStream _inner;
+        private readonly int _chunk;
+        private readonly TimeSpan _perRead;
+
+        public SlowReadStream(byte[] data, TimeSpan totalDelay, int chunk = 4096)
+        {
+            _inner = new MemoryStream(data);
+            _chunk = chunk;
+            var reads = Math.Max(1, (data.Length + chunk - 1) / chunk);
+            _perRead = TimeSpan.FromTicks(totalDelay.Ticks / reads);
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => _inner.Length;
+        public override long Position
+        {
+            get => _inner.Position;
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            if (_perRead > TimeSpan.Zero)
+                await Task.Delay(_perRead, ct).ConfigureAwait(false);
+            return await _inner.ReadAsync(buffer[..Math.Min(buffer.Length, _chunk)], ct).ConfigureAwait(false);
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct)
+            => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count)
+            => throw new NotSupportedException("Debe usarse ReadAsync.");
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
 }

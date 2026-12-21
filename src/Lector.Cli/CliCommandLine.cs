@@ -166,7 +166,7 @@ public static class CliCommandLine
                         if (CliOptionValidator.TryParseRate(speed, out var parsedRate))
                             state.Rate = parsedRate;
                         else
-                            Invalid(Report, "--velocidad", speed, 1.0);
+                            state.Rate = Invalid(Report, "--velocidad", speed, 1.0);
                     }
                     break;
                 case "--volumen":
@@ -175,7 +175,7 @@ public static class CliCommandLine
                         if (CliOptionValidator.TryParseVolume(vol, out var parsedVolume))
                             state.Volume = parsedVolume / 100.0;
                         else
-                            Invalid(Report, "--volumen", vol, 1.0);
+                            state.Volume = Invalid(Report, "--volumen", vol, 1.0);
                     }
                     break;
                 case "--guardar":

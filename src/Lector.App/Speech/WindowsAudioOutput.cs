@@ -28,6 +28,9 @@ public sealed class WindowsAudioOutput : IAudioOutput
     private int _stopVersion;
     private int _disposed;
     private bool _pausedByUs;
+    // Pausa pedida mientras el reproductor aún se preparaba: PlayAsync la honra
+    // en cuanto arranca para no reproducir el fragmento entero en pausa.
+    private int _pauseRequested;
     private long _prepareTicks;
     private long _startTicks;
     private int _playbackErrors;
@@ -147,6 +150,19 @@ public sealed class WindowsAudioOutput : IAudioOutput
             _player.Play();
             startClock.Stop();
             Interlocked.Exchange(ref _startTicks, startClock.ElapsedTicks);
+
+            // La pausa pudo pedirse durante la preparación, cuando todavía no
+            // había audio sonando: se honra aquí, al arrancar, para no
+            // reproducir el fragmento completo con el estado ya en Paused.
+            if (Volatile.Read(ref _pauseRequested) != 0)
+            {
+                _player.Pause();
+                // Si el fragmento terminó en la ventana, no hay pausa real que
+                // reanudar (Play() repetiría audio ya oído).
+                if (!ended.Task.IsCompleted)
+                    _pausedByUs = true;
+            }
+
             await ended.Task.WaitAsync(ct).ConfigureAwait(false);
         }
         catch
@@ -165,6 +181,9 @@ public sealed class WindowsAudioOutput : IAudioOutput
     public async Task PauseAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        // Se registra antes de mirar el estado: si el fragmento aún se está
+        // preparando, PlayAsync la aplicará en cuanto arranque.
+        Interlocked.Exchange(ref _pauseRequested, 1);
         var session = _player.PlaybackSession;
         // Durante Preparing/Buffering (o tras MediaEnded) no hay audio sonando:
         // la pausa es diferida y solo cierra la compuerta del productor.
@@ -197,6 +216,10 @@ public sealed class WindowsAudioOutput : IAudioOutput
             }
             catch (TimeoutException)
             {
+                // No se declara pausa: se retira la petición para que un
+                // fragmento futuro no quede pausado por una pausa que el motor
+                // dará por fallida.
+                Interlocked.Exchange(ref _pauseRequested, 0);
                 throw new InvalidOperationException(
                     "El reproductor de Windows no pudo pausar la reproducción en curso.");
             }
@@ -217,6 +240,8 @@ public sealed class WindowsAudioOutput : IAudioOutput
     public async Task ResumeAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        // Una reanudación descarta cualquier pausa diferida aún no aplicada.
+        Interlocked.Exchange(ref _pauseRequested, 0);
         // Solo se reanuda una pausa real: si la pausa fue diferida (no había audio)
         // abrir la compuerta es suficiente y llamar a Play() replayaría el fragmento.
         if (!_pausedByUs)
@@ -279,6 +304,7 @@ public sealed class WindowsAudioOutput : IAudioOutput
     private void StopInternal()
     {
         _pausedByUs = false;
+        Interlocked.Exchange(ref _pauseRequested, 0);
         // MediaPlayer no expone Stop(): se pausa y se libera la fuente, que además
         // es la que mantiene vivo el stream de audio del fragmento. La limpieza de
         // fuente/búfer va en finally para ejecutarse aunque la llamada WinRT falle.

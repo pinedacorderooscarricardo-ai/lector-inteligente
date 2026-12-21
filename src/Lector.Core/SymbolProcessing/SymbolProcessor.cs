@@ -92,17 +92,18 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
         // Algunos símbolos del catálogo son letras Unicode (p. ej. π) y el tokenizer
         // los clasifica como palabra. Se tratan como símbolos cuando son un solo
         // carácter y están definidos en el catálogo.
-        if (token.Kind == TokenKind.Word && token.Value.Length == 1 &&
+        var kind = token.Kind;
+        if (kind == TokenKind.Word && token.Value.Length == 1 &&
             SymbolCatalog.TryGet(token.Value[0], out _))
         {
-            token = new Token(TokenKind.Symbol, token.Value, token.Previous, token.Next);
+            kind = TokenKind.Symbol;
         }
 
         // Los fragmentos protegidos y la puntuación de pausa nunca se modifican.
-        if (token.Kind is TokenKind.Protected or TokenKind.Word or TokenKind.Number or TokenKind.Pause)
+        if (kind is TokenKind.Protected or TokenKind.Word or TokenKind.Number or TokenKind.Pause)
             return token.Value;
 
-        if (token.Kind != TokenKind.Symbol || token.Value.Length != 1)
+        if (kind != TokenKind.Symbol || token.Value.Length != 1)
             return token.Value;
 
         var symbol = token.Value[0];
@@ -198,7 +199,19 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
 
     private enum TokenKind { Protected, Word, Number, Pause, Symbol, Other }
 
-    private sealed record Token(TokenKind Kind, string Value, Token? Previous = null, Token? Next = null);
+    private sealed class Token
+    {
+        public Token(TokenKind kind, string value)
+        {
+            Kind = kind;
+            Value = value;
+        }
+
+        public TokenKind Kind { get; }
+        public string Value { get; }
+        public Token? Previous { get; set; }
+        public Token? Next { get; set; }
+    }
 
     private static List<Token> Tokenize(string text)
     {
@@ -223,15 +236,15 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
             tokens.Add(new Token(kind, match.Value));
         }
 
-        // Dos pasadas: enlazando ambos lados a la vez, el Next de cada token
-        // apuntaba al objeto aún sin enlazar y cualquier recorrido hacia delante
-        // se cortaba en el primer salto. La cadena Previous se construye de
-        // izquierda a derecha y la Next de derecha a izquierda, de modo que cada
-        // salto encuentra siempre el token ya definitivo.
+        // Enlazado en una sola pasada sobre objetos mutables: al llegar a cada
+        // token ya existen todos, así que Previous y Next apuntan siempre a los
+        // objetos definitivos y ambas direcciones son coherentes entre sí (antes
+        // cada token se copiaba dos veces y Previous.Next quedaba roto).
         for (var i = 0; i < tokens.Count; i++)
-            tokens[i] = tokens[i] with { Previous = i > 0 ? tokens[i - 1] : null };
-        for (var i = tokens.Count - 1; i >= 0; i--)
-            tokens[i] = tokens[i] with { Next = i < tokens.Count - 1 ? tokens[i + 1] : null };
+        {
+            tokens[i].Previous = i > 0 ? tokens[i - 1] : null;
+            tokens[i].Next = i < tokens.Count - 1 ? tokens[i + 1] : null;
+        }
 
         return tokens;
     }

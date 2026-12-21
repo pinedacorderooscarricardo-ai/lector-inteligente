@@ -74,6 +74,29 @@ public sealed class PlaybackStateMachine
     public bool TryBeginStop(long generation) => TryTransition(generation, PlaybackState.Stopping);
 
     /// <summary>
+    /// Marca la sesión como <see cref="PlaybackState.Playing"/> sin invertir una
+    /// pausa: si el estado ya es <see cref="PlaybackState.Paused"/> devuelve
+    /// <c>false</c> y no cambia nada. A diferencia de leer el estado y llamar
+    /// después a <see cref="TryTransition"/>, la comprobación y la transición son
+    /// atómicas frente a una pausa concurrente.
+    /// </summary>
+    public bool TryMarkPlaying(long generation)
+    {
+        lock (_sync)
+        {
+            if (generation != _generation || _state == PlaybackState.Paused)
+                return false;
+            if (_state == PlaybackState.Playing)
+                return true;
+            if (!IsAllowed(_state, PlaybackState.Playing))
+                return false;
+
+            _state = PlaybackState.Playing;
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Completa la detención solo si de verdad estaba en curso
     /// (<see cref="PlaybackState.Stopping"/> → <see cref="PlaybackState.Stopped"/>).
     /// A diferencia de <c>TryTransition(generation, Stopped)</c>, que devuelve

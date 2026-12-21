@@ -857,22 +857,12 @@ public sealed class SpeechPlaybackEngine : ISpeechPlaybackEngine, IPlaybackMetri
                         Log(DiagnosticLevel.Debug, generation,
                             $"Fragmento {fragment.Segment.FragmentIndex + 1} de {_cursor.Take().Total}.");
 
-                        // Defensa en profundidad frente a la ventana anterior: si
-                        // la pausa aterrizó tras la revalidación, no se invierte
-                        // el estado a Playing (la espera de arriba ya impide
-                        // iniciar el fragmento mientras siga pausado).
-                        var stateBeforePlay = _states.StateOf(generation);
-                        if (stateBeforePlay != PlaybackState.Paused)
-                        {
-                            // Solo se publica Playing si la máquina aceptó (o ya
-                            // estaba) Playing: publicar sin comprobar emitía un
-                            // Playing tardío tras Stopping/Stopped cuando la
-                            // detención ganaba entre la espera y la reproducción,
-                            // y la UI mostraba un estado que el motor no tiene.
-                            if (stateBeforePlay == PlaybackState.Playing ||
-                                _states.TryTransition(generation, PlaybackState.Playing))
-                                RaiseStatus(PlaybackState.Playing);
-                        }
+                        // Una pausa que aterriza entre la espera de la compuerta y
+                        // este punto no debe publicar Playing: la comprobación y la
+                        // transición son atómicas (antes se leía el estado y se
+                        // publicaba a ciegas, invirtiendo la pausa).
+                        if (_states.TryMarkPlaying(generation))
+                            RaiseStatus(PlaybackState.Playing);
 
                         var clock = Stopwatch.StartNew();
                         try

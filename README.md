@@ -6,7 +6,8 @@ para Android y Windows. Funciona sin conexión a Internet.
 ## Estado del proyecto
 
 El proyecto se desarrolla por etapas. El estado real (verificado frente a documentado)
-se mantiene en [`docs/estado-de-etapas.md`](docs/estado-de-etapas.md).
+se mantiene en [`docs/estado-de-etapas.md`](docs/estado-de-etapas.md). El índice de
+toda la documentación está en [`docs/README.md`](docs/README.md).
 
 ## Estructura
 
@@ -40,8 +41,12 @@ LectorInteligente/
 │   ├── Lector.TestSupport/    Esperas acotadas y temporales compartidos
 │   └── Lector.Benchmarks/     Banco de rendimiento manual (no es suite de CI)
 └── docs/
-    ├── arquitectura/          Decisiones arquitectónicas (ADR)
-    └── entorno/               Análisis del entorno de desarrollo
+    ├── README.md             Índice de la documentación
+    ├── arquitectura/         Arquitectura, ADR, pruebas y CLI
+    ├── informes/             Informes fechados (histórico)
+    ├── entorno/              Análisis del entorno de desarrollo
+    ├── referencias/          Imágenes de referencia del diseño
+    └── superpowers/          Especificaciones y planes de trabajo
 ```
 
 ## Principios

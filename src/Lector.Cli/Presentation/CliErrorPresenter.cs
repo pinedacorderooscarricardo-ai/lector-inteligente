@@ -1,3 +1,4 @@
+using Lector.Cli.Configuration;
 using Lector.Shared.Errors;
 
 namespace Lector.Cli.Presentation;
@@ -25,10 +26,10 @@ public sealed class CliErrorPresenter
         _console.Error.WriteLine($"Comando desconocido: '{command}'.");
 
     public void ShowRateOutOfRange() =>
-        _console.Error.WriteLine("La velocidad debe estar entre 0.5 y 2.0.");
+        _console.Error.WriteLine($"La velocidad debe estar en el rango {CliOptionValidator.RateRange}.");
 
     public void ShowVolumeOutOfRange() =>
-        _console.Error.WriteLine("El volumen debe estar entre 0 y 100.");
+        _console.Error.WriteLine($"El volumen debe estar en el rango {CliOptionValidator.VolumeRange}.");
 
     /// <summary>Excepción no controlada, traducida al mensaje que ve el usuario.</summary>
     public void ShowException(Exception exception)

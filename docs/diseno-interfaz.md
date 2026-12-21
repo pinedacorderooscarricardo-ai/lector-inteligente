@@ -1,18 +1,33 @@
 # Diseño de interfaz — Lector Inteligente (borrador v1)
 
 > Propuesta para revisar y confirmar. Fecha: 2026-11-28.
-> Estado: **plan**, aún sin cambios en el código de la aplicación.
+> Estado: **borrador histórico**; la interfaz se implementó y luego se rediseñó (ver
+> actualizaciones).
 >
 > **Actualización 2026-12-07:** la app MAUI ya compila para Android y Windows con
 > 0 advertencias (`-warnaserror`); las afirmaciones de «no se puede compilar» de este
 > borrador son históricas. La prueba visual y de audio en dispositivo sigue pendiente.
+>
+> **Actualización 2026-12-20 (estado real):** la Fase A de este borrador se implementó y
+> después la interfaz se rediseñó dos veces: el 2026-12-11 (rojo/dorado, siguiendo la
+> imagen de referencia) y el 2026-12-15 (rediseño minimalista azul sobre grises azulados,
+> commit `297e42a`), que es el vigente. La app actual tiene cinco rutas en `AppShell`
+> (Leer, Voces, Código, Configuración, Historial) con sus páginas en `Views/`, plantillas
+> compartidas en `Resources/Styles/Templates.xaml`, tema claro/oscuro
+> (`AppThemeHelper`) y compila para Android y Windows con `-warnaserror` (Windows
+> Release re-verificado el 2026-12-20). La paleta de la §3, la maqueta de la §4 y las
+> cifras de pruebas de este documento quedan como propuesta e instantáneas históricas;
+> el estado vigente está en `docs/estado-de-etapas.md` y
+> `docs/arquitectura/pruebas.md`.
 
 ## 1. Revisión del proyecto
 
 **Qué es:** aplicación .NET MAUI (Android + Windows) que lee texto y código en voz alta,
 100 % sin conexión. El núcleo (`Lector.Core`) y la infraestructura están verificados
-(compilación sin errores; 230 + 46 + 14 pruebas). La app MAUI **no se puede compilar en
-este entorno**: faltan los workloads `maui`/`android` y el JDK (ver `estado-de-etapas.md`).
+(compilación sin errores; 230 + 46 + 14 pruebas, instantánea del 2026-11-28). Cuando se
+escribió este borrador la app MAUI no se podía compilar aquí porque faltaban los
+workloads `maui`/`android` y el JDK; hoy compila para Android y Windows con
+`-warnaserror` (ver la actualización del encabezado y `estado-de-etapas.md`).
 
 **UI actual (`src/Lector.App`):**
 
@@ -195,8 +210,8 @@ Estos cambios son ajenos al diseño de UI pero bloqueaban la compilación y las 
 | `dotnet test tests/Lector.Cli.Tests` | ✅ 15/15 (302 en total) |
 | `dotnet workload list` | ⚠️ Sin cargas instaladas (ni `maui` ni `android`) |
 
-> La app MAUI **sigue sin compilarse en este entorno**: sin workloads ni JDK. La
-> validación disponible es XML bien formado + las pruebas del núcleo, infraestructura
-> y CLI (ninguna toca la UI). El aspecto visual y el audio real requieren prueba en
-> dispositivo o Windows con los workloads instalados; no se afirma que la UI ya
-> compile ni que se vea como la maqueta de la sección 4.
+> Nota histórica del 2026-11-28: entonces la app MAUI **seguía sin compilarse en este
+> entorno**, sin workloads ni JDK, y la validación disponible era XML bien formado + las
+> pruebas del núcleo, infraestructura y CLI (ninguna toca la UI). El aspecto visual y el
+> audio real siguen requiriendo prueba en dispositivo; desde el 2026-12-20 la app compila
+> para Android y Windows con `-warnaserror` (ver la actualización del encabezado).
