@@ -159,8 +159,10 @@ public sealed class CliApplication
             var outcome = await command.ExecuteAsync(context, tokens.Skip(1).ToArray())
                 .ConfigureAwait(false);
             // Una voz pedida y no aplicada es un error de uso aunque el comando
-            // restante (p. ej. 'detener') se ejecute igualmente.
-            return outcome == CliCommandOutcome.Success && !voiceFailed;
+            // restante (p. ej. 'detener') se ejecute igualmente; lo mismo una
+            // opción con valor inválido: se descartó y el código de salida debe
+            // poder detectarlo (antes solo se miraba si no había comando).
+            return outcome == CliCommandOutcome.Success && !voiceFailed && optionErrors == 0;
         }
         finally
         {

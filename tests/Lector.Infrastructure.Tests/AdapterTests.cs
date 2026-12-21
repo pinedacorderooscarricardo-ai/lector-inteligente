@@ -4,6 +4,7 @@ using Lector.Infrastructure.Documents;
 using Lector.Infrastructure.Storage;
 using Lector.Infrastructure.Voice;
 using Lector.Shared.Models;
+using Lector.TestSupport;
 using Xunit;
 
 namespace Lector.Infrastructure.Tests;
@@ -192,6 +193,58 @@ public class AdapterTests
 
         using var reopened = new LocalStore(path);
         Assert.Equal(7, reopened.GetSetting<int>("Clave"));
+    }
+
+    [Fact]
+    public void PreferencesStoreAdapter_FlushTimeoutCoversBusyTimeout()
+    {
+        using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));
+        using var adapter = new PreferencesStoreAdapter(store);
+
+        // El volcado de cierre debe poder esperar todo lo que SQLite espera un
+        // bloqueo; con menos, la última preferencia se perdía.
+        Assert.True(adapter.FlushTimeout > TimeSpan.FromMilliseconds(LocalStore.BusyTimeoutMilliseconds),
+            $"FlushTimeout ({adapter.FlushTimeout}) debe cubrir busy_timeout " +
+            $"({LocalStore.BusyTimeoutMilliseconds} ms).");
+    }
+
+    [Fact]
+    public async Task PreferencesStoreAdapter_BoundsQueuedWrites()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db");
+        using var store = new LocalStore(path);
+        await using var adapter = new PreferencesStoreAdapter(store, queueCapacity: 2);
+
+        // Otra conexión retiene el bloqueo de escritura: el consumidor se queda
+        // dentro de SQLite (hasta busy_timeout) con la primera escritura.
+        using var blocker = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}");
+        blocker.Open();
+        using (var begin = blocker.CreateCommand())
+        {
+            begin.CommandText = "BEGIN IMMEDIATE;";
+            begin.ExecuteNonQuery();
+        }
+
+        Task[] writes;
+        try
+        {
+            writes = Enumerable.Range(0, 5).Select(i => adapter.SetAsync("Clave", i)).ToArray();
+
+            // La cola acotada solo admite 2: con una cola ilimitada todas las
+            // escrituras estarían dentro y el productor nunca esperaría.
+            await Wait.UntilAsync(() => adapter.QueuedWrites == 2,
+                "La cola no llegó a su capacidad máxima.");
+            Assert.False(writes[4].IsCompleted);
+        }
+        finally
+        {
+            using var rollback = blocker.CreateCommand();
+            rollback.CommandText = "ROLLBACK;";
+            rollback.ExecuteNonQuery();
+        }
+
+        await Task.WhenAll(writes);
+        Assert.Equal(4, adapter.Get<int>("Clave"));
     }
 
     private sealed class FakeVoiceEngine : ISpeechEngine, ISpeechEngineStateKeeper

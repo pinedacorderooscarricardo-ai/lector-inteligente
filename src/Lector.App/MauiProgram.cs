@@ -103,7 +103,9 @@ public static class MauiProgram
         // Servicios de plataforma que la presentación consume por contrato: la capa
         // net10.0 no referencia MAUI y las pruebas pueden sustituirlos.
         builder.Services.AddSingleton<IClipboardService, MauiClipboardService>();
-        builder.Services.AddSingleton<IFilePickerService, MauiFilePickerService>();
+        // El selector conserva las copias que el historial puede reabrir.
+        builder.Services.AddSingleton<IFilePickerService>(sp =>
+            new MauiFilePickerService(sp.GetService<IReadingHistoryStore>()));
         builder.Services.AddSingleton<IUiDispatcher, MauiUiDispatcher>();
 
         // Factoría explícita: los delegados de plataforma no se resuelven por tipo
@@ -119,12 +121,15 @@ public static class MauiProgram
             filePicker: sp.GetRequiredService<IFilePickerService>(),
             uiDispatcher: sp.GetRequiredService<IUiDispatcher>(),
             history: sp.GetRequiredService<IReadingHistoryStore>()));
-        builder.Services.AddSingleton<MainPage>();
-        builder.Services.AddSingleton<VoicesPage>();
-        builder.Services.AddSingleton<CodeModePage>();
-        builder.Services.AddSingleton<SettingsPage>();
-        builder.Services.AddSingleton<HistoryPage>();
-        builder.Services.AddSingleton<AppShell>();
+        // Páginas y Shell por ventana: al recrear la Activity (Android) o abrir
+        // otra ventana, los visuales no pueden reutilizar el handler anterior.
+        // El estado compartido vive en los ViewModel y servicios (singletons).
+        builder.Services.AddTransient<MainPage>();
+        builder.Services.AddTransient<VoicesPage>();
+        builder.Services.AddTransient<CodeModePage>();
+        builder.Services.AddTransient<SettingsPage>();
+        builder.Services.AddTransient<HistoryPage>();
+        builder.Services.AddTransient<AppShell>();
         // Dependencia explícita y diferida: App no resuelve servicios del contenedor,
         // solo pide el shell cuando la ventana ya existe y los recursos están cargados.
         builder.Services.AddSingleton<Func<AppShell>>(sp => () => sp.GetRequiredService<AppShell>());

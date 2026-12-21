@@ -13,7 +13,7 @@ public sealed class LocalStore : IDisposable
     // 5 s se agotaban con 8 escritores concurrentes en discos lentos (las pruebas
     // de concurrencia fallaban con 'database is locked'); 30 s es el valor por
     // defecto de Microsoft.Data.Sqlite y deja margen sin bloquear indefinidamente.
-    private const int BusyTimeoutMilliseconds = 30_000;
+    internal const int BusyTimeoutMilliseconds = 30_000;
     /// <summary>Versión del esquema que escribe esta aplicación.</summary>
     public const int CurrentSchemaVersion = 3;
     // Copias de seguridad: como mucho una al día y solo se conservan las tres últimas.

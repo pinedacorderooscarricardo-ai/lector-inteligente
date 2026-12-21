@@ -145,6 +145,23 @@ public class CliCommandLineTests
     }
 
     [Fact]
+    public void ParseOptions_DoesNotConsumeADashTokenAsValue()
+    {
+        var errors = new List<string>();
+        var state = new CliState();
+
+        // '-h' no está en la lista de opciones conocidas, pero es una opción:
+        // antes se intentaba seleccionar la voz "-h".
+        var rest = CliCommandLine.ParseOptions(
+            new[] { "--voz", "-h", "leer" }, state, errors.Add);
+
+        Assert.Single(errors);
+        Assert.Contains("--voz", errors[0]);
+        Assert.Null(state.PendingVoice);
+        Assert.Equal(new[] { "-h", "leer" }, rest);
+    }
+
+    [Fact]
     public void SplitCommandLine_KeepsApostropheInsideToken()
     {
         // En Windows la comilla simple no es delimitador del shell: aparece en

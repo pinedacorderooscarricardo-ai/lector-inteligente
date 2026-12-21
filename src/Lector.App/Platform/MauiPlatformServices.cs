@@ -1,3 +1,4 @@
+using Lector.Core.Abstractions;
 using Lector.Presentation.Platform;
 using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.ApplicationModel.DataTransfer;
@@ -14,10 +15,14 @@ public sealed class MauiClipboardService : IClipboardService
 /// <summary>Selector de archivos nativo; la presentación solo recibe la ruta.</summary>
 public sealed class MauiFilePickerService : IFilePickerService
 {
-    // Copias temporales del selector: MAUI copia el content:// elegido a la caché
-    // de la app y no la borra nunca. Se mueven aquí y se barren las antiguas.
+    // Copias del selector: MAUI copia el content:// elegido a la caché de la app
+    // y no la borra nunca. Se mueven aquí y se barren las antiguas que ya no use
+    // el historial (sus rutas se reabren desde «Historial»).
     private const string ImportsFolder = "lector-imports";
     private static readonly TimeSpan ImportsMaxAge = TimeSpan.FromDays(1);
+    private readonly IReadingHistoryStore? _history;
+
+    public MauiFilePickerService(IReadingHistoryStore? history = null) => _history = history;
 
     public async Task<string?> PickFileAsync()
     {
@@ -52,8 +57,9 @@ public sealed class MauiFilePickerService : IFilePickerService
         }
     }
 
-    private static void SweepOldImports(string directory)
+    private void SweepOldImports(string directory)
     {
+        var referenced = ReferencedByHistory();
         var cutoff = DateTime.UtcNow - ImportsMaxAge;
         try
         {
@@ -62,8 +68,9 @@ public sealed class MauiFilePickerService : IFilePickerService
                 try
                 {
                     var info = new FileInfo(file);
-                    if (info.LastWriteTimeUtc < cutoff)
-                        info.Delete();
+                    if (info.LastWriteTimeUtc >= cutoff || referenced.Contains(info.FullName))
+                        continue;
+                    info.Delete();
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
@@ -71,6 +78,29 @@ public sealed class MauiFilePickerService : IFilePickerService
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>
+    /// Rutas que el historial puede reabrir: no se borran mientras la entrada
+    /// exista (al rotar el historial quedan libres). Un fallo del almacén no
+    /// debe romper el selector: se limpia como si nada estuviera referenciado.
+    /// </summary>
+    private HashSet<string> ReferencedByHistory()
+    {
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_history is null)
+            return paths;
+        try
+        {
+            foreach (var entry in _history.GetRecent(500))
+                paths.Add(entry.SourcePath);
+        }
+        catch (Exception ex) when (ex is System.Data.Common.DbException or
+            InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            // Mantenimiento best-effort: se sigue con el barrido normal.
+        }
+        return paths;
     }
 
     private static bool IsUnderDirectory(string path, string directory)
@@ -82,7 +112,8 @@ public sealed class MauiFilePickerService : IFilePickerService
                        Path.DirectorySeparatorChar;
             return full.StartsWith(root, StringComparison.OrdinalIgnoreCase);
         }
-        catch (ArgumentException)
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+            or PathTooLongException or System.Security.SecurityException)
         {
             return false;
         }

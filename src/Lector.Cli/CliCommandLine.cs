@@ -14,13 +14,6 @@ namespace Lector.Cli;
 /// </summary>
 public static class CliCommandLine
 {
-    private static readonly HashSet<string> KnownOptions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "-n", "--sin-hablar", "--hablar", "--codigo", "--texto", "--modo-codigo",
-        "--cultura", "--simbolos", "--numeros", "--emojis", "--voz", "--velocidad",
-        "--volumen", "--guardar", "--lenguaje", "--language"
-    };
-
     /// <summary>
     /// Quita solo las comillas que envuelven el token completo. Una comilla sin
     /// cerrar agrupa el resto de la línea en un único token; el regex anterior
@@ -207,7 +200,10 @@ public static class CliCommandLine
     private static bool Next(string[] args, ref int index, out string value,
         Action<string> reportError)
     {
-        if (index + 1 < args.Length && !KnownOptions.Contains(args[index + 1]))
+        // Cualquier token que empiece por '-' es una opción, no un valor: la lista
+        // KnownOptions se desincronizaba y '--voz -h' intentaba seleccionar la voz
+        // "-h" en vez de mostrar la ayuda.
+        if (index + 1 < args.Length && !args[index + 1].StartsWith('-'))
         {
             var option = args[index];
             value = args[++index];

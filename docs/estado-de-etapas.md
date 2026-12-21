@@ -47,6 +47,7 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 - [R-02 (2026-12-21)](#r-02-2026-12-21)
 - [R-05 (2026-12-21)](#r-05-2026-12-21)
 - [Cifrado en reposo y selector de lenguaje (2026-12-21)](#cifrado-en-reposo-y-selector-de-lenguaje-2026-12-21)
+- [Cierre de pendientes internos (2026-12-21)](#cierre-de-pendientes-internos-2026-12-21)
 
 ## Evidencia base (2026-12-08)
 
@@ -731,4 +732,39 @@ real y evaluación perceptual (hardware y escucha humana).
 
 Sigue pendiente lo que exige hardware o escucha humana: validación en Android real
 y evaluación perceptual (R-10).
+
+## Cierre de pendientes internos (2026-12-21)
+
+Los pendientes internos del informe de auditoría del 2026-12-20 que no exigían hardware
+quedan cerrados o resueltos con su justificación. Detalle y evidencia:
+[`informes/cierre-pendientes-2026-12-21.md`](informes/cierre-pendientes-2026-12-21.md).
+
+| Ítem | Resultado |
+|---|---|
+| I-09 · Preferencias: cola ilimitada y cierre con 5 s frente a `busy_timeout` de 30 s | ✅ Corregido: cola acotada (64; el productor espera hueco) y volcado de cierre con `FlushTimeout` = `busy_timeout` + 5 s, declarado por el almacén y consumido por la app. |
+| I-06 · Parser de contenido PDF sin máquina de estados | ✅ Corregido: máquina de estados de operandos; solo se narra el texto mostrado por `Tj`, `TJ`, `'` y `"`, y se saltan comentarios e imágenes en línea. |
+| I-05 · PDF: mapa de fuentes global por nombre de recurso | ✅ Corregido: cada flujo de contenido usa los recursos `/Font` de su página (con herencia de `/Resources` por `/Parent`); el mapa global queda como reserva para PDF sin árbol de páginas. Prueba que falla sin la corrección. |
+| B-08 · `SymbolProcessor`: asignaciones dobles por token | ✅ Resuelto: el catálogo se consulta una sola vez por token y la definición se reutiliza; el tipo se asigna una vez. |
+| M-03 · Estadísticas del editor: debounce real | ➖ No adoptado: la memoización por versión del texto ya está hecha; un debounce exigiría una abstracción de temporizador en Presentation sin un problema medible que lo justifique (decisión documentada, no deuda oculta). |
+
+| Comprobación | Resultado |
+|---|---|
+| `Lector.Core.Tests` | ✅ **761/761** |
+| `Lector.Infrastructure.Tests` | ✅ **206/206** (antes 202; 4 nuevas) |
+| `Lector.Cli.Tests` | ✅ **99/99** (antes 96; 3 nuevas de la revisión profunda) |
+| `Lector.App.Tests` | ✅ 148/148 |
+| `Lector.Integration.Core` | ✅ 21/21 |
+| Total | ✅ **1235/1235** (antes 1228; ninguna prueba eliminada) |
+| `Lector.App` Windows y Android Debug `-warnaserror` | ✅ 0 errores, 0 advertencias (2026-12-21) |
+
+También se completó la revisión profunda de `Lector.Cli` y del code-behind de `Lector.App`
+que el informe del 2026-12-20 dejó incompleta: se corrigieron 3 defectos de la CLI
+(parada perdida antes de llegar al motor, código de salida 0 con opción inválida, `-h`
+consumido como valor) y 5 de la App (barrido de copias que el historial reabre, espera de
+cierre en el hilo de UI, Shell/páginas reutilizados tras recrear la Activity, `LaunchMode`,
+rutas y fechas fuera de rango); el detalle y lo revisado sin adoptar están en el informe.
+`adb devices` sigue sin dispositivos.
+
+Sigue pendiente lo que exige hardware o escucha humana: R-10 (validación en Android real)
+y la evaluación perceptual.
 

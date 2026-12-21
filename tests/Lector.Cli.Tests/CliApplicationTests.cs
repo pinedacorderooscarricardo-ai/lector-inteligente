@@ -261,6 +261,18 @@ public class CliApplicationTests
     }
 
     [Fact]
+    public async Task Dispatch_InvalidOptionWithCommand_Fails()
+    {
+        var host = new CliTestHost();
+
+        // Antes: el comando se ejecutaba y el código de salida era 0 pese al aviso
+        // de la opción descartada (solo se comprobaba sin comando).
+        Assert.False(await host.DispatchAsync("--velocidad", "9", "preparar", "hola"));
+        Assert.Contains("--velocidad", host.Console.ErrorText, StringComparison.Ordinal);
+        Assert.Contains("== Texto hablado", host.Console.OutputText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Dispatch_UnknownVoice_Fails()
     {
         var host = new CliTestHost();

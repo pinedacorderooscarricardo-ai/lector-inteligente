@@ -9,14 +9,20 @@ public sealed class CliPlaybackCoordinator
 {
     private readonly object _sync = new();
     private Task? _current;
+    private CancellationTokenSource? _cancel;
 
     public bool IsBusy
     {
         get { lock (_sync) return _current is { IsCompleted: false }; }
     }
 
-    /// <summary>Inicia la operación sin esperar a que termine. Devuelve false si ya hay una.</summary>
-    public bool TryStart(Func<Task> operation)
+    /// <summary>
+    /// Inicia la operación sin esperar a que termine. Devuelve false si ya hay una.
+    /// La operación recibe un token que <see cref="StopAsync"/> cancela: sin él,
+    /// una parada pedida antes de que la lectura llegue al motor se perdía y el
+    /// llamador esperaba a que terminara el documento entero.
+    /// </summary>
+    public bool TryStart(Func<CancellationToken, Task> operation)
     {
         ArgumentNullException.ThrowIfNull(operation);
         lock (_sync)
@@ -24,7 +30,10 @@ public sealed class CliPlaybackCoordinator
             if (_current is { IsCompleted: false })
                 return false;
 
-            var task = Task.Run(operation);
+            // La ejecución anterior (completada o fallida retenida) ya terminó.
+            _cancel?.Dispose();
+            var cancel = _cancel = new CancellationTokenSource();
+            var task = Task.Run(() => operation(cancel.Token));
             _current = task;
             // Al terminar sin fallo se limpia el campo. Si la operación FALLÓ, en
             // cambio, la tarea se RETIENE en _current (con IsCompleted ya true,
@@ -63,9 +72,19 @@ public sealed class CliPlaybackCoordinator
         ArgumentNullException.ThrowIfNull(stop);
 
         Task? current;
-        lock (_sync) current = _current;
+        CancellationTokenSource? cancel;
+        lock (_sync)
+        {
+            current = _current;
+            cancel = _cancel;
+        }
         if (current is null || current.IsCompleted)
             return;
+
+        // Primero se cancela la lectura y después se pide parar el audio: si la
+        // tarea aún no había llegado al motor, la cancelación evita que empiece.
+        try { cancel?.Cancel(); }
+        catch (ObjectDisposedException) { /* la tarea terminó y se limpió */ }
 
         await stop().ConfigureAwait(false);
         try
@@ -74,7 +93,8 @@ public sealed class CliPlaybackCoordinator
         }
         catch (OperationCanceledException)
         {
-            // El llamador dejó de esperar; la reproducción ya recibió la orden de parar.
+            // La lectura cancelada termina así, y el llamador puede dejar de esperar:
+            // en ambos casos la reproducción ya recibió la orden de parar.
         }
     }
 
@@ -82,8 +102,11 @@ public sealed class CliPlaybackCoordinator
     {
         lock (_sync)
         {
-            if (ReferenceEquals(_current, task))
-                _current = null;
+            if (!ReferenceEquals(_current, task))
+                return;
+            _current = null;
+            _cancel?.Dispose();
+            _cancel = null;
         }
     }
 }

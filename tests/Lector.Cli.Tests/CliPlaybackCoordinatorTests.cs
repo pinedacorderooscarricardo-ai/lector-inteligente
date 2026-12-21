@@ -16,7 +16,7 @@ public class CliPlaybackCoordinatorTests
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        Assert.True(coordinator.TryStart(async () =>
+        Assert.True(coordinator.TryStart(async _ =>
         {
             started.TrySetResult();
             await release.Task.ConfigureAwait(false);
@@ -26,7 +26,7 @@ public class CliPlaybackCoordinatorTests
         Assert.True(coordinator.IsBusy);
 
         var secondStarted = false;
-        Assert.False(coordinator.TryStart(() =>
+        Assert.False(coordinator.TryStart(_ =>
         {
             secondStarted = true;
             return Task.CompletedTask;
@@ -43,11 +43,11 @@ public class CliPlaybackCoordinatorTests
     {
         var coordinator = new CliPlaybackCoordinator();
 
-        Assert.True(coordinator.TryStart(() => Task.CompletedTask));
+        Assert.True(coordinator.TryStart(_ => Task.CompletedTask));
         await coordinator.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
         await WaitUntilAsync(() => !coordinator.IsBusy);
 
-        Assert.True(coordinator.TryStart(() => Task.CompletedTask));
+        Assert.True(coordinator.TryStart(_ => Task.CompletedTask));
         await coordinator.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
 
@@ -59,7 +59,7 @@ public class CliPlaybackCoordinatorTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stopCalls = 0;
 
-        Assert.True(coordinator.TryStart(async () =>
+        Assert.True(coordinator.TryStart(async _ =>
         {
             started.TrySetResult();
             await release.Task.ConfigureAwait(false);
@@ -101,7 +101,7 @@ public class CliPlaybackCoordinatorTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stopCalls = 0;
 
-        Assert.True(coordinator.TryStart(async () =>
+        Assert.True(coordinator.TryStart(async _ =>
         {
             started.TrySetResult();
             await release.Task.ConfigureAwait(false);
@@ -128,7 +128,7 @@ public class CliPlaybackCoordinatorTests
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        Assert.True(coordinator.TryStart(async () =>
+        Assert.True(coordinator.TryStart(async _ =>
         {
             started.TrySetResult();
             await release.Task.ConfigureAwait(false);
@@ -147,7 +147,39 @@ public class CliPlaybackCoordinatorTests
         Assert.False(coordinator.IsBusy);
 
         // Y el coordinador acepta trabajo nuevo tras el fallo retenido.
-        Assert.True(coordinator.TryStart(() => Task.CompletedTask));
+        Assert.True(coordinator.TryStart(_ => Task.CompletedTask));
+        await coordinator.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task StopAsync_CancelsOperationThatHasNotReachedTheEngine()
+    {
+        var coordinator = new CliPlaybackCoordinator();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Assert.True(coordinator.TryStart(async token =>
+        {
+            started.TrySetResult();
+            // Simula la ventana entre el arranque y la llegada al motor: sin la
+            // cancelación de StopAsync, esta espera solo terminaría al liberar.
+            await Task.WhenAny(Task.Delay(Timeout.InfiniteTimeSpan, token), release.Task)
+                .ConfigureAwait(false);
+        }));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        try
+        {
+            // Antes, la parada pedida en esta ventana se perdía y se esperaba a la
+            // lectura completa; aquí basta con que termine rápido.
+            await coordinator.StopAsync(() => Task.CompletedTask)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
         await coordinator.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
 

@@ -90,11 +90,11 @@ public sealed class CliPlaybackService
     }
 
     /// <summary>Lectura en segundo plano: un fallo se informa pero no tumba el bucle.</summary>
-    public async Task PlayInteractiveAsync(PlaybackRequest request)
+    public async Task PlayInteractiveAsync(PlaybackRequest request, CancellationToken ct = default)
     {
         try
         {
-            await PlayAsync(request).ConfigureAwait(false);
+            await PlayAsync(request, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -109,7 +109,7 @@ public sealed class CliPlaybackService
     public bool TryStartBackground(PlaybackRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!_coordinator.TryStart(() => PlayInteractiveAsync(request)))
+        if (!_coordinator.TryStart(token => PlayInteractiveAsync(request, token)))
             return false;
 
         _console.WriteLine("Reproduciendo en segundo plano. Usa 'pausa', 'reanudar', 'detener' o 'estado'.");

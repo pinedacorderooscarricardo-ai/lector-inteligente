@@ -944,6 +944,75 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public async Task DocumentImporter_PdfOnlyNarratesTextShownByTextOperators()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            // I-06: comentarios e imágenes en línea no aportan texto, y una cadena
+            // que es operando de otro operador (m) tampoco se muestra.
+            const string body =
+                "% (comentario no narrado) Tj\n" +
+                "q BI /W 2 /H 2 /BPC 8 /CS /G ID \n(basura de imagen) Tj\n EI Q\n" +
+                "BT /F1 12 Tf 72 720 Td (suelta) 0 0 m (Hola real) Tj ET\n" +
+                "BT /F1 12 Tf 72 700 Td [(Ar) -100 (ray)] TJ ET";
+            var pdf = "%PDF-1.4\n" +
+                      "1 0 obj << /Type /Catalog >> endobj\n" +
+                      $"2 0 obj << /Length {Encoding.Latin1.GetByteCount(body)} >> stream\n{body}\n" +
+                      "endstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            Assert.Contains("Hola real", document.Content);
+            Assert.Contains("Array", document.Content);
+            Assert.DoesNotContain("comentario", document.Content);
+            Assert.DoesNotContain("basura", document.Content);
+            Assert.DoesNotContain("suelta", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task DocumentImporter_PdfUsesEachPageFontResources()
+    {
+        var path = TempFile(".pdf");
+        try
+        {
+            // I-05: dos páginas reutilizan el nombre /F1 para fuentes distintas (la 1
+            // estándar, la 2 Type0 con /ToUnicode). Con un mapa global por nombre, el
+            // texto de la página 1 se decodificaba con el CMap de la 2 y desaparecía.
+            const string bodyOne = "BT /F1 12 Tf 72 720 Td (Texto pagina uno) Tj ET";
+            const string bodyTwo = "BT /F1 12 Tf 72 720 Td <0048> Tj ET";
+            var cmap = BuildCmap("1 beginbfchar\n<0048> <0048>\nendbfchar\n");
+            var pdf = "%PDF-1.4\n" +
+                      "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                      "2 0 obj << /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >> endobj\n" +
+                      "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 7 0 R >> >> " +
+                      "/Contents 4 0 R >> endobj\n" +
+                      $"4 0 obj << /Length {Encoding.Latin1.GetByteCount(bodyOne)} >> stream\n{bodyOne}\n" +
+                      "endstream endobj\n" +
+                      "5 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 8 0 R >> >> " +
+                      "/Contents 6 0 R >> endobj\n" +
+                      $"6 0 obj << /Length {Encoding.Latin1.GetByteCount(bodyTwo)} >> stream\n{bodyTwo}\n" +
+                      "endstream endobj\n" +
+                      "7 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n" +
+                      "8 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Foo /Encoding /Identity-H " +
+                      "/ToUnicode 9 0 R >> endobj\n" +
+                      $"9 0 obj << /Length {Encoding.Latin1.GetByteCount(cmap)} >> stream\n{cmap}\n" +
+                      "endstream endobj\n" +
+                      "trailer << /Root 1 0 R >>\n%%EOF\n";
+            File.WriteAllText(path, pdf, Encoding.Latin1);
+
+            var document = await DocumentImporter.ImportAsync(path);
+
+            Assert.Contains("Texto pagina uno", document.Content);
+            Assert.Contains("H", document.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task DocumentImporter_ExtractsType0FontInsideObjectStream()
     {
         var path = TempFile(".pdf");

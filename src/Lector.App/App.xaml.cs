@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Lector.App.Views;
 using Lector.Core.Abstractions;
 
@@ -5,9 +6,11 @@ namespace Lector.App;
 
 public partial class App : Application
 {
+    // Al suspender no se bloquea la UI esperando todo el plazo del almacén: se
+    // espera un margen corto y el resto sigue en segundo plano.
+    private static readonly TimeSpan SleepFlushTimeout = TimeSpan.FromSeconds(5);
     private readonly Func<AppShell> _resolveShell;
     private readonly IPreferencesStore _preferences;
-    private AppShell? _shell;
 
     public App(Func<AppShell> resolveShell, IPreferencesStore preferences)
     {
@@ -26,9 +29,9 @@ public partial class App : Application
         // el contenedor construiría MainPage antes de InitializeComponent y sus
         // StaticResource (AppBackground, etc.) aún no existirían. La factoría
         // diferida mantiene explícita esa dependencia sin convertir App en un
-        // localizador de servicios.
-        _shell ??= _resolveShell();
-        var window = new Window(_shell);
+        // localizador de servicios. Se crea uno por ventana: reutilizar el Shell
+        // tras recrear la Activity (Android) dejaría visuales atados a la anterior.
+        var window = new Window(_resolveShell());
 #if WINDOWS
         // Abre con un tamaño en el que se ven la barra lateral, el editor y el
         // reproductor. Se calcula desde la pantalla (píxeles / densidad) porque
@@ -48,7 +51,7 @@ public partial class App : Application
 #endif
         // En Windows el cierre de la ventana es el último aviso útil para volcar
         // escrituras pendientes (OnSleep no siempre se invoca al cerrar).
-        window.Destroying += (_, _) => FlushPendingWrites();
+        window.Destroying += (_, _) => FlushPendingWrites(blocking: true);
         return window;
     }
 
@@ -58,25 +61,38 @@ public partial class App : Application
     /// </summary>
     protected override void OnSleep()
     {
-        FlushPendingWrites();
+        FlushPendingWrites(blocking: false);
         base.OnSleep();
     }
 
-    private void FlushPendingWrites()
+    /// <summary>
+    /// Vuelca la cola de preferencias. Al cerrar (<paramref name="blocking"/>) se
+    /// espera el plazo completo que declara el almacén (cubre su busy_timeout con
+    /// margen) porque el proceso termina justo después; al suspender solo un
+    /// margen corto, para no congelar la UI ni arriesgar un ANR en Android.
+    /// </summary>
+    private void FlushPendingWrites(bool blocking)
     {
+        var flush = _preferences.FlushAsync();
+        var timeout = blocking ? _preferences.FlushTimeout : SleepFlushTimeout;
         try
         {
-            // Espera acotada en el hilo de UI: cerrar/suspender exige un volcado
-            // síncrono, pero nunca debe colgar la aplicación indefinidamente.
-            // 5 s alineado con busy_timeout de SQLite (una transacción legítima
-            // puede agotarlo); el resultado se ignora a propósito: suspender o
-            // cerrar no debe fallar por un guardado, pero tampoco perderlo si
-            // cabe en el margen.
-            _preferences.FlushAsync().Wait(TimeSpan.FromSeconds(5));
+            if (flush.Wait(timeout))
+                return;
+            Trace.TraceWarning(
+                $"El volcado de preferencias no terminó en {timeout.TotalSeconds:0} s: sigue en segundo plano.");
         }
-        catch (AggregateException)
+        catch (AggregateException ex)
         {
             // Un fallo de guardado no debe impedir suspender o cerrar.
+            Trace.TraceWarning($"El volcado de preferencias falló: {ex.GetBaseException().Message}");
+            return;
         }
+
+        // La tarea abandonada no debe quedar sin observar si falla después.
+        _ = flush.ContinueWith(
+            static task => Trace.TraceWarning(
+                $"El volcado de preferencias en segundo plano falló: {task.Exception?.GetBaseException().Message}"),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
     }
 }

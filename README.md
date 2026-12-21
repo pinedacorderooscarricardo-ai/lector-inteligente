@@ -80,11 +80,11 @@ dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verifi
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado 2026-12-16
 dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Release -warnaserror # ✅ verificado 2026-12-20 (XamlC incluido)
 dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 761/761
-dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 196/196
-dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 96/96 (refactor de la CLI 2026-12-17)
-dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 146/146
+dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 206/206
+dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 99/99 (refactor de la CLI 2026-12-17; revisión profunda 2026-12-21)
+dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 148/148
 dotnet test tests/Lector.Integration.Core/Lector.Integration.Core.csproj  # ✅ 21/21
-# Total: 1220 (2026-12-21) = 761 + 196 + 96 + 146 + 21, sin eliminar ninguna
+# Total: 1235 (2026-12-21, re-ejecutado en esta máquina) = 761 + 206 + 99 + 148 + 21, sin eliminar ninguna
 # prueba previa. Las cifras anteriores (1042, 1160, 1217…) quedan como histórico en
 # docs/informes/; la organización vigente de las pruebas está en docs/arquitectura/pruebas.md.
 ```

@@ -91,13 +91,14 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
     {
         // Algunos símbolos del catálogo son letras Unicode (p. ej. π) y el tokenizer
         // los clasifica como palabra. Se tratan como símbolos cuando son un solo
-        // carácter y están definidos en el catálogo.
-        var kind = token.Kind;
-        if (kind == TokenKind.Word && token.Value.Length == 1 &&
-            SymbolCatalog.TryGet(token.Value[0], out _))
-        {
-            kind = TokenKind.Symbol;
-        }
+        // carácter y están definidos en el catálogo. La definición se resuelve una
+        // sola vez por token y se reutiliza en todas las ramas (antes se consultaba
+        // el catálogo hasta tres veces para el mismo carácter).
+        var definition = token.Value.Length == 1 ? Lookup(token.Value[0]) : null;
+
+        var kind = token.Kind == TokenKind.Word && definition is not null
+            ? TokenKind.Symbol
+            : token.Kind;
 
         // Los fragmentos protegidos y la puntuación de pausa nunca se modifican.
         if (kind is TokenKind.Protected or TokenKind.Word or TokenKind.Number or TokenKind.Pause)
@@ -110,11 +111,11 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
 
         // Excepciones configurables: se pronuncian literalmente.
         if (options.Exceptions.Contains(token.Value))
-            return SymbolCatalog.TryGet(symbol, out var exc)
-                ? exc.Literal(options.Culture)
+            return definition is not null
+                ? definition.Literal(options.Culture)
                 : $" {token.Value} ";
 
-        if (!SymbolCatalog.TryGet(symbol, out var definition))
+        if (definition is null)
             return token.Value;
 
         return options.Mode switch
@@ -130,6 +131,9 @@ public sealed partial class SymbolProcessor : ISymbolProcessor
             _ => token.Value
         };
     }
+
+    private static SymbolDefinition? Lookup(char symbol) =>
+        SymbolCatalog.TryGet(symbol, out var definition) ? definition : null;
 
     private static bool IsBetweenLetters(Token token)
     {

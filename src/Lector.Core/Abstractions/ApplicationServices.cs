@@ -19,6 +19,14 @@ public interface IPreferencesStore
     /// suspender o cerrar la aplicación para no perder la última preferencia.
     /// </summary>
     Task FlushAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Espera máxima recomendada para un volcado síncrono al suspender o cerrar
+    /// (cuando el host no puede esperar de forma asíncrona). Debe cubrir el
+    /// bloqueo de escritura del almacén con margen: un plazo menor perdería la
+    /// última preferencia justo cuando otra conexión retiene el bloqueo.
+    /// </summary>
+    TimeSpan FlushTimeout => TimeSpan.FromSeconds(35);
 }
 
 /// <summary>Catálogo de voces locales, con verificación real y registro de motores.</summary>

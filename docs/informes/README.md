@@ -74,6 +74,7 @@ encabezado o por la etapa a la que pertenecen.
 | 2026-12-19 | [`auditoria-integral-seguridad-2026-12-19.md`](auditoria-integral-seguridad-2026-12-19.md) | Auditoría integral de seguridad y robustez; riesgos residuales R-01…R-10. |
 | 2026-12-20 | [`auditoria-correccion-2026-12-20.md`](auditoria-correccion-2026-12-20.md) | Auditoría y corrección integral de los pendientes sin hardware. |
 | 2026-12-21 | [`cierre-riesgos-2026-12-21.md`](cierre-riesgos-2026-12-21.md) | Cierre de los riesgos residuales R-01, R-02 y R-05. |
+| 2026-12-21 | [`cierre-pendientes-2026-12-21.md`](cierre-pendientes-2026-12-21.md) | Cierre de los pendientes internos I-05, I-06, I-09 y B-08; decisión sobre M-03. |
 
 ## 6. Documentos fuera de esta carpeta
 

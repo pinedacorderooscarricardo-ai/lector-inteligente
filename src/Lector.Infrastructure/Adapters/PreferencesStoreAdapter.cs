@@ -12,19 +12,26 @@ namespace Lector.Infrastructure.Adapters;
 /// </summary>
 public sealed class PreferencesStoreAdapter : IPreferencesStore, IDisposable, IAsyncDisposable
 {
+    // Cola acotada: si el almacén está bloqueado (hasta busy_timeout), una cola
+    // ilimitada acumularía escrituras sin tope. Al llenarse, el productor espera
+    // hueco en WriteAsync en lugar de crecer; las preferencias son cambios
+    // esporádicos y caben de sobra.
+    internal const int DefaultQueueCapacity = 64;
     private readonly LocalStore _store;
     private readonly Channel<WriteRequest> _writes;
     private readonly Task _writerLoop;
     private int _disposed;
 
-    public PreferencesStoreAdapter(LocalStore store)
+    public PreferencesStoreAdapter(LocalStore store, int queueCapacity = DefaultQueueCapacity)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(queueCapacity);
         _store = store ?? throw new ArgumentNullException(nameof(store));
-        _writes = Channel.CreateUnbounded<WriteRequest>(new UnboundedChannelOptions
+        _writes = Channel.CreateBounded<WriteRequest>(new BoundedChannelOptions(queueCapacity)
         {
             SingleReader = true,
             SingleWriter = false,
-            AllowSynchronousContinuations = false
+            AllowSynchronousContinuations = false,
+            FullMode = BoundedChannelFullMode.Wait
         });
         _writerLoop = Task.Run(WriteLoopAsync);
     }
@@ -32,33 +39,48 @@ public sealed class PreferencesStoreAdapter : IPreferencesStore, IDisposable, IA
     public T? Get<T>(string key) => _store.GetSetting<T>(key);
 
     /// <summary>
-    /// Encola la escritura. El token solo decide si se llega a encolar: SQLite no
-    /// puede interrumpir una transacción ya iniciada, así que una escritura
-    /// encolada siempre termina (con éxito o con error).
+    /// Espera máxima de un volcado síncrono: el bloqueo de escritura de SQLite
+    /// más margen para la transacción y el volcado del WAL.
     /// </summary>
-    public Task SetAsync<T>(string key, T value, CancellationToken ct = default)
+    public TimeSpan FlushTimeout =>
+        TimeSpan.FromMilliseconds(LocalStore.BusyTimeoutMilliseconds + 5_000);
+
+    /// <summary>Escrituras esperando al consumidor (para probar que la cola está acotada).</summary>
+    internal int QueuedWrites => _writes.Reader.Count;
+
+    /// <summary>
+    /// Encola la escritura (esperando hueco si la cola está llena). El token solo
+    /// decide si se llega a encolar: SQLite no puede interrumpir una transacción
+    /// ya iniciada, así que una escritura encolada siempre termina (con éxito o
+    /// con error).
+    /// </summary>
+    public async Task SetAsync<T>(string key, T value, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(key);
-        if (ct.IsCancellationRequested)
-            return Task.FromCanceled(ct);
-
         var request = new WriteRequest(key, value,
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-        if (!_writes.Writer.TryWrite(request))
-            return Task.FromException(new ObjectDisposedException(nameof(PreferencesStoreAdapter)));
-        return request.Completion.Task;
+        await EnqueueAsync(request, ct).ConfigureAwait(false);
+        await request.Completion.Task.ConfigureAwait(false);
     }
 
     /// <summary>Barrera: termina cuando se han aplicado todas las escrituras anteriores.</summary>
-    public Task FlushAsync(CancellationToken ct = default)
+    public async Task FlushAsync(CancellationToken ct = default)
     {
-        if (ct.IsCancellationRequested)
-            return Task.FromCanceled(ct);
-
         var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_writes.Writer.TryWrite(new WriteRequest(null, null, barrier)))
-            return Task.FromException(new ObjectDisposedException(nameof(PreferencesStoreAdapter)));
-        return barrier.Task.WaitAsync(ct);
+        await EnqueueAsync(new WriteRequest(null, null, barrier), ct).ConfigureAwait(false);
+        await barrier.Task.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task EnqueueAsync(WriteRequest request, CancellationToken ct)
+    {
+        try
+        {
+            await _writes.Writer.WriteAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (ChannelClosedException)
+        {
+            throw new ObjectDisposedException(nameof(PreferencesStoreAdapter));
+        }
     }
 
     private async Task WriteLoopAsync()
@@ -105,9 +127,9 @@ public sealed class PreferencesStoreAdapter : IPreferencesStore, IDisposable, IA
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         _writes.Writer.TryComplete();
-        // 5 s alineado con busy_timeout de SQLite: una sola transacción legítima
-        // puede agotar ese tiempo; con 2 s se perdía en el volcado de cierre.
-        try { _writerLoop.Wait(TimeSpan.FromSeconds(5)); }
+        // La espera cubre busy_timeout: con 5 s fijos se perdían escrituras
+        // cuando otra conexión retenía el bloqueo hasta el límite de SQLite.
+        try { _writerLoop.Wait(FlushTimeout); }
         catch (AggregateException) { /* escrituras fallidas ya reportadas a sus llamadores */ }
     }
 

@@ -26,8 +26,16 @@ internal sealed class HistoryDateConverter : IValueConverter
             ticks > DateTimeOffset.MaxValue.UtcTicks)
             return string.Empty;
 
-        return new DateTimeOffset(ticks, TimeSpan.Zero).ToLocalTime()
-            .ToString("dd/MM/yyyy HH:mm", CultureInfo.CurrentCulture);
+        try
+        {
+            return new DateTimeOffset(ticks, TimeSpan.Zero).ToLocalTime()
+                .ToString("dd/MM/yyyy HH:mm", CultureInfo.CurrentCulture);
+        }
+        catch (ArgumentException)
+        {
+            // Cerca de los extremos, el desfase local puede sacar la fecha del rango.
+            return string.Empty;
+        }
     }
 
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>

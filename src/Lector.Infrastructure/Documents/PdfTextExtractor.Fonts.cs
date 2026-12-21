@@ -7,7 +7,12 @@ internal static partial class PdfTextExtractor
 {
     private sealed class FontMaps
     {
-        public Dictionary<string, PdfCMap> ByResource { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, PdfCMap?> ByResource { get; } = new(StringComparer.Ordinal);
+        // Recursos de fuente por objeto de contenido: el nombre /F1 es local a
+        // cada /Resources y dos páginas pueden usarlo para fuentes distintas.
+        // Un valor null significa «fuente conocida sin CMap»: esa página no
+        // debe caer al mapa global de otra.
+        public Dictionary<int, Dictionary<string, PdfCMap?>> ByContentObject { get; } = new();
         public HashSet<int> CMapObjects { get; } = new();
     }
 
@@ -73,6 +78,8 @@ internal static partial class PdfTextExtractor
         // documento no se puede interpretar con garantías.
         if (hasType0 && result.ByResource.Count == 0)
             throw new InvalidDataException(UnsupportedCmap);
+
+        AssociatePageFonts(objects, cmapByFontObject, result);
 
         return result;
     }
@@ -300,6 +307,126 @@ internal static partial class PdfTextExtractor
             var targetStart = SkipWhitespace(target.Dictionary, 0);
             if (TryReadDictionary(target.Dictionary, targetStart, out var targetDictionary, out _))
                 yield return targetDictionary;
+        }
+    }
+
+    // Un árbol de páginas real no se anida tanto; el tope corta ciclos /Parent.
+    private const int MaxPageTreeDepth = 32;
+
+    /// <summary>
+    /// Asocia a cada flujo de contenido los recursos de fuente de su página: dos
+    /// páginas pueden reutilizar /F1 para fuentes distintas y un mapa global por
+    /// nombre decodificaría el texto de una con el CMap de la otra. Sin árbol de
+    /// páginas (PDF mínimos) no hay asociación y se conserva el mapa global.
+    /// </summary>
+    private static void AssociatePageFonts(Dictionary<int, PdfObject> objects,
+        Dictionary<int, PdfCMap?> cmapByFontObject, FontMaps result)
+    {
+        foreach (var page in objects.Values)
+        {
+            if (!IsPageObject(page.Dictionary))
+                continue;
+
+            var resources = FindInheritedResources(page, objects);
+            if (resources is null)
+                continue;
+
+            Dictionary<string, PdfCMap?>? pageMap = null;
+            foreach (var fontDictionary in FindFontDictionaries(resources, objects))
+            {
+                foreach (var (name, fontNumber) in ParseFontEntries(fontDictionary))
+                {
+                    if (!objects.TryGetValue(fontNumber, out var font))
+                        continue;
+
+                    PdfCMap? cmap = null;
+                    if (Type0Pattern().IsMatch(font.Dictionary))
+                        cmap = cmapByFontObject.TryGetValue(fontNumber, out var built) ? built : null;
+
+                    (pageMap ??= new Dictionary<string, PdfCMap?>(StringComparer.Ordinal))[name] = cmap;
+                }
+            }
+
+            if (pageMap is null)
+                continue;
+
+            foreach (var contentObject in EnumerateContentObjects(page.Dictionary))
+                result.ByContentObject.TryAdd(contentObject, pageMap);
+        }
+    }
+
+    /// <summary>/Type /Page exacto: /Pages es el nodo del árbol, no una página.</summary>
+    private static bool IsPageObject(string dictionary)
+    {
+        var index = FindKey(dictionary, "/Type");
+        if (index < 0)
+            return false;
+        var start = SkipWhitespace(dictionary, index + "/Type".Length);
+        return IsKeywordAt(dictionary, start, "/Page");
+    }
+
+    /// <summary>
+    /// Diccionario /Resources de una página: el propio o el heredado de sus
+    /// ancestros /Parent, como define el formato.
+    /// </summary>
+    private static string? FindInheritedResources(PdfObject page,
+        Dictionary<int, PdfObject> objects)
+    {
+        var current = page;
+        for (var depth = 0; depth < MaxPageTreeDepth; depth++)
+        {
+            var index = FindKey(current.Dictionary, "/Resources");
+            if (index >= 0)
+            {
+                var start = SkipWhitespace(current.Dictionary, index + "/Resources".Length);
+                if (TryReadDictionary(current.Dictionary, start, out var inline, out _))
+                    return inline;
+
+                if (TryReadReference(current.Dictionary, ref start, out var reference) &&
+                    objects.TryGetValue(reference, out var target))
+                {
+                    var targetStart = SkipWhitespace(target.Dictionary, 0);
+                    if (TryReadDictionary(target.Dictionary, targetStart, out var referenced, out _))
+                        return referenced;
+                }
+                return null;
+            }
+
+            if (FindReference(current.Dictionary, "/Parent") is not int parent ||
+                !objects.TryGetValue(parent, out var parentObject))
+                return null;
+            current = parentObject;
+        }
+        return null;
+    }
+
+    /// <summary>Objetos de los flujos de /Contents: una referencia sola o un array.</summary>
+    private static IEnumerable<int> EnumerateContentObjects(string pageDictionary)
+    {
+        var index = FindKey(pageDictionary, "/Contents");
+        if (index < 0)
+            yield break;
+
+        var position = SkipWhitespace(pageDictionary, index + "/Contents".Length);
+        if (TryReadReference(pageDictionary, ref position, out var single))
+        {
+            yield return single;
+            yield break;
+        }
+
+        if (position >= pageDictionary.Length || pageDictionary[position] != '[')
+            yield break;
+
+        var end = pageDictionary.IndexOf(']', position);
+        if (end < 0)
+            end = pageDictionary.Length;
+        var array = pageDictionary[..end];
+        while (position < array.Length)
+        {
+            if (TryReadReference(array, ref position, out var number))
+                yield return number;
+            else
+                position++;
         }
     }
 

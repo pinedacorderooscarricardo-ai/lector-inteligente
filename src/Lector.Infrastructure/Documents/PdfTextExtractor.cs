@@ -53,7 +53,15 @@ internal static partial class PdfTextExtractor
                 text.Contains("CIDInit", StringComparison.Ordinal))
                 continue;
 
-            ParseContent(text, sb, fontMaps.ByResource, ct);
+            // Recursos de la página dueña del flujo si se conocen; si no, el mapa
+            // global por nombre (PDF mínimos sin árbol de páginas).
+            // Recursos de la página dueña del flujo si se conocen; si no, el mapa
+            // global por nombre (PDF mínimos sin árbol de páginas).
+            var contentFonts = objectNumber is int contentObject &&
+                               fontMaps.ByContentObject.TryGetValue(contentObject, out var pageFonts)
+                ? pageFonts
+                : fontMaps.ByResource;
+            ParseContent(text, sb, contentFonts, ct);
         }
         return Normalize(sb.ToString());
     }
@@ -174,41 +182,69 @@ internal static partial class PdfTextExtractor
     }
 
     private static void ParseContent(string content, BudgetStringBuilder sb,
-        Dictionary<string, PdfCMap> fontMaps, CancellationToken ct)
+        Dictionary<string, PdfCMap?> fontMaps, CancellationToken ct)
     {
         // Escaneo manual en lugar de regex: los cuantificadores ambiguos de
         // '[' ... ']' y '(' ... ')' tenían backtracking cuadrático con flujos
         // malformados (ReDoS con un PDF pequeño y comprimido).
+        // Máquina de estados de operandos: cada operador consume los suyos y solo
+        // se narra el texto que muestran Tj, TJ, ' y "; una cadena que es dato de
+        // otro operador (o de una imagen en línea) no produce texto falso.
         string? selectedFont = null;
         PdfCMap? currentMap = null;
+        string? lastString = null;
+        string? lastHex = null;
+        string? lastName = null;
+
         foreach (var (kind, value) in ScanContent(content))
         {
             ct.ThrowIfCancellationRequested();
-            switch (kind)
+
+            if (kind != "op")
             {
-                case "name":
-                    selectedFont = value;
-                    break;
-                case "op" when value == "Tf":
+                // Último operando de cada tipo: el operador de texto solo usa el suyo.
+                switch (kind)
+                {
+                    case "name": lastName = value; break;
+                    case "str": lastString = value; break;
+                    case "hex": lastHex = value; break;
+                    // El array TJ ya se validó (le sigue TJ) al leerlo: se narra aquí.
+                    case "tj": ParseTjArray(value, sb, currentMap); break;
+                }
+                continue;
+            }
+
+            switch (value)
+            {
+                case "Tf":
+                    selectedFont = lastName;
                     currentMap = selectedFont is not null &&
                                  fontMaps.TryGetValue(selectedFont, out var map)
                         ? map
                         : null;
                     break;
-                case "tj":
-                    ParseTjArray(value, sb, currentMap);
+                case "Tj":
+                    if (lastString is not null)
+                        AppendPdfString(lastString, sb, currentMap);
+                    else if (lastHex is not null)
+                        AppendPdfHex(lastHex, sb, currentMap);
                     break;
-                case "str":
-                    AppendPdfString(value, sb, currentMap);
+                case "'" or "\"":
+                    if (lastString is not null)
+                        AppendPdfString(lastString, sb, currentMap);
+                    else if (lastHex is not null)
+                        AppendPdfHex(lastHex, sb, currentMap);
+                    if (sb.Length > 0 && sb[^1] != '\n')
+                        sb.Append("\n");
                     break;
-                case "hex":
-                    AppendPdfHex(value, sb, currentMap);
-                    break;
-                case "op" when value is "Td" or "TD" or "Tm" or "T*" or "'" or "\"":
+                case "Td" or "TD" or "Tm" or "T*":
                     if (sb.Length > 0 && sb[^1] != '\n')
                         sb.Append("\n");
                     break;
             }
+
+            // Todo operador consume sus operandos.
+            lastString = lastHex = lastName = null;
         }
     }
 
@@ -236,6 +272,18 @@ internal static partial class PdfTextExtractor
     {
         for (var i = 0; i < content.Length;)
         {
+            if (char.IsWhiteSpace(content[i]))
+            {
+                i++;
+                continue;
+            }
+            if (content[i] == '%')
+            {
+                // Comentario PDF: hasta el final de la línea. Su texto no es contenido.
+                while (i < content.Length && content[i] is not ('\r' or '\n'))
+                    i++;
+                continue;
+            }
             if (content[i] == '[' && TryReadArray(content, ref i, out var array))
             {
                 yield return ("tj", array);
@@ -260,6 +308,12 @@ internal static partial class PdfTextExtractor
                 continue;
             }
             if (i >= content.Length) break;
+            if (IsKeywordAt(content, i, "BI"))
+            {
+                // Imagen en línea: los datos binarios entre ID y EI no son contenido.
+                SkipInlineImage(content, ref i);
+                continue;
+            }
             if (TryReadOperator(content, ref i, out var op))
             {
                 yield return ("op", op);
@@ -267,6 +321,40 @@ internal static partial class PdfTextExtractor
             }
             i++;
         }
+    }
+
+    /// <summary>
+    /// Salta una imagen en línea (BI … ID datos EI): los bytes binarios de la
+    /// imagen podían contener secuencias con forma de cadena u operador y
+    /// narrarse como texto. EI debe estar delimitado por espacios en blanco.
+    /// </summary>
+    private static void SkipInlineImage(string text, ref int index)
+    {
+        var id = FindKeyword(text, "ID", index + 2, text.Length);
+        if (id < 0)
+        {
+            index = text.Length;
+            return;
+        }
+
+        // Tras ID hay exactamente un byte de espacio en blanco y después los datos.
+        var dataStart = Math.Min(id + 3, text.Length);
+        var search = dataStart;
+        while (search < text.Length)
+        {
+            var ei = FindKeyword(text, "EI", search, text.Length);
+            if (ei < 0)
+                break;
+            var endsBefore = ei > dataStart && char.IsWhiteSpace(text[ei - 1]);
+            var endsAfter = ei + 2 >= text.Length || char.IsWhiteSpace(text[ei + 2]);
+            if (endsBefore && endsAfter)
+            {
+                index = ei + 2;
+                return;
+            }
+            search = ei + 2;
+        }
+        index = text.Length;
     }
 
     private static IEnumerable<(string Kind, string Value)> ScanTjItems(string raw)
