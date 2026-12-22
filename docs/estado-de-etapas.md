@@ -49,6 +49,7 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 - [Cifrado en reposo y selector de lenguaje (2026-12-21)](#cifrado-en-reposo-y-selector-de-lenguaje-2026-12-21)
 - [Cierre de pendientes internos (2026-12-21)](#cierre-de-pendientes-internos-2026-12-21)
 - [Setters SAPI bajo la compuerta (2026-12-21)](#setters-sapi-bajo-la-compuerta-2026-12-21)
+- [Contraste final de documentación y verificación (2026-12-21)](#contraste-final-de-documentación-y-verificación-2026-12-21)
 
 ## Evidencia base (2026-12-08)
 
@@ -787,4 +788,36 @@ operación (antes, si el motor estaba ocupado, se conservaba el último aplicado
 No hay prueba determinista nueva de la carrera: retener la compuerta desde las pruebas exigiría una
 costura de prueba en el adaptador, y se prefirió no añadirla. La cubren las suites existentes, como
 se documentó para otras correcciones internas.
+
+## Contraste final de documentación y verificación (2026-12-21)
+
+Cierre documental de la jornada, sin cambios de comportamiento:
+
+- `SECURITY_AUDIT.md`: sección final con el cierre de I-05, I-06, I-09 y B-08, la
+  decisión sobre M-03, la revisión profunda de CLI/App, los setters SAPI bajo la
+  compuerta y los riesgos residuales vigentes (R-03, R-04, R-07, R-08 y R-10); R-09
+  queda anotado como cerrado (acciones de CI por SHA).
+- `docs/arquitectura/ADR-0001-stack-y-arquitectura.md`: la actualización del 2026-12-21
+  recuerda que la compilación MAUI para Windows y Android está verificada con
+  `-warnaserror` y que la nota original sobre workloads describe el entorno del
+  2026-11-21.
+- `src/Lector.App/AppShell.xaml`: el comentario de cabecera deja de decir que las
+  páginas son singleton; ahora refleja las páginas por ventana (transient) de la
+  revisión profunda.
+
+| Comprobación | Resultado |
+|---|---|
+| `Lector.Core.Tests` | ✅ 761/761 |
+| `Lector.Infrastructure.Tests` | ✅ 206/206 |
+| `Lector.Cli.Tests` | ✅ 99/99 |
+| `Lector.App.Tests` | ✅ 148/148 |
+| `Lector.Integration.Core` (clase A) | ✅ 21/21 |
+| Total | ✅ **1235/1235** (re-ejecutado en esta máquina) |
+| `Lector.Integration.Windows` (clases B/D, SAPI y MediaPlayer reales) | ✅ 31/31 (re-ejecutado en esta máquina) |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
+| `Lector.App` Windows Release `-warnaserror` | ✅ 0 errores, 0 advertencias (re-verificado en esta máquina) |
+| `Lector.App` Android Debug `-warnaserror` | ✅ 0 errores, 0 advertencias (registrado en la sección anterior del 2026-12-21) |
+
+Sigue pendiente solo lo que exige hardware o escucha humana: R-10 (validación en Android
+real; `adb devices` vacío y sin emulador instalado) y la evaluación perceptual.
 

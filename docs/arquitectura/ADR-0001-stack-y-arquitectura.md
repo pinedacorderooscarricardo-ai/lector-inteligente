@@ -97,4 +97,8 @@ Notas posteriores que no cambian la decisión original (el documento vigente es
   Android vía `SecureStorage`. Base, WAL y copias de seguridad quedan cifrados.
   El resumen vigente está en [`../../SECURITY_AUDIT.md`](../../SECURITY_AUDIT.md) y el
   registro en [`../estado-de-etapas.md`](../estado-de-etapas.md).
+- **Compilación MAUI verificada:** `Lector.App` compila para Windows y Android con
+  `-warnaserror` (0 errores, 0 advertencias). La nota de la decisión original sobre
+  workloads pendientes describe el entorno del 2026-11-21; la ejecución en
+  dispositivo/emulador y la medición de audio real siguen pendientes (R-10).
 

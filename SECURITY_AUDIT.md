@@ -340,3 +340,49 @@ evaluación perceptual con escucha humana.
 | `Lector.App` Windows Release `-warnaserror` | ✅ 0 errores, 0 advertencias |
 | `Lector.App` Android `-warnaserror` | ✅ 0 errores, 0 advertencias |
 | `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
+
+## Cierre de pendientes internos, revisión profunda y setters SAPI (2026-12-21)
+
+Segunda parte del cierre del 2026-12-21. Detalle y evidencia en
+[`docs/informes/cierre-pendientes-2026-12-21.md`](docs/informes/cierre-pendientes-2026-12-21.md);
+registro cronológico en [`docs/estado-de-etapas.md`](docs/estado-de-etapas.md).
+
+- **I-09 (cola de preferencias sin tope y cierre a 5 s frente a `busy_timeout` de 30 s):**
+  canal acotado (64; el productor espera hueco con `WriteAsync`) y `FlushTimeout` =
+  `busy_timeout` + 5 s, consumido por la app y por el adaptador al liberarse.
+- **I-06 e I-05 (extractor PDF):** máquina de estados de operandos (solo se narra el texto
+  mostrado por `Tj`, `TJ`, `'` y `"`; se saltan comentarios e imágenes en línea) y
+  recursos `/Font` por página con herencia de `/Resources`; el mapa global queda como
+  reserva para PDF sin árbol de páginas.
+- **B-08:** `SymbolProcessor` consulta el catálogo una sola vez por token.
+- **M-03 (debounce de las estadísticas del editor):** no adoptado; la memoización por
+  versión del texto ya evita el recálculo (decisión documentada).
+- **Revisión profunda de la CLI y del code-behind de la App:** se corrigieron la parada
+  pedida antes de que la lectura llegara al motor (podía esperar hasta el timeout de
+  30 min, misma familia que S-04), el código de salida 0 con opción inválida, `-h`
+  consumido como valor, el barrido de copias que el historial reabre, la espera de
+  cierre en el hilo de UI, Shell y páginas reutilizados al recrear la Activity,
+  `LaunchMode`, rutas y fechas fuera de rango.
+- **Setters de SAPI bajo la compuerta:** `SetRate`/`SetVolume` ya no escriben en
+  `SpeechSynthesizer` fuera de la compuerta; guardan el valor deseado y se aplican al
+  inicio de cada síntesis o lectura. Cierra la carrera latente que el informe de cierre
+  listaba como no adoptada (se corrigió después, en `f053833`); no tiene prueba
+  determinista nueva porque retener la compuerta exigiría una costura de prueba en el
+  adaptador.
+
+| Comprobación | Resultado |
+|---|---|
+| Suites rápidas Core / Infrastructure / CLI / App / Integración Core | ✅ **761 + 206 + 99 + 148 + 21 = 1235/1235** (re-ejecutadas en esta máquina) |
+| `Lector.Integration.Windows` (clases B/D, SAPI y MediaPlayer reales) | ✅ 31/31 (re-ejecutado en esta máquina) |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
+| `Lector.App` Windows Release `-warnaserror` | ✅ 0 errores, 0 advertencias (re-verificado en esta máquina) |
+| `Lector.App` Android Debug `-warnaserror` | ✅ 0 errores, 0 advertencias (registrado en `docs/informes/cierre-pendientes-2026-12-21.md`) |
+
+Riesgos residuales vigentes: R-03 y R-04 (carreras de baja probabilidad, aceptadas),
+R-07 (traza de diagnóstico completa a `stderr`), R-08 (timeout fijo de 30 min por
+lectura y heurística de voz «Online»; no adoptado) y R-10 (validación en Android real y
+evaluación perceptual, sin hardware ni escucha humana). R-09 quedó cerrado al fijar las
+acciones de CI por SHA (`43c0596`). Tampoco se implementan modelos TTS locales, recursos
+de voz importables ni handoff nativo sin hueco, declarados en
+[`docs/multiplataforma-voces.md`](docs/multiplataforma-voces.md) y en
+[`docs/arquitectura/ADR-0003-sistema-de-audio.md`](docs/arquitectura/ADR-0003-sistema-de-audio.md).
