@@ -16,8 +16,12 @@ audio, gestor de voces ni segmentador: usa los contratos y servicios existentes.
 | `Presentation/` | `ICliConsole`/`SystemCliConsole`, `CliHelpPrinter` (banner y ayuda generada del registro) y `CliErrorPresenter` (mensajes de error). |
 | `Configuration/` | `CliOptionValidator`: rangos de velocidad y volumen compartidos por el parser y los comandos. |
 | `CliCommandLine.cs` | Tokenización y parseo sin efectos secundarios de opciones. |
+| `CliState.cs` | Estado del comando en curso (opciones aplicadas, voz pendiente, petición de salida); las preferencias persistentes se copian de una a otra. |
+| `CliStatusFormatter.cs` | Formatea el estado del reproductor para `estado` (sin fracción cuando no hay fragmentos). |
+| `CliExitCodes.cs` | Códigos de salida documentados (`0` éxito, `1` error de uso o excepción). |
+| `ConsoleDiagnosticsSink.cs` | Adaptador del puerto de diagnóstico del núcleo hacia `stderr`. |
 | `PlaybackSession.cs` | Traduce los estados del reproductor a mensajes y espera el final con timeout. |
-| `CliPlaybackCoordinator.cs` | Coordina la lectura en segundo plano del modo interactivo (una a la vez). |
+| `CliPlaybackCoordinator.cs` | Coordina la lectura en segundo plano del modo interactivo (una a la vez, con cancelación propia por ejecución). |
 | `SapiSpeechEngine.cs` | Adaptador SAPI 5 de Windows (`ISpeechEngine`): el equivalente de consola de los adaptadores nativos de la app. |
 
 ## Flujo
@@ -63,15 +67,16 @@ y volumen, que persisten entre comandos.
 
 | Código | Significado |
 |---|---|
-| `0` | Comando completado (incluye ayuda, salida normal y valor inválido de velocidad/volumen, que solo se informa). |
-| `1` | Error de uso (comando desconocido o argumento faltante) o excepción no controlada. |
+| `0` | Comando completado (incluye ayuda, salida normal y modo interactivo). |
+| `1` | Error de uso: comando desconocido, argumento faltante, opción con valor inválido, voz pedida y no aplicada (lectura en curso o voz inexistente) o excepción no controlada. |
 
 Ctrl+C durante una lectura no produce `130`: se captura, se cancela la lectura y
 el programa termina por su flujo normal.
 
 ## Errores y cancelación
 
-- Las opciones inválidas avisan por `stderr` y conservan el valor por defecto.
+- Las opciones inválidas avisan por `stderr`, aplican el valor por defecto y hacen
+  que el comando termine con código `1` (el comando válido se ejecuta igualmente).
 - Los errores de uso devuelven `1`; las excepciones se traducen con
   `UserFacingErrors.Describe` sin ocultar su causa al diagnóstico.
 - La lectura en primer plano propaga `CancellationToken`; en modo interactivo la

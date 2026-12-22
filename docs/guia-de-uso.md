@@ -197,9 +197,10 @@ comandos con alias en inglés:
 | `ayuda` | `help`, `-h`, `--help` | Ayuda generada del registro. |
 | `salir` | `exit`, `q` | Termina la consola. |
 
-Opciones por comando: `-n`/`--sin-hablar`, `--codigo`, `--simbolos`, `--numeros`,
-`--emojis`, `--cultura`, `--voz`, `--velocidad`, `--volumen`, `--guardar` y
-`--lenguaje`. El detalle está en [`arquitectura/cli.md`](arquitectura/cli.md).
+Opciones por comando: `-n`/`--sin-hablar`, `--hablar`, `--codigo`, `--texto`,
+`--modo-codigo`, `--simbolos`, `--numeros`, `--emojis`, `--cultura`, `--voz`,
+`--velocidad`, `--volumen`, `--guardar` y `--lenguaje`/`--language`. El detalle está
+en [`arquitectura/cli.md`](arquitectura/cli.md).
 
 ## 10. Problemas frecuentes
 

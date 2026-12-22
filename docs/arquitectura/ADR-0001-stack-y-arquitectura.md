@@ -89,3 +89,12 @@ Notas posteriores que no cambian la decisión original (el documento vigente es
   análisis `Recommended` separada de `-warnaserror`; los hallazgos restantes quedan
   documentados en [`../informes/auditoria-deuda-tecnica-final.md`](../informes/auditoria-deuda-tecnica-final.md).
 
+## Actualización (2026-12-21)
+
+- **Almacén cifrado en reposo (R-06):** `LocalStore` usa SQLCipher
+  (`SQLitePCLRaw.bundle_e_sqlcipher`) y la clave de 32 bytes se guarda protegida, nunca
+  en claro: DPAPI del usuario en Windows (app y consola) y Keystore del sistema en
+  Android vía `SecureStorage`. Base, WAL y copias de seguridad quedan cifrados.
+  El resumen vigente está en [`../../SECURITY_AUDIT.md`](../../SECURITY_AUDIT.md) y el
+  registro en [`../estado-de-etapas.md`](../estado-de-etapas.md).
+

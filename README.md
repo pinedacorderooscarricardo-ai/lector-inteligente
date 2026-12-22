@@ -16,7 +16,9 @@ LectorInteligente/
 ├── src/
 │   ├── Lector.Shared/         Modelos y enumeraciones compartidas
 │   ├── Lector.Core/           Lógica pura (sin MAUI ni plataforma)
-│   │   ├── Audio/             Temporales acotados para adaptadores nativos
+│   │   ├── Abstractions/      Contratos de dominio y de aplicación
+│   │   ├── Audio/             Sondeo de audio, temporales acotados y lectura posicional de streams
+│   │   ├── IO/                Escritura atómica de archivos
 │   │   ├── TextProcessing/
 │   │   ├── SymbolProcessing/
 │   │   ├── NumberProcessing/
@@ -133,8 +135,9 @@ dotnet run --project src/Lector.Cli
 Comandos: `leer <texto>`, `preparar <texto>`, `archivo <ruta>`, `voces`, `voz <nombre>`,
 `velocidad <n>`, `volumen <n>`, `pausa`, `reanudar`, `detener`, `estado`, `ayuda`,
 `salir` (con alias en inglés: `read`, `file`, `voices`…). Opciones por comando:
-`-n`/`--sin-hablar`, `--codigo`, `--simbolos`, `--numeros`, `--emojis`, `--cultura`,
-`--voz`, `--velocidad`, `--volumen`, `--guardar` y `--lenguaje`. El detalle está en
+`-n`/`--sin-hablar`, `--hablar`, `--codigo`, `--texto`, `--modo-codigo`, `--simbolos`,
+`--numeros`, `--emojis`, `--cultura`, `--voz`, `--velocidad`, `--volumen`, `--guardar`
+y `--lenguaje`/`--language`. El detalle está en
 [`docs/arquitectura/cli.md`](docs/arquitectura/cli.md).
 
 ### Aplicación de Windows
