@@ -23,9 +23,12 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
     // Así verificar/cambiar una voz nunca altera una lectura en curso.
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _disposed;
-    // Valores neutros del contrato SpeechRequest: velocidad 1.0 (SAPI 0),
-    // volumen 1.0 (SAPI 100) y tono 1.0. Sin inicializarlos, CaptureState()
-    // devolvía volumen/tono 0.0 y restaurar tras verificar una voz silenciaba SAPI.
+    // Valores deseados del contrato SpeechRequest: velocidad 1.0 (SAPI 0),
+    // volumen 1.0 (SAPI 100) y tono 1.0. Son la fuente de verdad del adaptador:
+    // el sintetizador se configura con ellos bajo la compuerta en cada
+    // operación (mismo patrón que WindowsSpeechSynthesizer de la app). Antes
+    // los setters escribían en SpeechSynthesizer fuera de la compuerta, que no
+    // es seguro para uso concurrente.
     private int _rate;
     private double _volume = 1.0;
     private double _pitch = 1.0;
@@ -129,6 +132,9 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             ct.ThrowIfCancellationRequested();
+            // Los ajustes deseados (velocidad/volumen) se vuelcan bajo la
+            // compuerta: los setters ya no tocan el sintetizador.
+            ApplySettingsCore();
             using var buffer = new MemoryStream();
             _synthesizer.SetOutputToWaveStream(buffer);
 
@@ -224,6 +230,7 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             // nuevo tras adquirirla evita operar sobre el motor liberado.
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             ct.ThrowIfCancellationRequested();
+            ApplySettingsCore();
             registration = ct.Register(() =>
             {
                 try { _synthesizer.SpeakAsyncCancelAll(); }
@@ -259,14 +266,16 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
         // las comparaciones de rango y romperían la conversión a entero.
         if (!double.IsFinite(rate) || rate is < 0.1 or > 5.0)
             return;
-        ApplyRateCore(rate);
+        // Solo se guarda el valor deseado: el sintetizador no es seguro para uso
+        // concurrente y se configura bajo la compuerta en la siguiente operación.
+        _rate = ToSapiRate(rate);
     }
 
     public void SetVolume(double volume)
     {
         if (!double.IsFinite(volume) || volume is < 0.0 or > 1.0)
             return;
-        ApplyVolumeCore(volume);
+        _volume = volume;
     }
 
     public void SetPitch(double pitch)
@@ -277,30 +286,23 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             _pitch = pitch;
     }
 
-    private void ApplyRateCore(double rate)
-    {
-        // PlaybackRequest usa 1.0 como velocidad normal; SAPI usa una escala -10..10.
-        var target = Math.Clamp((int)Math.Round((rate - 1.0) * 10), -10, 10);
-        try
-        {
-            _synthesizer.Rate = target;
-            // Solo tras aplicarse: si el motor estaba ocupado, CaptureState no
-            // debe informar una velocidad que SAPI no tiene.
-            _rate = target;
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
-        { /* motor ocupado o liberado: se conserva el último valor real */ }
-    }
+    // PlaybackRequest usa 1.0 como velocidad normal; SAPI usa una escala -10..10.
+    private static int ToSapiRate(double rate) =>
+        Math.Clamp((int)Math.Round((rate - 1.0) * 10), -10, 10);
 
-    private void ApplyVolumeCore(double volume)
+    /// <summary>
+    /// Vuelca velocidad y volumen deseados al sintetizador. Debe llamarse con la
+    /// compuerta tomada: SpeechSynthesizer no soporta uso concurrente.
+    /// </summary>
+    private void ApplySettingsCore()
     {
         try
         {
-            _synthesizer.Volume = (int)Math.Round(volume * 100);
-            _volume = volume;
+            _synthesizer.Rate = _rate;
+            _synthesizer.Volume = (int)Math.Round(_volume * 100);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
-        { /* motor ocupado o liberado: se conserva el último valor real */ }
+        { /* motor liberado: los valores se reintentan en la próxima operación */ }
     }
 
     public void Stop()
@@ -338,9 +340,10 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
             var rate = double.IsFinite(state.Rate) ? Math.Clamp(state.Rate, 0.1, 5.0) : 1.0;
             var volume = double.IsFinite(state.Volume) ? Math.Clamp(state.Volume, 0.0, 1.0) : 1.0;
             var pitch = double.IsFinite(state.Pitch) ? Math.Clamp(state.Pitch, 0.0, 2.0) : 1.0;
-            ApplyRateCore(rate);
-            ApplyVolumeCore(volume);
+            _rate = ToSapiRate(rate);
+            _volume = volume;
             _pitch = pitch;
+            ApplySettingsCore();
         }
         finally
         {

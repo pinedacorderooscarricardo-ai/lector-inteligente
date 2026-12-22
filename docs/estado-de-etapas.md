@@ -48,6 +48,7 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 - [R-05 (2026-12-21)](#r-05-2026-12-21)
 - [Cifrado en reposo y selector de lenguaje (2026-12-21)](#cifrado-en-reposo-y-selector-de-lenguaje-2026-12-21)
 - [Cierre de pendientes internos (2026-12-21)](#cierre-de-pendientes-internos-2026-12-21)
+- [Setters SAPI bajo la compuerta (2026-12-21)](#setters-sapi-bajo-la-compuerta-2026-12-21)
 
 ## Evidencia base (2026-12-08)
 
@@ -767,4 +768,23 @@ rutas y fechas fuera de rango); el detalle y lo revisado sin adoptar están en e
 
 Sigue pendiente lo que exige hardware o escucha humana: R-10 (validación en Android real)
 y la evaluación perceptual.
+
+## Setters SAPI bajo la compuerta (2026-12-21)
+
+La revisión profunda del 2026-12-21 dejó documentada una carrera latente: `SapiSpeechEngine.SetRate`
+y `SetVolume` escribían en `SpeechSynthesizer` (no seguro para uso concurrente) fuera de la compuerta
+que serializa voz, síntesis y lectura. Ahora los setters solo guardan el valor deseado y el
+sintetizador se configura bajo la compuerta al inicio de cada síntesis o lectura: el mismo patrón
+que `WindowsSpeechSynthesizer` de la app. `RestoreStateAsync` sigue aplicando voz y parámetros en una
+sola sección crítica, y `CaptureState` informa el valor deseado que se aplicará en la próxima
+operación (antes, si el motor estaba ocupado, se conservaba el último aplicado).
+
+| Comprobación | Resultado |
+|---|---|
+| `dotnet build src/Lector.Cli/Lector.Cli.csproj -warnaserror` | ✅ 0 errores, 0 advertencias |
+| `Lector.Cli.Tests` | ✅ 99/99 |
+
+No hay prueba determinista nueva de la carrera: retener la compuerta desde las pruebas exigiría una
+costura de prueba en el adaptador, y se prefirió no añadirla. La cubren las suites existentes, como
+se documentó para otras correcciones internas.
 

@@ -183,3 +183,21 @@ pregeneración) estaba desconectado y `MauiSpeechEngine.SynthesizeAsync` lanzaba
   oculta con esperas artificiales y cerrarla exige un protocolo motor-salida que no
   puede validarse acústicamente en este equipo.
   Detalle en `docs/informes/auditoria-motor-reproduccion-2026-12-18.md`.
+
+## Enmienda (2026-12-21): cierre de R-01 y R-02
+
+- **R-01 (ventana pausa/inicio de fragmento): cerrada.** `PlaybackStateMachine.TryMarkPlaying`
+  hace atómica la transición y no invierte una pausa pedida durante la preparación; el
+  consumidor la usa antes de publicar `Playing` y las salidas nativas de Windows/Android
+  registran la petición de pausa y la aplican justo después de arrancar el reproductor.
+- **R-02 (espera del worker al detener): acotada** con `WorkerStopTimeout` (15 s por
+  defecto). Si expira porque un proveedor ignora la cancelación, el worker queda en
+  cuarentena y las lecturas nuevas se rechazan hasta que termine, sin dos dueños del
+  sintetizador; `DisposeAsync` conserva la espera sin plazo porque el composition root
+  libera el motor justo después.
+- **Setters de SAPI:** `SapiSpeechEngine.SetRate/SetVolume` ya no escriben en el
+  sintetizador fuera de la compuerta; guardan el valor deseado y se aplica bajo la
+  compuerta al inicio de cada síntesis o lectura (mismo patrón que
+  `WindowsSpeechSynthesizer` de la app).
+- Detalle y evidencia: `docs/informes/cierre-riesgos-2026-12-21.md` y
+  [`../estado-de-etapas.md`](../estado-de-etapas.md).
