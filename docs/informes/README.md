@@ -67,7 +67,7 @@ encabezado o por la etapa a la que pertenecen.
 | 2026-12-18 | [`incidente-integridad-git-2026-12-18.md`](incidente-integridad-git-2026-12-18.md) | Incidente de integridad Git por cortes de energía y medidas de prevención. |
 | 2026-12-18 | [`auditoria-motor-reproduccion-2026-12-18.md`](auditoria-motor-reproduccion-2026-12-18.md) | Auditoría integral del motor de reproducción. |
 
-## 5. Seguridad, cierre y mantenimiento (2026-12-19/21)
+## 5. Seguridad, cierre y mantenimiento (2026-12-19/23)
 
 | Fecha | Informe | Contenido |
 |---|---|---|
@@ -75,6 +75,10 @@ encabezado o por la etapa a la que pertenecen.
 | 2026-12-20 | [`auditoria-correccion-2026-12-20.md`](auditoria-correccion-2026-12-20.md) | Auditoría y corrección integral de los pendientes sin hardware. |
 | 2026-12-21 | [`cierre-riesgos-2026-12-21.md`](cierre-riesgos-2026-12-21.md) | Cierre de los riesgos residuales R-01, R-02 y R-05. |
 | 2026-12-21 | [`cierre-pendientes-2026-12-21.md`](cierre-pendientes-2026-12-21.md) | Cierre de los pendientes internos I-05, I-06, I-09 y B-08; decisión sobre M-03. |
+| 2026-12-21 | [`correccion-sqlite-cve-2025-6965-2026-12-21.md`](correccion-sqlite-cve-2025-6965-2026-12-21.md) | Corrección documental: SQLite 3.39.2 en SQLCipher 2.1.11 afectado por CVE-2025-6965; R-11 abierto. |
+| 2026-12-22 | [`recuperacion-clave-almacen-2026-12-22.md`](recuperacion-clave-almacen-2026-12-22.md) | Recuperación al arrancar si la clave del almacén no coincide: pantalla que explica el problema y aparta la base sin borrarla. |
+| 2026-12-23 | [`arranque-windows-2026-12-23.md`](arranque-windows-2026-12-23.md) | Primera ejecución de la app Windows: Windows App SDK autocontenido (sin Windows App Runtime), ventana abierta; interfaz no pintada por limitación del entorno (OS 17763 < 19041). |
+| 2026-12-23 | [`cierre-r11-sqlite3mc-2026-12-23.md`](cierre-r11-sqlite3mc-2026-12-23.md) | Cierre de R-11: `SQLite3MC.PCLRaw.bundle` 2.8.0 con SQLite 3.54.1 en formato SQLCipher 4; verificación completa. |
 
 ## 6. Documentos fuera de esta carpeta
 

@@ -1,11 +1,11 @@
 # Auditoría de seguridad — Lector Inteligente
 
-**Fecha:** auditoría original 2026-11-28; secciones posteriores hasta 2026-12-21.
+**Fecha:** auditoría original 2026-11-28; secciones posteriores hasta 2026-12-23.
 **Alcance:** `C:\Users\cordero\Desktop\proyecto de texto` (proyecto propio, autorizado).
 **Tipo:** SAST + revisión de secretos + SCA + pruebas dinámicas controladas en local.
 **Estado:** este documento es acumulativo. Cada sección conserva la fecha de su
 medición; las cifras de una sección no son el estado actual. El estado vigente
-(2026-12-21) está al final del documento; el detalle de la auditoría integral previa,
+(2026-12-23) está al final del documento; el detalle de la auditoría integral previa,
 en [`docs/informes/auditoria-integral-seguridad-2026-12-19.md`](docs/informes/auditoria-integral-seguridad-2026-12-19.md).
 
 ## Resumen ejecutivo
@@ -24,6 +24,12 @@ segunda auditoría —presupuesto global de caracteres al importar documentos y
 saneado de mensajes de error al usuario— ya están corregidas y verificadas. Queda
 como mantenimiento la verificación en dispositivo de la capa MAUI/Android
 (`System.Speech` ya está actualizado a 10.0.15).
+
+**Corrección (2026-12-21):** la entrada F-08 sobre SQLite era falsa para el binario
+distribuido. El almacén cifrado usaba `SQLitePCLRaw.bundle_e_sqlcipher` 2.1.11, cuyo
+motor nativo es SQLite **3.39.2**, afectado por CVE-2025-6965 (corregida en 3.50.2).
+**Cierre (2026-12-23):** R-11 queda cerrado con `SQLite3MC.PCLRaw.bundle` 2.8.0
+(SQLite **3.54.1**); ver la sección final.
 
 ## Arquitectura analizada
 
@@ -166,8 +172,14 @@ se reprodujo en diez repeticiones; la verificación final pasa 441/441.
 - `System.Speech` actualizado de 8.0.0 (11/2023) a **10.0.15** para `net10.0`
   (`src/Lector.Cli/Lector.Cli.csproj`). Sin CVE conocida; la recomendación de
   mantenimiento queda resuelta.
-- `Microsoft.Data.Sqlite 10.0.15` + `SQLitePCLRaw 2.1.13`: `e_sqlite3` contiene
-  SQLite 3.53.3, por encima de 3.50.2 → **CVE-2025-6965 corregida**.
+- **Corrección (2026-12-21):** `Microsoft.Data.Sqlite 10.0.15` + `SQLitePCLRaw 2.1.13`
+  usan `e_sqlite3` 3.53.3, pero el proyecto **no distribuye ese motor** desde el
+  cifrado en reposo: `SQLitePCLRaw.bundle_e_sqlcipher 2.1.11` aporta `e_sqlcipher`
+  con SQLite **3.39.2**, afectado por **CVE-2025-6965** (corregida en 3.50.2). La
+  afirmación original de que la CVE estaba corregida era falsa para el binario real.
+- **Cierre (2026-12-23):** `SQLite3MC.PCLRaw.bundle 2.8.0` (con
+  `SQLite3MC.PCLRaw.lib 2.8.0`) aporta el motor nativo SQLite **3.54.1** en Windows
+  y Android dentro del formato SQLCipher 4; R-11 cerrado. Detalle en la sección final.
 - `Newtonsoft.Json 13.0.1` (solo tests) corrige CVE-2024-21907.
 - **Estado anterior (histórico):** sin `packages.lock.json`; `Lector.App` no tenía
   `project.assets.json` (sin workloads).
@@ -265,6 +277,12 @@ vigente. No se encontraron secretos, red/telemetría ni paquetes vulnerables
 (`dotnet list package --vulnerable --include-transitive` en 9 proyectos). Se corrigieron
 17 hallazgos de producto con pruebas de regresión, entre ellos:
 
+> **Corrección (2026-12-21):** el SCA de NuGet no inspecciona la versión de SQLite
+> embebida en el binario nativo. El proyecto distribuía `e_sqlcipher` de
+> `SQLitePCLRaw.bundle_e_sqlcipher` 2.1.11 con SQLite 3.39.2 (verificado en Windows
+> x64 y Android arm64), afectado por CVE-2025-6965; cerrado el 2026-12-23 con
+> SQLite3MC 2.8.0 y SQLite 3.54.1. Ver la sección final (R-11).
+
 - **S-01 (ALTA):** desbordamiento de entero en `RtfTextExtractor` con `\binN` enorme
   (`IndexOutOfRangeException` con un RTF diminuto), descubierto por el fuzz nuevo.
 - **S-04 (ALTA):** `voces`/`voz`/`--voz` bloqueaban el prompt durante la reproducción
@@ -285,7 +303,7 @@ inválido en `tests/Directory.Build.props` y una prueba que no compilaba. Repara
 | Integración Core (clase A) | ✅ 21/21 |
 | `Lector.App` Windows / Android `-warnaserror` | ✅ 0 errores, 0 advertencias |
 | `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
-| SCA (`--vulnerable`, transitivas incluidas) | ✅ 0 paquetes vulnerables |
+| SCA (`--vulnerable`, transitivas incluidas) | ✅ 0 paquetes vulnerables (metadatos NuGet; no cubre el binario nativo, ver corrección 2026-12-21) |
 
 Riesgos residuales documentados (no corregidos): ventana de pausa al inicio de fragmento
 (R-01), espera sin cota del worker al detener (R-02), copias de seguridad que conservan
@@ -381,8 +399,70 @@ registro cronológico en [`docs/estado-de-etapas.md`](docs/estado-de-etapas.md).
 Riesgos residuales vigentes: R-03 y R-04 (carreras de baja probabilidad, aceptadas),
 R-07 (traza de diagnóstico completa a `stderr`), R-08 (timeout fijo de 30 min por
 lectura y heurística de voz «Online»; no adoptado) y R-10 (validación en Android real y
-evaluación perceptual, sin hardware ni escucha humana). R-09 quedó cerrado al fijar las
-acciones de CI por SHA (`43c0596`). Tampoco se implementan modelos TTS locales, recursos
-de voz importables ni handoff nativo sin hueco, declarados en
+evaluación perceptual, sin hardware ni escucha humana). R-09 quedó cerrado al fijar
+las acciones de CI por SHA (`43c0596`) y R-11 el 2026-12-23 (ver la sección final).
+Tampoco se implementan modelos TTS locales, recursos de voz importables ni handoff
+nativo sin hueco, declarados en
 [`docs/multiplataforma-voces.md`](docs/multiplataforma-voces.md) y en
 [`docs/arquitectura/ADR-0003-sistema-de-audio.md`](docs/arquitectura/ADR-0003-sistema-de-audio.md).
+
+## Corrección: SQLite cifrado y CVE-2025-6965 (2026-12-21)
+
+**R-11 — Motor SQLite vulnerable en el almacén cifrado, antes documentado como
+corregido (ALTA documental; riesgo de explotación bajo hoy; abierto el 2026-12-21 y
+cerrado el 2026-12-23).** Detalle en
+[`docs/informes/correccion-sqlite-cve-2025-6965-2026-12-21.md`](docs/informes/correccion-sqlite-cve-2025-6965-2026-12-21.md).
+
+- **Evidencia:** los binarios nativos distribuidos contienen SQLite **3.39.2**:
+  `e_sqlcipher.dll` (Windows x64) y `libe_sqlcipher.so` (Android arm64), aportados por
+  `SQLitePCLRaw.lib.e_sqlcipher` 2.1.11 y `SQLitePCLRaw.lib.e_sqlcipher.android`
+  2.1.11. **CVE-2025-6965** afecta a SQLite < 3.50.2 (corrupción de memoria cuando el
+  número de términos agregados supera el de columnas; CVSS 3.1: 7.7, ALTA) y se
+  corrigió en 3.50.2.
+- **Causa:** al activar el cifrado en reposo (R-06) se sustituyó `e_sqlite3` por
+  `SQLitePCLRaw.bundle_e_sqlcipher` 2.1.11 (su última versión en NuGet, publicada el
+  2025-03-07, marcada como obsoleta «Legacy» y con binarios descritos por el propio
+  paquete como «unofficial and unsupported»). Las afirmaciones de F-08 y de la
+  auditoría del 2026-12-19 sobre `e_sqlite3` 3.53.3 y la CVE corregida eran falsas
+  para el binario realmente distribuido.
+- **Riesgo real:** bajo hoy. Las consultas del proyecto son fijas y parametrizadas,
+  sin SQL controlado por el usuario; la CVE exige una consulta agregada malformada.
+  Lo grave es que la auditoría afirmaba algo falso y que el SCA de NuGet
+  (`dotnet list package --vulnerable`) no inspecciona la versión embebida en el
+  binario nativo. El paquete está obsoleto y sin mantenimiento.
+- **Corrección documental aplicada (2026-12-21):** F-08, las notas de las auditorías
+  anteriores, el comentario de `Lector.Infrastructure.csproj`, `ADR-0001`,
+  `docs/estado-de-etapas.md` y `docs/cambios-aplicados.md` se alinearon con el binario
+  real. No se cambió la dependencia en esta pasada.
+- **Resuelto (2026-12-23):** R-11 se cerró con `SQLite3MC.PCLRaw.bundle` 2.8.0
+  (SQLite 3.54.1), manteniendo el formato SQLCipher 4; ver la sección siguiente.
+
+| Comprobación | Resultado |
+|---|---|
+| `e_sqlcipher.dll` win-x64 (bundle 2.1.11) | 3.39.2 |
+| `libe_sqlcipher.so` Android arm64 (bundle 2.1.11) | 3.39.2 |
+| CVE-2025-6965 (NVD) | afecta a SQLite < 3.50.2; corregida en 3.50.2 |
+| Última versión de `SQLitePCLRaw.bundle_e_sqlcipher` en NuGet | 2.1.11 (2025-03-07; obsoleta «Legacy») |
+
+## Cierre de R-11: SQLite3MC 2.8.0 y SQLite 3.54.1 (2026-12-23)
+
+**R-11 — CERRADO.** El almacén cifrado usa `SQLite3MC.PCLRaw.bundle` **2.8.0**, que
+embebe SQLite **3.54.1** (posterior a 3.50.2) en Windows y Android, y conserva el formato
+SQLCipher 4 de las bases existentes. Detalle en
+[`docs/informes/cierre-r11-sqlite3mc-2026-12-23.md`](docs/informes/cierre-r11-sqlite3mc-2026-12-23.md).
+
+| Comprobación | Resultado |
+|---|---|
+| `SQLite3MC.PCLRaw.bundle` / `.lib` / `.provider` (lock de Infrastructure) | 2.8.0; sin `bundle_e_sqlcipher` ni `e_sqlcipher` |
+| `SQLitePCLRaw.core` resuelto | 3.0.2 |
+| `sqlite3mc.dll` win-x64 y `libsqlite3mc.so` Android (arm64, arm, x64, x86) | cadena de versión **3.54.1** |
+| CVE-2025-6965 | afecta a SQLite < 3.50.2; 3.54.1 no está afectada |
+| Formato | SQLCipher 4 (`PRAGMA cipher = 'sqlcipher{legacy=4}'`, clave cruda de 32 bytes); bases existentes sin migración |
+| Guardas en pruebas | `NativeEngine_IsAtLeastTheVersionThatFixesCve2025_6965` (`sqlite_version()` ≥ 3.50.2) y `EncryptedStore_UsesSqlCipherFourFormat` (cifrado `sqlcipher`, `legacy` 4) |
+| Verificación 2026-12-23/24 | suites rápidas + Integración Core: **1250/1250** (Core 762, Infrastructure 213, CLI 99, App 155, Integración Core 21); Integración Windows clase B 22/22; `comprobar-capas.ps1` EXIT=0; `Lector.App` Windows y Android Debug `-warnaserror` con 0 errores y 0 advertencias |
+
+R-11 deja de figurar entre los riesgos residuales abiertos. Quedan R-03 y R-04 (carreras
+de baja probabilidad, aceptadas), R-07 (traza a `stderr`), R-08 (timeout fijo y heurística
+de voz «Online»; no adoptado) y R-10 (validación en Android real y evaluación perceptual).
+La guarda de versión se ejecuta en cada pasada de `Lector.Infrastructure.Tests` (también en
+CI); `dotnet list package --vulnerable` sigue sin inspeccionar la versión nativa embebida.

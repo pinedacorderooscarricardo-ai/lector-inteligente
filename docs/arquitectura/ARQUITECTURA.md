@@ -1,6 +1,6 @@
 # Arquitectura de Lector Inteligente
 
-**Actualizado:** 2026-12-20
+**Actualizado:** 2026-12-24
 **Fuente de verdad:** los `.csproj` de la solución y los ADR de `docs/arquitectura/`.
 Este documento describe lo implementado, no lo deseado.
 
@@ -11,7 +11,7 @@ Este documento describe lo implementado, no lo deseado.
 | `Lector.Shared` | `net10.0` | Modelos y enums compartidos entre capas (voz, reproducción, documentos, errores), formateadores y `UserFacingErrors`. Solo BCL. |
 | `Lector.Core` | `net10.0` | Lógica pura: procesamiento de texto/números/símbolos/emojis, análisis de código, motores de reproducción y **contratos de aplicación** (`IVoiceCatalog`, `IPreferencesStore`, `IDocumentImportService`, `IVoiceProfileStore`). Referencia solo a Shared. |
 | `Lector.Presentation` | `net10.0` | Presentación MVVM: `MainViewModel` y coordinadores de presentación (`Coordination/`). Solo depende de contratos de Core y modelos de Shared; **sin paquetes ni tipos MAUI**. Portapapeles, selector de archivos y despacho de hilo entran por `IClipboardService`, `IFilePickerService` y `IUiDispatcher` (`Platform/`); los comandos usan un `ICommand` propio (`Input/ViewModelCommand`). |
-| `Lector.Infrastructure` | `net10.0` | Adaptadores: SQLite cifrado con SQLCipher (`LocalStore`), voces (`VoiceManager` con `VoiceEngineRegistry`, `VoiceVerificationService`, `VoiceCatalogReader` y `VoicePersistence`), documentos (TXT/DOCX/EPUB/RTF/PDF) y adaptadores de contratos. Implementa los contratos de Core. |
+| `Lector.Infrastructure` | `net10.0` | Adaptadores: SQLite cifrado con SQLCipher (fachada `LocalStore` y colaboradores internos en `Storage/Database`, `Storage/Security` y `Storage/Repositories`), voces (`VoiceManager` con `VoiceEngineRegistry`, `VoiceVerificationService`, `VoiceCatalogReader` y `VoicePersistence`), documentos (TXT/DOCX/EPUB/RTF/PDF) y adaptadores de contratos. Implementa los contratos de Core. |
 | `Lector.App` | `net10.0-android`, `net10.0-windows10.0.19041.0` | UI MAUI (Views), adaptadores nativos de voz/audio (`Speech/`, tras `#if ANDROID`/`#if WINDOWS`) y raíz de composición (`MauiProgram.cs`). |
 | `Lector.Cli` | `net10.0` (requiere Windows en ejecución: SAPI 5) | Consola offline: comandos y servicios sobre el núcleo, presentación de consola y motor SAPI. |
 | `tests/*` | `net10.0` (integración Windows: `net10.0-windows`) | Core, Infrastructure, CLI y presentación (ViewModel real sobre fakes), más integración (Core/Windows), soporte compartido y benchmarks; ver §10. |
@@ -222,3 +222,8 @@ contenido del usuario). Las raíces de composición (`MauiProgram`,
   organización completa está en `pruebas.md`.
 - **Sin cambios de capas** en las auditorías del motor de reproducción (2026-12-18) y de
   seguridad y robustez (2026-12-19/20): se mantienen las reglas del §3 y el grafo del §2.
+- **Almacén local (2026-12-24):** `LocalStore` conserva su contrato público, pero su
+  implementación se reparte en `Storage/Database` (conexión, esquema y copias),
+  `Storage/Security` (cifrado y testigo de clave) y `Storage/Repositories` (ajustes,
+  perfiles e historial). La secuencia de arranque y recuperación sigue en la fachada.
+  Ver ADR-0004 y `DATABASE.md` en la raíz del repositorio.

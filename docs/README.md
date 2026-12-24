@@ -13,12 +13,15 @@ contradice a un documento fechado, vale el vigente.
 | ¿Cómo se usa la aplicación? | [`guia-de-uso.md`](guia-de-uso.md) |
 | ¿Qué está hecho, compilado y verificado? | [`estado-de-etapas.md`](estado-de-etapas.md) (registro; la cifra vigente vive en el `README.md` raíz) |
 | ¿Dónde está un informe concreto? | [`informes/README.md`](informes/README.md) (índice de los informes fechados) |
-| ¿Qué se ha auditado y corregido en seguridad? | [`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md) |
-| ¿Cómo está organizado el código? | [`arquitectura/ARQUITECTURA.md`](arquitectura/ARQUITECTURA.md) |
-| ¿Cómo se organizan las pruebas y qué garantiza cada nivel? | [`arquitectura/pruebas.md`](arquitectura/pruebas.md) |
+| ¿Qué se ha auditado y corregido en seguridad? | [`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md) y política en [`../SECURITY.md`](../SECURITY.md) |
+| ¿Cómo está organizado el código? | [`../ARCHITECTURE.md`](../ARCHITECTURE.md) y [`arquitectura/ARQUITECTURA.md`](arquitectura/ARQUITECTURA.md) |
+| ¿Cómo se organizan las pruebas y qué garantiza cada nivel? | [`../TESTING.md`](../TESTING.md) y [`arquitectura/pruebas.md`](arquitectura/pruebas.md) |
+| ¿Cómo se publica y se verifica la distribución? | [`../RELEASE.md`](../RELEASE.md) |
+| ¿Cómo funciona y se protege la base local? | [`../DATABASE.md`](../DATABASE.md) |
+| ¿Qué cambió en cada versión? | [`../CHANGELOG.md`](../CHANGELOG.md) |
 | ¿Cómo funciona la consola? | [`arquitectura/cli.md`](arquitectura/cli.md) |
 | ¿Qué puede hacer el TTS en cada plataforma? | [`multiplataforma-voces.md`](multiplataforma-voces.md) |
-| ¿Qué decisiones arquitectónicas se tomaron y por qué? | [`arquitectura/ADR-0001`](arquitectura/ADR-0001-stack-y-arquitectura.md), [`ADR-0002`](arquitectura/ADR-0002-analisis-de-codigo.md), [`ADR-0003`](arquitectura/ADR-0003-sistema-de-audio.md) |
+| ¿Qué decisiones arquitectónicas se tomaron y por qué? | [`arquitectura/ADR-0001`](arquitectura/ADR-0001-stack-y-arquitectura.md), [`ADR-0002`](arquitectura/ADR-0002-analisis-de-codigo.md), [`ADR-0003`](arquitectura/ADR-0003-sistema-de-audio.md), [`ADR-0004`](arquitectura/ADR-0004-descomposicion-localstore.md) |
 
 ## 2. Convenciones
 

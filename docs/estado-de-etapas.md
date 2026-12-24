@@ -2,7 +2,8 @@
 
 **Convención:** los estados se actualizan solo con evidencia real de compilación/pruebas.
 Auditoría inicial: [`auditoria-tecnica-inicial.md`](auditoria-tecnica-inicial.md).
-Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
+Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md) y
+[ADR-0004](arquitectura/ADR-0004-descomposicion-localstore.md).
 
 > **Registro cronológico:** cada sección conserva las cifras de su fecha y las
 > antiguas son instantáneas históricas, no estado actual. Para las cifras vigentes
@@ -50,6 +51,10 @@ Decisiones nuevas: [ADR-0003](arquitectura/ADR-0003-sistema-de-audio.md).
 - [Cierre de pendientes internos (2026-12-21)](#cierre-de-pendientes-internos-2026-12-21)
 - [Setters SAPI bajo la compuerta (2026-12-21)](#setters-sapi-bajo-la-compuerta-2026-12-21)
 - [Contraste final de documentación y verificación (2026-12-21)](#contraste-final-de-documentación-y-verificación-2026-12-21)
+- [Corrección documental: SQLite cifrado y CVE-2025-6965 (2026-12-21)](#corrección-documental-sqlite-cifrado-y-cve-2025-6965-2026-12-21)
+- [Recuperación cuando la clave del almacén no coincide (2026-12-22)](#recuperación-cuando-la-clave-del-almacén-no-coincide-2026-12-22)
+- [Cierre de R-11: SQLite3MC 2.8.0 y SQLite 3.54.1 (2026-12-23)](#cierre-de-r-11-sqlite3mc-280-y-sqlite-3541-2026-12-23)
+- [Pendientes internos de fase 1 y descomposición de LocalStore (2026-12-24)](#pendientes-internos-de-fase-1-y-descomposición-de-localstore-2026-12-24)
 
 ## Evidencia base (2026-12-08)
 
@@ -384,7 +389,7 @@ Informe completo: [`informes/auditoria-motor-reproduccion-2026-12-18.md`](inform
 | `dotnet --version` | 10.0.404 |
 | `dotnet workload list` | **Sin cargas instaladas** (ni `maui`, ni `android`, ni JDK) |
 | `dotnet build src/Lector.Core/Lector.Core.csproj` (net10.0) | ✅ 0 errores, 0 advertencias |
-| `dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj` (net10.0) | ✅ 0 errores, 0 advertencias (sin NU1903 tras SQLite 10.0.15) |
+| `dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj` (net10.0) | ✅ 0 errores, 0 advertencias (sin NU1903 tras SQLite 10.0.15; entonces el motor era `e_sqlite3`; desde R-06 es SQLite 3.39.2, ver R-11) |
 | `dotnet test tests/Lector.Core.Tests` (net10.0) | ✅ **122/122** superados (segunda intervención) |
 | `dotnet test tests/Lector.Infrastructure.Tests` (net10.0) | ✅ **16/16** superados (segunda intervención) |
 | `dotnet build src/Lector.App -f net10.0-windows10.0.19041.0` | ⚠️ Bloqueado por descarga NuGet de `Microsoft.Windows.SDK.NET.Ref.10.0.19041.57` (`ResponseEnded`); MA002 corregido con `Microsoft.Maui.Controls` 10.0.110. |
@@ -404,7 +409,7 @@ Informe completo: [`informes/auditoria-motor-reproduccion-2026-12-18.md`](inform
 | 7. Analizador de código | ✅ Mejorado (PROMPT 04) | Lexer propio, parser estructural sobre tokens, detección con confianza/ambigüedad para 14 lenguajes, cadenas y comentarios indivisibles, modos natural/explicación/técnico, caché LRU y lectura asíncrona. Ver [`informes/analizador-inteligente-codigo.md`](informes/analizador-inteligente-codigo.md). |
 | 8. Importación de documentos | ✅ Implementado | TXT/código, DOCX y EPUB (ZIP+XML), RTF (parser propio) y PDF (streams FlateDecode, fuentes Type0 con `/ToUnicode` de uno o dos bytes y objetos comprimidos en `/ObjStm`); archivo original intacto. Se rechazan con mensaje explícito los PDF escaneados, cifrados o con Type0 sin un mapa Unicode utilizable. |
 | 9. Pruebas | ✅ Ampliadas | Audio, orden de fragmentos, pregeneración, pausa/reanudación, estados, símbolos por carácter, emojis, números, code analysis, documentos, SQLite, voz offline, perfiles, composición compartida y sesión de consola. **Las cifras de esta fila y de las siguientes (574, 441, 398, 362, 302, 122/16/138) son instantáneas históricas**: el conteo vigente se publica en `docs/informes/` y en los TRX de cada ejecución. |
-| 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); dependencia SQLite 10.0.15 elimina CVE-2025-6965/NU1903; contratos documentados; extractores separados; `.gitignore` excluye `bin/` y `obj/`; `scripts/empaquetar.ps1` los elimina antes de crear el zip (toda compilación posterior los regenera). |
+| 10. Limpieza y calidad | ✅ Completado | TFM alineado a net10.0 (LTS instalado); la actualización a SQLite 10.0.15 eliminó NU1903/CVE-2025-6965 cuando el motor era `e_sqlite3`; tras el cifrado en reposo el motor nativo pasó por SQLite 3.39.2 (R-11, cerrado el 2026-12-23 con SQLite3MC 2.8.0 y SQLite 3.54.1); contratos documentados; extractores separados; `.gitignore` excluye `bin/` y `obj/`; `scripts/empaquetar.ps1` los elimina antes de crear el zip (toda compilación posterior los regenera). |
 | 11. Validación final | ⚠️ Parcial | Núcleo, infraestructura y las suites unitarias ✅ en net10.0 (441 es la instantánea histórica de esta fase; el conteo vigente está en `docs/informes/`). `Lector.App` compila ✅ para Android y Windows con `-warnaserror`; pruebas de audio reales en dispositivo **pendientes**. |
 
 ## Condición de aceptación
@@ -619,7 +624,7 @@ Informe completo: [`informes/auditoria-integral-seguridad-2026-12-19.md`](inform
 | Audio | `PlaybackSession` descarta eventos tardíos de la sesión anterior; SAPI solo actualiza velocidad/volumen si el motor los aplica, tolera objetos liberados en callbacks y revalida el dispose tras la compuerta. |
 | Android | Reglas de extracción de datos (copia y transferencia), `fullBackupContent=false`, permiso `ACCESS_NETWORK_STATE` retirado, barrido de `lector-out-*` y de las copias del selector en caché. |
 | Persistencia | `PRAGMA secure_delete=ON` en cada conexión. |
-| SCA | ✅ 0 paquetes vulnerables en 9 proyectos (`--vulnerable --include-transitive`). |
+| SCA | ✅ 0 paquetes vulnerables en 9 proyectos (`--vulnerable --include-transitive`; solo metadatos NuGet: no cubre el SQLite 3.39.2 nativo, ver R-11). |
 | `dotnet test` Core / Infrastructure / CLI / App | ✅ **728 + 191 + 96 + 145 = 1160/1160** |
 | Integración Core (clase A) | ✅ 21/21 |
 | `Lector.App` Windows / Android `-warnaserror` | ✅ 0 errores, 0 advertencias (2026-12-19) |
@@ -715,6 +720,12 @@ real y evaluación perceptual (hardware y escucha humana).
   copias internas en claro, que se regeneran ya cifradas. Un testigo HMAC
   distingue una clave equivocada de una base corrupta: con clave equivocada no se
   pone nada en cuarentena.
+  - **Pendiente (R-11):** el bundle `SQLitePCLRaw.bundle_e_sqlcipher` 2.1.11 está
+    obsoleto («Legacy» en NuGet) y su binario nativo embebe SQLite 3.39.2, afectado
+    por CVE-2025-6965 (corregida en 3.50.2). El riesgo actual es bajo (consultas fijas
+    y parametrizadas) y R-06 sigue resuelto, pero la dependencia debe migrarse
+    (SQLCipher de Zetetic o SQLite3MC/SQLCipher desde fuente) y probarse con una base
+    existente. Ver [`informes/correccion-sqlite-cve-2025-6965-2026-12-21.md`](informes/correccion-sqlite-cve-2025-6965-2026-12-21.md).
 - **Selector de lenguaje de programación** en la app (Opciones avanzadas y
   Configuración): «Automático» deja decidir a la detección por contenido y por la
   extensión del documento importado; el resto fuerza el lenguaje en
@@ -820,4 +831,144 @@ Cierre documental de la jornada, sin cambios de comportamiento:
 
 Sigue pendiente solo lo que exige hardware o escucha humana: R-10 (validación en Android
 real; `adb devices` vacío y sin emulador instalado) y la evaluación perceptual.
+
+## Corrección documental: SQLite cifrado y CVE-2025-6965 (2026-12-21)
+
+Corrección de documentación, sin cambios de código ni de dependencias:
+
+- **R-11 (abierto):** el cifrado en reposo (R-06) usa
+  `SQLitePCLRaw.bundle_e_sqlcipher` 2.1.11; su binario nativo contiene SQLite
+  **3.39.2** (verificado en `e_sqlcipher.dll` win-x64 y `libe_sqlcipher.so` Android
+  arm64), anterior a 3.50.2 y afectado por **CVE-2025-6965**. El paquete está
+  obsoleto («Legacy» en NuGet; última versión 2.1.11, 2025-03-07) y sin
+  mantenimiento.
+- **Riesgo real bajo hoy:** todas las consultas son fijas y parametrizadas; la CVE
+  exige una consulta agregada malformada. Lo grave era que `SECURITY_AUDIT.md`
+  (F-08) y el informe del 2026-12-19 afirmaban que la CVE estaba corregida citando
+  `e_sqlite3` 3.53.3, que no es el motor distribuido.
+- **Corregido:** [`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md) (resumen, F-08,
+  sección del 2026-12-19 y sección final), informe
+  [`informes/auditoria-integral-seguridad-2026-12-19.md`](informes/auditoria-integral-seguridad-2026-12-19.md),
+  [`cambios-aplicados.md`](cambios-aplicados.md), esta sección, comentario de
+  `src/Lector.Infrastructure/Lector.Infrastructure.csproj`, `ADR-0001` e índice de
+  informes. Informe nuevo:
+  [`informes/correccion-sqlite-cve-2025-6965-2026-12-21.md`](informes/correccion-sqlite-cve-2025-6965-2026-12-21.md).
+- **Pendiente:** migrar a SQLCipher de Zetetic (NuGet oficial, de pago si se usan los
+  binarios comerciales) o compilar SQLite3MC o SQLCipher desde fuente con SQLite
+  ≥ 3.50.2, y probar la migración con una base existente en Windows y Android.
+- **Verificación:** inspección de cadenas de versión en los binarios nativos
+  (Windows x64 y Android arm64) y contraste con NVD y NuGet; sin cambios de código,
+  no se re-ejecutaron las suites.
+
+Queda pendiente R-10 (hardware/escucha humana) y ahora también R-11 (migración de la
+dependencia nativa); el resto de riesgos aceptados no cambia.
+
+## Recuperación cuando la clave del almacén no coincide (2026-12-22)
+
+Corrección del hallazgo de severidad alta «sin recuperación si la clave no coincide»: si se
+pierde o reemplaza la clave (`lector.key` en Windows, `SecureStorage` en Android), la app
+generaba otra en silencio y `LocalStore` lanzaba `InvalidDataException` en el constructor; la
+app fallaba en cada arranque sin manejador. Detalle completo:
+[`informes/recuperacion-clave-almacen-2026-12-22.md`](informes/recuperacion-clave-almacen-2026-12-22.md).
+
+| Área | Cambio |
+|---|---|
+| Excepción | `StorageKeyMismatchException` (Shared, deriva de `InvalidOperationException` porque `InvalidDataException` es sellado) y `UserFacingErrors` conserva su mensaje. |
+| Almacén | `LocalStore` la lanza al fallar el testigo de clave; sin testigo, solo aparta como corrupta si una copia se valida con la clave actual y, si no, informa clave no válida sin tocar archivos. |
+| Recuperación | `IStorageRecovery` (Core) y `LocalStoreRecovery` (Infrastructure) mueven base, `-wal`, `-shm`, `-journal`, `.keycheck` y copias `.bak-*` a `lector.db.keymismatch-<fecha>` sin borrar nada, con rollback si falla un movimiento. |
+| Pantalla | `StorageRecoveryViewModel` y `RecoveryPage`: explican el problema, apartan la base fuera del hilo de UI, muestran errores con reintento y permiten salir sin cambios. |
+| Arranque | `App` resuelve las preferencias de forma diferida, captura `StorageKeyMismatchException` en `CreateWindow` y, tras apartar, resuelve un almacén nuevo y sustituye la página de la ventana. `MauiProgram` registra el contrato y la implementación (la UI no referencia Infrastructure). |
+| Pruebas | +13 (5 de cuarentena/clave en Infrastructure, 7 del ViewModel en App, 1 de mensaje en Core); actualizada la prueba de clave equivocada al nuevo tipo de excepción. |
+
+| Comprobación | Resultado |
+|---|---|
+| `Lector.Core.Tests` | ✅ 762/762 (antes 761; +1) |
+| `Lector.Infrastructure.Tests` | ✅ 211/211 (antes 206; +5) |
+| `Lector.Cli.Tests` | ✅ 99/99 |
+| `Lector.App.Tests` | ✅ 155/155 (antes 148; +7) |
+| `Lector.Integration.Core` | ✅ 21/21 |
+| Total | ✅ **1248/1248** (antes 1235; +13, ninguna prueba eliminada) |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
+| `Lector.App` Windows Release `-warnaserror` | ✅ 0 errores, 0 advertencias (re-verificado el 2026-12-22) |
+| `Lector.App` Android Debug `-warnaserror` | ✅ 0 errores, 0 advertencias (re-verificado el 2026-12-22) |
+
+La pantalla de recuperación no se ha probado aún en un dispositivo o emulador Android real
+(sigue pendiente R-10); la compilación MAUI y las pruebas del ViewModel la cubren hasta ahí.
+R-10 y R-11 siguen abiertos y no cambian con esta corrección.
+
+## Arranque de la app Windows sin Windows App Runtime (2026-12-23)
+
+Primera ejecución real de la app de Windows en este equipo. Informe completo:
+[`informes/arranque-windows-2026-12-23.md`](informes/arranque-windows-2026-12-23.md).
+
+| Área | Resultado |
+|---|---|
+| Fallo previo | El proceso terminaba al arrancar (`0xE0434352`) por `COMException 0x80040154` en el `DeploymentManager` del Windows App SDK: el DDLM exige elevación o licencia de desarrollador aunque el runtime por usuario esté instalado. |
+| Cambio | `WindowsAppSDKSelfContained=true` para el TFM de Windows en `Lector.App.csproj`: el Windows App SDK viaja con la app y la publicación del instalador (ya autocontenida en .NET) queda autónoma. Android no cambia. |
+| Arranque tras el cambio | ✅ La ventana «Lector Inteligente» (1202×660) aparece y el proceso permanece vivo (antes moría al arrancar). |
+| Interfaz | ⚠️ El contenido MAUI no se pinta en este equipo: UI Automation solo ve la barra de título y la isla de contenido está vacía. Reproducido con una plantilla `dotnet new maui` oficial, así que es limitación del entorno: Windows 10 Enterprise LTSC build 17763, por debajo del mínimo declarado 10.0.19041.0. |
+| MAUI | La instrumentación temporal (revertida) mostró `WindowHandler`, `PageHandler` con `page.Parent=Window` y `Activated`: la app enlaza su página correctamente. |
+
+| Comprobación | Resultado |
+|---|---|
+| `Lector.App` Windows Debug `-warnaserror` | ✅ 0 errores, 0 advertencias |
+| `Lector.App` Android Debug `-warnaserror` (tras limpiar `bin/obj` con artefactos corruptos) | ✅ 0 errores, 0 advertencias |
+| Ejecución de la app (Debug) | ✅ Ventana abierta y proceso vivo |
+| Publicación del instalador (Release, autocontenida, sin `-r win-x64`) | ✅ Arranca sin `DOTNET_ROOT`; los 10 módulos del Windows App SDK se cargan desde la carpeta publicada |
+| `scripts/cobertura.ps1` | ✅ 12863/15024 líneas (85.6 %); la CLI es el módulo más bajo (71.2 %) |
+
+Sigue pendiente lo que exige hardware o un sistema soportado: validación en Android real y
+visual de Windows (R-10) y evaluación perceptual del audio.
+
+## Cierre de R-11: SQLite3MC 2.8.0 y SQLite 3.54.1 (2026-12-23)
+
+R-11 queda cerrado. Informe completo:
+[`informes/cierre-r11-sqlite3mc-2026-12-23.md`](informes/cierre-r11-sqlite3mc-2026-12-23.md).
+
+| Área | Resultado |
+|---|---|
+| Dependencia | `SQLite3MC.PCLRaw.bundle` 2.8.0 (`.lib`, `.provider` 2.8.0; `SQLitePCLRaw.core` 3.0.2) sustituye a `SQLitePCLRaw.bundle_e_sqlcipher` 2.1.11; sin `e_sqlcipher` en csproj ni lock |
+| Motor nativo | SQLite **3.54.1** en `sqlite3mc.dll` win-x64 y `libsqlite3mc.so` Android arm64/arm/x64/x86; posterior a 3.50.2 (CVE-2025-6965 corregida) |
+| Formato | SQLCipher 4 (`PRAGMA cipher = 'sqlcipher{legacy=4}'`, clave cruda de 32 bytes): las bases cifradas existentes se abren sin migración |
+| Guardas en CI | `NativeEngine_IsAtLeastTheVersionThatFixesCve2025_6965` y `EncryptedStore_UsesSqlCipherFourFormat` en `EncryptedStoreTests` |
+| Documentación | `SECURITY_AUDIT.md`, `README.md`, `ADR-0001`, `cambios-aplicados.md`, índice de informes y este registro; los informes del 2026-12-21 y 2026-12-22 quedan intactos como históricos |
+
+| Comprobación (2026-12-23/24) | Resultado |
+|---|---|
+| `scripts/verificar.ps1` (restauración bloqueada de 14 proyectos, compilaciones `-warnaserror`, 6 suites, cargas y guards) | ✅ completo; la primera pasada se interrumpió por un reinicio del entorno y se completó tras limpiar `bin/obj` con bytes NUL en `tests/Lector.Integration.Support` |
+| `Lector.Core.Tests` | ✅ 762/762 |
+| `Lector.Infrastructure.Tests` | ✅ **213/213** (antes 211; +2 guardas de R-11) |
+| `Lector.Cli.Tests` | ✅ 99/99 |
+| `Lector.App.Tests` | ✅ 155/155 |
+| `Lector.Integration.Core` (clase A) | ✅ 21/21 |
+| Total | ✅ **1250/1250** (antes 1248; +2, ninguna eliminada) |
+| `Lector.Integration.Windows` (clase B) | ✅ 22/22 |
+| `Lector.App` Windows / Android Debug `-warnaserror` | ✅ 0 errores, 0 advertencias |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
+
+R-11 deja de estar abierto. Sigue pendiente solo lo que exige hardware o escucha humana:
+R-10 (validación en Android real y visual de Windows) y la evaluación perceptual del audio.
+
+## Pendientes internos de fase 1 y descomposición de LocalStore (2026-12-24)
+
+| Área | Cambio |
+|---|---|
+| Seguridad de clave | `LocalStore` lanza `StorageKeyMismatchException` sin mover archivos; `IStorageRecovery` y `LocalStoreRecovery` apartan base, `-wal`, `-shm`, diario, testigo y copias a `lector.db.keymismatch-<fecha>`; `RecoveryPage` y `StorageRecoveryViewModel` ofrecen apartar o salir sin cambios. |
+| Motor nativo | `SQLite3MC.PCLRaw.bundle` 2.8.0 con SQLite 3.54.1 y formato SQLCipher 4; guardas de regresión en `EncryptedStoreTests`. |
+| Windows y distribución | `WindowsAppSDKSelfContained=true`; `MinVersion=10.0.19041` en el instalador (alineado con la app); `scripts/publicar-windows.ps1` (publicación, Inno Setup opcional, firma Authenticode opcional y huella SHA-256); `scripts/comprobar-vulnerabilidades.ps1` integrado en CI y en `verificar.ps1`. |
+| Arquitectura | `LocalStore` pasa de ~880 a 218 líneas y delega en colaboradores internos `Database/`, `Security/` y `Repositories/` sin cambiar su contrato público ni sus constantes (ADR-0004). |
+| Documentación | Nuevos `ARCHITECTURE.md`, `SECURITY.md`, `TESTING.md`, `RELEASE.md`, `DATABASE.md`, `CHANGELOG.md` y ADR-0004; informes fechados de recuperación, R-11 y arranque Windows; índices actualizados. |
+
+| Comprobación (2026-12-24) | Resultado |
+|---|---|
+| `Lector.Infrastructure.Tests` | ✅ 213/213 (incluye cifrado, recuperación y concurrencia tras dividir `LocalStore`) |
+| `Lector.App.Tests` | ✅ 155/155 (tras limpiar `bin/obj` con artefactos NUL) |
+| `Lector.Cli.Tests` | ✅ 99/99 (tras limpiar `bin/obj` con `xunit.runner.json` corrupto) |
+| `dotnet build src/Lector.Cli` | ✅ 0 errores, 0 advertencias (`-warnaserror`) |
+| `scripts/comprobar-vulnerabilidades.ps1` | ✅ 14 proyectos sin vulnerabilidades NuGet conocidas |
+| `scripts/comprobar-capas.ps1` | ✅ EXIT=0 |
+
+Sin cambios en los límites de hardware: R-10 (Android real y validación visual de
+Windows; este host es build 17763, inferior al mínimo 19041), evaluación perceptual
+del audio e instalador Inno (`ISCC.exe` no está instalado en este entorno).
 

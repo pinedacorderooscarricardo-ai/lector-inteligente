@@ -75,19 +75,19 @@ $env:PATH = "$env:LOCALAPPDATA\Microsoft\dotnet;$env:PATH"
 
 dotnet --version                 # 10.0.404 (verificado); TFM objetivo: net10.0
 dotnet restore src/Lector.Presentation/Lector.Presentation.csproj --locked-mode  # ✅ lock sin paquetes MAUI
-dotnet build src/Lector.Core/Lector.Core.csproj          # ✅ verificado 2026-12-15
-dotnet build src/Lector.Presentation/Lector.Presentation.csproj      # ✅ verificado 2026-12-15 (0 paquetes, sin MAUI)
-dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verificado 2026-12-15
-dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado 2026-12-15
-dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado 2026-12-16
-dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Release -warnaserror # ✅ verificado 2026-12-20 (XamlC incluido)
-dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 761/761
-dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 206/206
+dotnet build src/Lector.Core/Lector.Core.csproj          # ✅ verificado 2026-12-23
+dotnet build src/Lector.Presentation/Lector.Presentation.csproj      # ✅ verificado 2026-12-23 (0 paquetes, sin MAUI)
+dotnet build src/Lector.Infrastructure/Lector.Infrastructure.csproj  # ✅ verificado 2026-12-23 (SQLite3MC 2.8.0, SQLite 3.54.1)
+dotnet build src/Lector.Cli/Lector.Cli.csproj                       # ✅ verificado 2026-12-23
+dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Debug -warnaserror             # ✅ verificado 2026-12-23
+dotnet build src/Lector.App/Lector.App.csproj -f net10.0-windows10.0.19041.0 -c Release -warnaserror # ✅ verificado 2026-12-22 (XamlC incluido); Debug re-verificado 2026-12-23
+dotnet test tests/Lector.Core.Tests/Lector.Core.Tests.csproj         # ✅ 762/762
+dotnet test tests/Lector.Infrastructure.Tests/Lector.Infrastructure.Tests.csproj  # ✅ 213/213 (incluye guardas de R-11: SQLite 3.54.1 y formato SQLCipher 4)
 dotnet test tests/Lector.Cli.Tests/Lector.Cli.Tests.csproj          # ✅ 99/99 (refactor de la CLI 2026-12-17; revisión profunda 2026-12-21)
-dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 148/148
+dotnet test tests/Lector.App.Tests/Lector.App.Tests.csproj          # ✅ 155/155
 dotnet test tests/Lector.Integration.Core/Lector.Integration.Core.csproj  # ✅ 21/21
-# Total: 1235 (2026-12-21, re-ejecutado en esta máquina) = 761 + 206 + 99 + 148 + 21, sin eliminar ninguna
-# prueba previa. Las cifras anteriores (1042, 1160, 1217…) quedan como histórico en
+# Total: 1250 (2026-12-23, re-ejecutado en esta máquina) = 762 + 213 + 99 + 155 + 21, sin eliminar ninguna
+# prueba previa. Las cifras anteriores (1042, 1160, 1217, 1248…) quedan como histórico en
 # docs/informes/; la organización vigente de las pruebas está en docs/arquitectura/pruebas.md.
 ```
 
@@ -105,7 +105,11 @@ Las instrucciones de instalación del entorno están en
 ## Contribuir
 
 Las convenciones de entorno, pruebas, documentación, commits y seguridad para
-aportar cambios están en [`CONTRIBUTING.md`](CONTRIBUTING.md).
+aportar cambios están en [`CONTRIBUTING.md`](CONTRIBUTING.md). Los documentos de
+referencia rápidos son [`ARCHITECTURE.md`](ARCHITECTURE.md),
+[`SECURITY.md`](SECURITY.md), [`TESTING.md`](TESTING.md),
+[`DATABASE.md`](DATABASE.md), [`RELEASE.md`](RELEASE.md) y
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## Uso rápido
 
@@ -117,7 +121,7 @@ lectura, voces, perfiles e historial) está en
 
 | Plataforma | Para compilar | Para ejecutar |
 |---|---|---|
-| Windows (app y consola) | .NET SDK 10 (LTS) y workload `maui-windows` | Consola: SAPI 5. App *unpackaged*: Windows App Runtime 1.8 y `DOTNET_ROOT` (ver limitaciones) |
+| Windows (app y consola) | .NET SDK 10 (LTS) y workload `maui-windows` | Consola: SAPI 5. App: el Windows App SDK viaja con la app (autocontenido); el build de desarrollo necesita `DOTNET_ROOT` (ver limitaciones) |
 | Android | workload `maui-android`, JDK 17 y Android SDK 36 | Dispositivo o emulador (validación pendiente) |
 | Núcleo y pruebas | .NET SDK 10 | — |
 
@@ -144,9 +148,11 @@ y `--lenguaje`/`--language`. El detalle está en
 
 Compílala con el comando de la sección anterior; el ejecutable queda en
 `src/Lector.App/bin/<configuración>/net10.0-windows10.0.19041.0/win-x64/Lector.App.exe`.
-Es *unpackaged*: para ejecutarlo hacen falta el Windows App Runtime 1.8 y `DOTNET_ROOT`
-apuntando al SDK instalado en el perfil. El instalador de Inno Setup está en
-`installer/LectorInteligente.iss`.
+Es *unpackaged*: desde el 2026-12-23 el proyecto incluye el Windows App SDK en la
+salida (`WindowsAppSDKSelfContained`), así que no hace falta instalar el Windows App
+Runtime; `DOTNET_ROOT` solo es necesario para el build de desarrollo, que no es
+autocontenido en .NET (la publicación del instalador sí: `--self-contained true`).
+El instalador de Inno Setup está en `installer/LectorInteligente.iss`.
 
 ### Aplicación de Android
 
@@ -177,9 +183,13 @@ Las pruebas de audio real siguen pendientes por falta de dispositivo autorizado.
   [`sistema-voces-implementacion.md`](docs/informes/sistema-voces-implementacion.md).
 - La continuidad se ha mejorado con pregeneración y un reproductor persistente, pero los
   silencios reales entre fragmentos no se han medido: requiere prueba en dispositivo.
-- El ejecutable Windows se genera *unpackaged*: para ejecutarlo hacen falta el
-  Windows App Runtime 1.8 y `DOTNET_ROOT` apuntando al SDK instalado en el perfil.
-  Son requisitos de ejecución, no de compilación.
+- El ejecutable Windows se genera *unpackaged* y lleva el Windows App SDK embebido
+  (no exige el Windows App Runtime instalado). El build de desarrollo, no
+  autocontenido en .NET, necesita `DOTNET_ROOT`. En este equipo (Windows build
+  17763, por debajo del mínimo declarado 10.0.19041.0) la ventana abre pero el
+  contenido MAUI no se pinta; se reprodujo con una plantilla MAUI oficial, así que
+  es una limitación del entorno, no de la app (ver
+  [`docs/informes/arranque-windows-2026-12-23.md`](docs/informes/arranque-windows-2026-12-23.md)).
 
 El detalle de la auditoría vigente y sus correcciones está en
 [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md); el de la refactorización de deuda técnica

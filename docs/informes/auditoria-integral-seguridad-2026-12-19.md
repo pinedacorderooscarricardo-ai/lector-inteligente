@@ -9,6 +9,13 @@ determinista sobre entradas no confiables.
 **Entorno:** .NET SDK 10.0.404, TFM `net10.0`, workloads MAUI 10.0.110, Windows x64.
 **Estado:** auditoría ejecutada y correcciones aplicadas con pruebas de regresión.
 
+> **Corrección posterior (2026-12-21):** la sección 7 daba por corregida CVE-2025-6965
+> citando `e_sqlite3` 3.53.3. El proyecto cifra con `SQLitePCLRaw.bundle_e_sqlcipher`
+> 2.1.11, cuyo binario nativo contiene SQLite 3.39.2, afectado por esa CVE.
+> `dotnet list package --vulnerable` no inspecciona el binario nativo. Ver
+> [`../../SECURITY_AUDIT.md`](../../SECURITY_AUDIT.md) (R-11) y el informe
+> [`correccion-sqlite-cve-2025-6965-2026-12-21.md`](correccion-sqlite-cve-2025-6965-2026-12-21.md).
+
 ---
 
 ## 1. Resumen ejecutivo
@@ -167,8 +174,9 @@ Reparación del árbol de trabajo:
 
 `dotnet list package --vulnerable --include-transitive` sobre Shared, Core,
 Infrastructure, Presentation, CLI y las cuatro suites unitarias: **sin paquetes
-vulnerables**. Versiones principales: `Microsoft.Data.Sqlite 10.0.15` (SQLite con
-CVE-2025-6965 corregida según la auditoría previa), `System.Speech 10.0.15` (ya actualizado
+vulnerables**. Versiones principales: `Microsoft.Data.Sqlite 10.0.15` (la nota original
+decía «SQLite con CVE-2025-6965 corregida»; **era falsa** para el motor cifrado realmente
+usado, ver corrección del 2026-12-21), `System.Speech 10.0.15` (ya actualizado
 desde la recomendación anterior), `Microsoft.Maui.Controls 10.0.110`. No se actualizó
 ningún paquete en esta pasada: no había motivo de seguridad.
 
@@ -195,7 +203,7 @@ incorrectas y se documentan en el propio código.
 | `dotnet test Lector.App.Tests` | ❌ `assets.json` con NUL (E-04) | ✅ 145/145 |
 | Total suites unitarias | 0 ejecutables | ✅ **1160/1160** |
 | `scripts/comprobar-capas.ps1` | — | ✅ EXIT=0 (UI, presentación, CLI y grafo) |
-| SCA (`--vulnerable`) | — | ✅ 0 paquetes vulnerables |
+| SCA (`--vulnerable`) | — | ✅ 0 paquetes vulnerables (solo metadatos NuGet; no cubre el SQLite nativo, ver R-11) |
 | `Lector.App` Windows `-warnaserror` | — | ✅ 0 errores, 0 advertencias (2026-12-19) |
 | `Lector.App` Android `-warnaserror` | — | ✅ 0 errores, 0 advertencias (2026-12-19) |
 
@@ -216,11 +224,12 @@ sin hardware para verificarlos):
 | R-08 | CLI: timeout fijo de 30 min por lectura; heurística de voz «Online»; rangos numéricos duplicados en mensajes; valor `fallback` muerto en el parser. | INFO | Decisiones de diseño o mantenibilidad sin impacto de seguridad demostrado. |
 | R-09 | Acciones de CI referenciadas por etiqueta (`@v4`), no por SHA. | INFO | Recomendación de cadena de suministro; no se cambió para no alterar el CI sin ejecutarlo. |
 | R-10 | Validación en dispositivo real (Android) y evaluación perceptual del audio. | INFO | Sin dispositivo/emulador; limitación ya conocida y declarada. |
+| R-11 | Motor SQLite 3.39.2 en `SQLitePCLRaw.bundle_e_sqlcipher` 2.1.11 (Windows y Android), afectado por CVE-2025-6965. | ALTA documental; riesgo real bajo (consultas fijas y parametrizadas). | Descubierto y documentado el 2026-12-21: la auditoría lo daba por corregido. Documentación corregida; migración a SQLCipher de Zetetic o SQLite3MC/SQLCipher desde fuente pendiente. |
 
 ## 11. Comparación antes/después
 
 - **Antes:** el árbol no permitía compilar ni ejecutar ninguna suite de pruebas (XML inválido, error de compilación, artefactos y locks a cero); el parser RTF caía con un RTF diminuto; la CLI podía bloquearse, sobrescribir el documento de origen y salir con éxito ante errores; Android retenía copias de documentos y podía transferir datos entre dispositivos.
-- **Después:** 1160/1160 pruebas en verde, guardas de capas correctas, 0 dependencias vulnerables, compilación MAUI de Windows y Android con 0 advertencias, y las rutas de entrada hostiles cubiertas por fuzz determinista.
+- **Después:** 1160/1160 pruebas en verde, guardas de capas correctas, 0 dependencias vulnerables según NuGet (no cubre el SQLite 3.39.2 embebido en el binario nativo; ver R-11), compilación MAUI de Windows y Android con 0 advertencias, y las rutas de entrada hostiles cubiertas por fuzz determinista.
 - Hallazgos corregidos: **17 de producto** (2 ALTA, 8 MEDIA, 7 BAJA) + **4 de entorno**.
 - Hallazgos documentados: 10 (1 MEDIA acotada, 3 BAJA, 6 INFO/limitaciones).
 

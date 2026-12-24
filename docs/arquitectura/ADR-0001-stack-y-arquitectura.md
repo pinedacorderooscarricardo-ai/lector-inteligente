@@ -91,12 +91,18 @@ Notas posteriores que no cambian la decisión original (el documento vigente es
 
 ## Actualización (2026-12-21)
 
-- **Almacén cifrado en reposo (R-06):** `LocalStore` usa SQLCipher
-  (`SQLitePCLRaw.bundle_e_sqlcipher`) y la clave de 32 bytes se guarda protegida, nunca
-  en claro: DPAPI del usuario en Windows (app y consola) y Keystore del sistema en
-  Android vía `SecureStorage`. Base, WAL y copias de seguridad quedan cifrados.
-  El resumen vigente está en [`../../SECURITY_AUDIT.md`](../../SECURITY_AUDIT.md) y el
-  registro en [`../estado-de-etapas.md`](../estado-de-etapas.md).
+- **Almacén cifrado en reposo (R-06):** `LocalStore` usa cifrado SQLCipher 4
+  (`SQLite3MC.PCLRaw.bundle` 2.8.0, con SQLite 3.54.1) y la clave de 32 bytes se
+  guarda protegida, nunca en claro: DPAPI del usuario en Windows (app y consola) y
+  Keystore del sistema en Android vía `SecureStorage`. Base, WAL y copias de
+  seguridad quedan cifrados.
+  **R-11 cerrado (2026-12-23):** se sustituyó `SQLitePCLRaw.bundle_e_sqlcipher`
+  2.1.11 (SQLite 3.39.2, afectado por CVE-2025-6965) por `SQLite3MC.PCLRaw.bundle`
+  2.8.0, que embebe SQLite 3.54.1 y mantiene el formato SQLCipher 4 de las bases
+  existentes. El resumen vigente está en
+  [`../../SECURITY_AUDIT.md`](../../SECURITY_AUDIT.md), el registro en
+  [`../estado-de-etapas.md`](../estado-de-etapas.md) y el detalle en
+  [`../informes/cierre-r11-sqlite3mc-2026-12-23.md`](../informes/cierre-r11-sqlite3mc-2026-12-23.md).
 - **Compilación MAUI verificada:** `Lector.App` compila para Windows y Android con
   `-warnaserror` (0 errores, 0 advertencias). La nota de la decisión original sobre
   workloads pendientes describe el entorno del 2026-11-21; la ejecución en

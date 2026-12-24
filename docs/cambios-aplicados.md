@@ -83,7 +83,7 @@ modular y se mejoraron las implementaciones existentes.
 
 - `Directory.Build.props`, `Lector.App.csproj`: TFM `net10.0` / `net10.0-android` /
   `net10.0-windows10.0.19041.0`.
-- `Lector.Infrastructure.csproj`: `Microsoft.Data.Sqlite` 10.0.15 (elimina NU1903/CVE-2025-6965).
+- `Lector.Infrastructure.csproj`: `Microsoft.Data.Sqlite` 10.0.15 (eliminó NU1903/CVE-2025-6965 cuando el motor era `e_sqlite3`). **Corrección (2026-12-21):** desde el cifrado en reposo se usaba `SQLitePCLRaw.bundle_e_sqlcipher` 2.1.11, cuyo `e_sqlcipher` embebe SQLite 3.39.2, afectado por CVE-2025-6965 (R-11). **Cierre (2026-12-23):** se sustituyó por `SQLite3MC.PCLRaw.bundle` 2.8.0 (SQLite 3.54.1), manteniendo el formato SQLCipher 4; ver [`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md) y el [informe de cierre](../informes/cierre-r11-sqlite3mc-2026-12-23.md).
 - `scripts/verificar.ps1`: incluye infraestructura y `workload list`.
 - README, ADR-0001 y `estado-de-etapas.md`: actualizados con evidencia real.
 - Eliminación de `bin/`/`obj/` del paquete fuente.
