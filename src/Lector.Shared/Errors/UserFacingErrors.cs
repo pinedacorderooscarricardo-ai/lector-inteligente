@@ -44,6 +44,9 @@ public static class UserFacingErrors
             // El mensaje explica qué hacer (detener la lectura); es estable y
             // forma parte del contrato con la interfaz y la consola.
             SpeechEngineBusyException busy => busy.Message,
+            // La pantalla de recuperación del almacén necesita distinguir este
+            // caso de un fallo interno; el mensaje es estable y accionable.
+            StorageKeyMismatchException mismatch => mismatch.Message,
             InvalidOperationException => "La operación no se pudo completar.",
             _ => "Se produjo un error inesperado."
         };

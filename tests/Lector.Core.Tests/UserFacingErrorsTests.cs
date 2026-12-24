@@ -35,6 +35,15 @@ public class UserFacingErrorsTests
     }
 
     [Fact]
+    public void KeepsStorageKeyMismatchMessage()
+    {
+        var ex = new StorageKeyMismatchException();
+
+        Assert.IsAssignableFrom<InvalidOperationException>(ex);
+        Assert.Equal(StorageKeyMismatchException.DefaultMessage, UserFacingErrors.Describe(ex));
+    }
+
+    [Fact]
     public void KeepsUserFacingVoiceErrorsThrownAsNotSupported()
     {
         const string message = "La voz 'remote' no está instalada en este dispositivo.";

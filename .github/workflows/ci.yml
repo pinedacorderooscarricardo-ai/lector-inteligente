@@ -65,6 +65,10 @@ jobs:
             dotnet restore $project --locked-mode
           }
 
+      - name: Vulnerabilidades NuGet (directas y transitivas)
+        shell: pwsh
+        run: ./scripts/comprobar-vulnerabilidades.ps1
+
       - name: Compilación net10.0 (-warnaserror)
         shell: pwsh
         run: |

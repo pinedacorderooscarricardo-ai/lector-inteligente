@@ -2,6 +2,7 @@ using System.Text;
 using Lector.Core.Abstractions;
 using Lector.Infrastructure.Adapters;
 using Lector.Infrastructure.Storage;
+using Lector.Shared.Errors;
 using Lector.Shared.Models;
 using Xunit;
 
@@ -50,13 +51,15 @@ public class EncryptedStoreTests
             store.SetSetting("clave", "valor");
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
 
-        var error = Assert.Throws<InvalidDataException>(() =>
+        var error = Assert.Throws<StorageKeyMismatchException>(() =>
             new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(Key(2))));
 
+        Assert.IsAssignableFrom<InvalidOperationException>(error);
         Assert.Contains("clave", error.Message, StringComparison.OrdinalIgnoreCase);
         // Nunca se aparta una base válida por una clave equivocada.
         Assert.True(File.Exists(db.DatabasePath));
         Assert.Empty(Directory.GetFiles(db.DirectoryPath, "*.corrupt-*"));
+        Assert.Empty(Directory.GetDirectories(db.DirectoryPath, "*.keymismatch-*"));
     }
 
     [Fact]
@@ -135,6 +138,154 @@ public class EncryptedStoreTests
         Assert.DoesNotContain(Convert.ToHexString(first), Convert.ToHexString(stored));
     }
 
+    [Fact]
+    public void Quarantine_MovesDatabaseKeyCheckAndBackupsWithoutDeletingThem()
+    {
+        using var db = new TempDatabase();
+        var oldKey = Key(5);
+        using (var store = new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(oldKey)))
+            store.SetSetting("clave", "valor");
+        // Segunda apertura: copia diaria cifrada con el dato dentro.
+        using (new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(oldKey))) { }
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        File.WriteAllText(db.DatabasePath + "-wal", "wal");
+        File.WriteAllText(db.DatabasePath + "-shm", "shm");
+
+        var folder = new LocalStoreRecovery(db.DatabasePath).QuarantineUnreadableStore();
+
+        Assert.StartsWith("lector.db.keymismatch-", Path.GetFileName(folder), StringComparison.Ordinal);
+        Assert.Equal(Path.GetFullPath(db.DirectoryPath), Path.GetDirectoryName(folder));
+        Assert.True(File.Exists(Path.Combine(folder, "lector.db")));
+        Assert.True(File.Exists(Path.Combine(folder, "lector.db.keycheck")));
+        Assert.True(File.Exists(Path.Combine(folder, "lector.db-wal")));
+        Assert.True(File.Exists(Path.Combine(folder, "lector.db-shm")));
+        Assert.NotEmpty(Directory.GetFiles(folder, "lector.db.bak-*"));
+        // Nada quedó en la ubicación original: el siguiente arranque crea un almacén nuevo.
+        Assert.False(File.Exists(db.DatabasePath));
+        Assert.False(File.Exists(db.DatabasePath + ".keycheck"));
+        Assert.Empty(db.Backups());
+        Assert.Empty(Directory.GetFiles(db.DirectoryPath, "*.db-wal"));
+        Assert.Empty(Directory.GetFiles(db.DirectoryPath, "*.db-shm"));
+
+        // Empezar de cero con la clave nueva funciona y no ve los datos antiguos.
+        using var fresh = new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(Key(6)));
+        Assert.Null(fresh.GetSetting<string>("clave"));
+
+        // Los datos apartados siguen intactos y se pueden abrir con la clave antigua.
+        using var preserved = new LocalStore(Path.Combine(folder, "lector.db"),
+            keyProvider: new FixedKeyProvider(oldKey));
+        Assert.Equal("valor", preserved.GetSetting<string>("clave"));
+    }
+
+    [Fact]
+    public void Quarantine_WithoutStoreFiles_ReturnsEmpty()
+    {
+        using var db = new TempDatabase();
+
+        var folder = new LocalStoreRecovery(db.DatabasePath).QuarantineUnreadableStore();
+
+        Assert.Equal(string.Empty, folder);
+        Assert.Empty(Directory.GetFileSystemEntries(db.DirectoryPath));
+    }
+
+    [Fact]
+    public void Quarantine_WhenAFileCannotBeMoved_KeepsTheStoreInPlace()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var db = new TempDatabase();
+        var key = Key(7);
+        using (var store = new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(key)))
+            store.SetSetting("clave", "valor");
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+        // Un proceso con el archivo abierto sin compartir borrado impide renombrarlo.
+        using (new FileStream(db.DatabasePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.Throws<IOException>(() =>
+                new LocalStoreRecovery(db.DatabasePath).QuarantineUnreadableStore());
+        }
+
+        Assert.True(File.Exists(db.DatabasePath));
+        Assert.True(File.Exists(db.DatabasePath + ".keycheck"));
+        Assert.Empty(Directory.GetDirectories(db.DirectoryPath, "*.keymismatch-*"));
+        // El almacén original sigue siendo utilizable con su clave.
+        using var reopened = new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(key));
+        Assert.Equal("valor", reopened.GetSetting<string>("clave"));
+    }
+
+    [Fact]
+    public void EncryptedStore_WithoutKeyCheckAndWrongKey_ReportsKeyMismatchAndKeepsFiles()
+    {
+        using var db = new TempDatabase();
+        using (var store = new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(Key(8))))
+            store.SetSetting("clave", "valor");
+        using (new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(Key(8)))) { }
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        // Se perdió el testigo de clave (o se copió la base sin él).
+        File.Delete(db.DatabasePath + ".keycheck");
+        var backupsBefore = db.Backups();
+        Assert.NotEmpty(backupsBefore);
+
+        var error = Assert.Throws<StorageKeyMismatchException>(() =>
+            new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(Key(9))));
+
+        Assert.NotNull(error.InnerException);
+        Assert.True(File.Exists(db.DatabasePath));
+        Assert.Equal(backupsBefore.Length, db.Backups().Length);
+        Assert.Empty(Directory.GetDirectories(db.DirectoryPath, "*.keymismatch-*"));
+        Assert.Empty(Directory.GetFiles(db.DirectoryPath, "*.corrupt-*"));
+    }
+
+    [Fact]
+    public void EncryptedStore_WithoutKeyCheckAndCorruptDatabase_RestoresValidBackupAndRewritesKeyCheck()
+    {
+        using var db = new TempDatabase();
+        var key = Key(10);
+        using (var store = new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(key)))
+            store.SetSetting("clave", "valor");
+        using (new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(key))) { }
+        Assert.NotEmpty(db.Backups());
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        File.Delete(db.DatabasePath + ".keycheck");
+        File.WriteAllBytes(db.DatabasePath, Enumerable.Repeat((byte)0x7F, 4096).ToArray());
+
+        using var recovered = new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(key));
+
+        Assert.Equal("valor", recovered.GetSetting<string>("clave"));
+        Assert.True(File.Exists(db.DatabasePath + ".keycheck"));
+        Assert.NotEmpty(Directory.GetFiles(db.DirectoryPath, "*.corrupt-*"));
+    }
+
+    [Fact]
+    public void NativeEngine_IsAtLeastTheVersionThatFixesCve2025_6965()
+    {
+        using var db = new TempDatabase();
+        var key = Key(11);
+        using (new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(key))) { }
+
+        var version = ReadScalar(db.DatabasePath, key, "SELECT sqlite_version();");
+
+        Assert.True(Version.Parse(version) >= new Version(3, 50, 2),
+            $"El motor nativo embebido es SQLite {version}, anterior a 3.50.2 (CVE-2025-6965).");
+    }
+
+    [Fact]
+    public void EncryptedStore_UsesSqlCipherFourFormat()
+    {
+        using var db = new TempDatabase();
+        var key = Key(12);
+        using (var store = new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(key)))
+            store.SetSetting("clave", "valor");
+
+        // El formato debe seguir siendo SQLCipher 4: si el proveedor cambia de
+        // esquema por defecto, las bases existentes dejarían de abrirse y la
+        // versión anterior de la aplicación no podría leer las nuevas.
+        Assert.Equal("sqlcipher", ReadScalar(db.DatabasePath, key, "SELECT sqlite3mc_config('cipher');"));
+        Assert.Equal("4", ReadScalar(db.DatabasePath, key, "PRAGMA legacy;"));
+    }
+
     // --- Utilidades de prueba -------------------------------------------------
 
     private static byte[] Key(byte seed) =>
@@ -149,18 +300,22 @@ public class EncryptedStoreTests
                header.SequenceEqual("SQLite format 3\0"u8);
     }
 
-    private static int ReadUserVersion(string path, byte[] key)
+    private static int ReadUserVersion(string path, byte[] key) =>
+        Convert.ToInt32(ReadScalar(path, key, "PRAGMA user_version;"), System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string ReadScalar(string path, byte[] key, string sql)
     {
         using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}");
         connection.Open();
         using (var keyCommand = connection.CreateCommand())
         {
-            keyCommand.CommandText = $"PRAGMA key = \"x'{Convert.ToHexString(key)}'\";";
+            keyCommand.CommandText =
+                $"PRAGMA cipher = 'sqlcipher{{legacy=4}}'; PRAGMA key = \"x'{Convert.ToHexString(key)}'\";";
             keyCommand.ExecuteNonQuery();
         }
         using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA user_version;";
-        return Convert.ToInt32(command.ExecuteScalar());
+        command.CommandText = sql;
+        return command.ExecuteScalar()?.ToString() ?? string.Empty;
     }
 
     private sealed class FixedKeyProvider : IStorageKeyProvider

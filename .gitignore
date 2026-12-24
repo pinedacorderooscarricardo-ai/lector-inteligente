@@ -11,6 +11,9 @@ TestResults/
 tests/artifacts/
 # Logs de compilación/empaquetado del instalador (se regeneran en cada build).
 installer/*.log
+# Artefactos locales de scripts/publicar-windows.ps1.
+LectorInteligente_Setup.exe
+LectorInteligente_Setup.exe.sha256
 *.apk
 *.aab
 *.msix

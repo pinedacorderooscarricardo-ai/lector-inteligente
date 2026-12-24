@@ -4,12 +4,16 @@
     <AssemblyName>Lector.Infrastructure</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <!-- 10.0.15 corrige la dependencia vulnerable de SQLitePCLRaw (CVE-2025-6965).
-         Se usa el paquete .Core porque el proveedor nativo lo aporta SQLCipher
-         (cifrado en reposo) en lugar de e_sqlite3: dos bundles en el mismo
-         proceso fijarían dos proveedores incompatibles. -->
+    <!-- Microsoft.Data.Sqlite.Core 10.0.15 no aporta motor nativo: el proveedor lo
+         pone SQLite3MC (cifrado en reposo) en lugar de e_sqlite3; dos bundles en el
+         mismo proceso fijarían dos proveedores incompatibles.
+         R-11 (cerrado 2026-12-22): SQLitePCLRaw.bundle_e_sqlcipher 2.1.11 estaba
+         obsoleto y embebía SQLite 3.39.2, afectado por CVE-2025-6965 (corregida en
+         3.50.2). SQLite3MC.PCLRaw.bundle 2.8.0 está mantenido y embebe SQLite
+         3.54.1. La base conserva el formato SQLCipher 4 (misma clave y cabecera),
+         así que las bases existentes se abren sin migración de datos. -->
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.15" />
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlcipher" Version="2.1.11" />
+    <PackageReference Include="SQLite3MC.PCLRaw.bundle" Version="2.8.0" />
     <!-- DPAPI es la protección de la clave del almacén en Windows (no está en el framework compartido). -->
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
   </ItemGroup>

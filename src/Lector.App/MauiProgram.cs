@@ -68,18 +68,34 @@ public static class MauiProgram
         // Diagnóstico del núcleo e infraestructura hacia el ILogger del host.
         builder.Services.AddSingleton<IDiagnosticsSink>(sp =>
             new MauiDiagnosticsSink(sp.GetService<ILoggerFactory>()));
+
+        // Rutas del almacén en la carpeta privada de la app. Se calculan al
+        // resolver (no al construir el contenedor) porque FileSystem depende de
+        // la plataforma ya inicializada.
+        static string DataPath(string fileName) =>
+            Path.Combine(FileSystem.AppDataDirectory, fileName);
+
         // Clave del almacén cifrado: Keystore en Android y DPAPI del usuario en Windows.
         // Nunca se guarda junto a la base de datos en claro.
 #if ANDROID
         builder.Services.AddSingleton<IStorageKeyProvider>(_ => new SecureStorageKeyProvider());
 #elif WINDOWS
         builder.Services.AddSingleton<IStorageKeyProvider>(_ =>
-            new DpapiStorageKeyProvider(Path.Combine(FileSystem.AppDataDirectory, "lector.key")));
+            new DpapiStorageKeyProvider(DataPath("lector.key")));
 #endif
         builder.Services.AddSingleton(sp => new LocalStore(
-            Path.Combine(FileSystem.AppDataDirectory, "lector.db"), sp.GetService<IDiagnosticsSink>(),
+            DataPath("lector.db"), sp.GetService<IDiagnosticsSink>(),
             sp.GetService<IStorageKeyProvider>()));
+        // Aparta la base incompatible sin borrarla cuando la clave no coincide
+        // (p. ej. se perdió lector.key y se generó otra): la app muestra entonces
+        // una pantalla de recuperación en lugar de fallar en cada arranque.
+        builder.Services.AddSingleton<IStorageRecovery>(sp =>
+            new LocalStoreRecovery(DataPath("lector.db"), sp.GetService<IDiagnosticsSink>()));
         builder.Services.AddSingleton<IPreferencesStore, PreferencesStoreAdapter>();
+        // App resuelve las preferencias de forma diferida (no en su constructor)
+        // para poder capturar el fallo de clave y mostrar la pantalla de recuperación.
+        builder.Services.AddSingleton<Func<IPreferencesStore>>(sp =>
+            () => sp.GetRequiredService<IPreferencesStore>());
         builder.Services.AddSingleton<IReadingHistoryStore>(
             sp => new ReadingHistoryAdapter(sp.GetRequiredService<LocalStore>()));
         builder.Services.AddSingleton<IDocumentImportService>(sp =>

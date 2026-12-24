@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using Lector.App.Views;
 using Lector.Core.Abstractions;
+using Lector.Presentation.ViewModels;
+using Lector.Shared.Errors;
 
 namespace Lector.App;
 
@@ -10,9 +12,15 @@ public partial class App : Application
     // espera un margen corto y el resto sigue en segundo plano.
     private static readonly TimeSpan SleepFlushTimeout = TimeSpan.FromSeconds(5);
     private readonly Func<AppShell> _resolveShell;
-    private readonly IPreferencesStore _preferences;
+    private readonly Func<IPreferencesStore> _resolvePreferences;
+    private readonly IStorageRecovery _storageRecovery;
+    private readonly IDiagnosticsSink _diagnostics;
+    // Nulo mientras solo se muestra la pantalla de recuperación: el almacén aún
+    // no se ha podido abrir y no hay cola de preferencias que volcar.
+    private IPreferencesStore? _preferences;
 
-    public App(Func<AppShell> resolveShell, IPreferencesStore preferences)
+    public App(Func<AppShell> resolveShell, Func<IPreferencesStore> resolvePreferences,
+        IStorageRecovery storageRecovery, IDiagnosticsSink diagnostics)
     {
         // InitializeComponent carga App.xaml (Colors/Styles). Debe ejecutarse antes
         // de crear ninguna página: MainPage usa StaticResource de esos diccionarios.
@@ -20,7 +28,11 @@ public partial class App : Application
         // Reaplica el tema claro/oscuro elegido en la sesión anterior, si lo hay.
         AppThemeHelper.ApplySaved(this);
         _resolveShell = resolveShell ?? throw new ArgumentNullException(nameof(resolveShell));
-        _preferences = preferences ?? throw new ArgumentNullException(nameof(preferences));
+        _resolvePreferences = resolvePreferences ??
+            throw new ArgumentNullException(nameof(resolvePreferences));
+        _storageRecovery = storageRecovery ??
+            throw new ArgumentNullException(nameof(storageRecovery));
+        _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
     }
 
     protected override Window CreateWindow(IActivationState? activationState)
@@ -31,7 +43,26 @@ public partial class App : Application
         // diferida mantiene explícita esa dependencia sin convertir App en un
         // localizador de servicios. Se crea uno por ventana: reutilizar el Shell
         // tras recrear la Activity (Android) dejaría visuales atados a la anterior.
-        var window = new Window(_resolveShell());
+        //
+        // Las preferencias también se resuelven aquí (no en el constructor): así
+        // un almacén que no se puede abrir con la clave actual no tumba el
+        // arranque; se captura y se ofrece la pantalla de recuperación.
+        Window? window = null;
+        Page rootPage;
+        try
+        {
+            rootPage = _resolveShell();
+            _preferences = _resolvePreferences();
+        }
+        catch (StorageKeyMismatchException ex)
+        {
+            _diagnostics.Log(DiagnosticLevel.Error, nameof(App),
+                "La clave del almacén no coincide con la base de datos: se ofrece apartar la base y empezar de cero.",
+                ex);
+            rootPage = CreateRecoveryPage(() => window!);
+        }
+
+        window = new Window(rootPage);
 #if WINDOWS
         // Abre con un tamaño en el que se ven la barra lateral, el editor y el
         // reproductor. Se calcula desde la pantalla (píxeles / densidad) porque
@@ -56,6 +87,34 @@ public partial class App : Application
     }
 
     /// <summary>
+    /// Pantalla que explica que la clave no corresponde a la base cifrada y
+    /// ofrece apartar la base (sin borrarla) para empezar de cero. Se construye
+    /// como raíz de la ventana porque el resto de la app depende del almacén.
+    /// </summary>
+    private Page CreateRecoveryPage(Func<Window> getWindow)
+    {
+        var viewModel = new StorageRecoveryViewModel(
+            _storageRecovery,
+            location => SwitchToMainShell(getWindow(), location),
+            exit: () => Application.Current?.Quit());
+        return new RecoveryPage(viewModel);
+    }
+
+    /// <summary>
+    /// Sustituye la pantalla de recuperación por la aplicación normal una vez
+    /// apartada la base incompatible. Si el almacén nuevo tampoco se puede abrir,
+    /// la excepción llega al ViewModel, que la muestra en la propia pantalla.
+    /// </summary>
+    private void SwitchToMainShell(Window window, string quarantineFolder)
+    {
+        _diagnostics.Log(DiagnosticLevel.Information, nameof(App),
+            $"Almacén incompatible apartado en '{quarantineFolder}': se abre un almacén nuevo.");
+        var shell = _resolveShell();
+        _preferences = _resolvePreferences();
+        window.Page = shell;
+    }
+
+    /// <summary>
     /// Android puede matar el proceso tras suspender la app: se vacía la cola de
     /// escritura de preferencias con una espera acotada para no perder la última.
     /// </summary>
@@ -73,8 +132,11 @@ public partial class App : Application
     /// </summary>
     private void FlushPendingWrites(bool blocking)
     {
-        var flush = _preferences.FlushAsync();
-        var timeout = blocking ? _preferences.FlushTimeout : SleepFlushTimeout;
+        var preferences = _preferences;
+        if (preferences is null)
+            return;
+        var flush = preferences.FlushAsync();
+        var timeout = blocking ? preferences.FlushTimeout : SleepFlushTimeout;
         try
         {
             if (flush.Wait(timeout))

@@ -1,7 +1,13 @@
 ; Script de Inno Setup para Lector Inteligente (Windows x64)
 ; Compilar: ISCC.exe LectorInteligente.iss
 ; Empaqueta la carpeta publicada por:
-;   dotnet publish src\Lector.App -f net10.0-windows10.0.19041.0 -c Release -r win-x64 --self-contained true -p:WindowsPackageType=None
+;   dotnet publish src\Lector.App -f net10.0-windows10.0.19041.0 -c Release --self-contained true -p:WindowsPackageType=None
+; (sin -r: el TFM de Windows ya resuelve win-x64 en hosts x64; pasar -r win-x64
+;  globalmente hace que la restauración del TFM de Android pida el runtime Mono
+;  de win-x64, que no existe. Verificado el 2026-12-23.)
+; El .csproj de Lector.App activa WindowsAppSDKSelfContained en Windows: la app
+; lleva el Windows App SDK, así que la publicación no exige el Windows App
+; Runtime instalado en la máquina destino (--self-contained true cubre .NET).
 ; Las rutas se resuelven relativas a este script (SourcePath), sin rutas de usuario.
 ; Para empaquetar otra compilación:
 ;   ISCC.exe /DPublishDir="C:\ruta\a\publish" LectorInteligente.iss
@@ -34,7 +40,9 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0.17763
+; Mismo mínimo que SupportedOSPlatformVersion de Lector.App (10.0.19041.0):
+; el instalador no debe ofrecer la app en sistemas donde la UI MAUI no pinta.
+MinVersion=10.0.19041
 LicenseFile=
 InfoBeforeFile=
 

@@ -68,6 +68,13 @@ foreach ($project in $projectsWithLock) {
     Invoke-VerificationStep "Restauracion bloqueada: $project" $restoreArgs
 }
 
+Write-Host '== Vulnerabilidades NuGet (directas y transitivas) =='
+& (Join-Path $PSScriptRoot 'comprobar-vulnerabilidades.ps1')
+if ($LASTEXITCODE -ne 0) {
+    Write-Host 'ERROR: hay paquetes NuGet vulnerables o el analisis fallo.' -ForegroundColor Red
+    exit 1
+}
+
 $sharedBuildArgs = @('build', (Join-Path $root 'src\Lector.Shared\Lector.Shared.csproj')) + $buildArgs
 Invoke-VerificationStep 'Compilacion de Shared' $sharedBuildArgs
 

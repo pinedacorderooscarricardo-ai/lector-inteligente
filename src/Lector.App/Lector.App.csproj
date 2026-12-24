@@ -14,6 +14,12 @@
     <ApplicationVersion>1</ApplicationVersion>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">21.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.19041.0</SupportedOSPlatformVersion>
+    <!-- Windows App SDK autocontenido: la app lleva sus binarios y no depende del
+         Windows App Runtime instalado en la máquina. El DeploymentManager exige el
+         DDLM registrado con elevación/licencia de desarrollador; sin él, el arranque
+         falla con 0x80040154 (clase no registrada) aunque el runtime por usuario esté
+         presente. Con esto la publicación del instalador es autónoma. -->
+    <WindowsAppSDKSelfContained Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">true</WindowsAppSDKSelfContained>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Lector.Core\Lector.Core.csproj" />
