@@ -57,7 +57,8 @@ internal sealed class VoiceVerificationService
     public async Task<VerificationOutcome> VerifyAsync(SpeechVoice voice, ISpeechEngine engine,
         CancellationToken ct)
     {
-        if (!voice.IsOffline || engine.RequiresInternet || voice.RequiresInternet == true)
+        if (!voice.IsOffline || engine.RequiresInternet || voice.RequiresInternet == true
+            || voice.NameIndicatesOnline == true)
             return VerificationOutcome.NotAttempted();
 
         var key = $"{engine.Id}:{voice.Id}";

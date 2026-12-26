@@ -61,8 +61,9 @@ public class CliPlaybackServiceTests
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
-        await service.PlayAsync(service.CreateRequest(new CliState(), "hola"), cts.Token);
+        var result = await service.PlayAsync(service.CreateRequest(new CliState(), "hola"), cts.Token);
 
+        Assert.Equal(PlaybackCompletionReason.Cancelled, result.Reason);
         Assert.Contains("[lectura cancelada]", console.OutputText, StringComparison.Ordinal);
         Assert.Equal(0, playback.StopCalls);
     }

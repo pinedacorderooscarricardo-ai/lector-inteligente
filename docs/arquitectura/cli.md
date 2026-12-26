@@ -19,7 +19,7 @@ audio, gestor de voces ni segmentador: usa los contratos y servicios existentes.
 | `CliState.cs` | Estado del comando en curso (opciones aplicadas, voz pendiente, petición de salida); las preferencias persistentes se copian de una a otra. |
 | `CliStatusFormatter.cs` | Formatea el estado del reproductor para `estado` (sin fracción cuando no hay fragmentos). |
 | `CliExitCodes.cs` | Códigos de salida documentados (`0` éxito, `1` error de uso o excepción). |
-| `ConsoleDiagnosticsSink.cs` | Adaptador del puerto de diagnóstico del núcleo hacia `stderr`. |
+| `ConsoleDiagnosticsSink.cs` | Adaptador del puerto de diagnóstico hacia `stderr`: salida breve redactada por defecto y detalle de excepciones solo si se habilita el modo detallado. |
 | `PlaybackSession.cs` | Traduce los estados del reproductor a mensajes y espera el final con timeout. |
 | `CliPlaybackCoordinator.cs` | Coordina la lectura en segundo plano del modo interactivo (una a la vez, con cancelación propia por ejecución). |
 | `SapiSpeechEngine.cs` | Adaptador SAPI 5 de Windows (`ISpeechEngine`): el equivalente de consola de los adaptadores nativos de la app. |
@@ -63,12 +63,33 @@ audio, gestor de voces ni segmentador: usa los contratos y servicios existentes.
 o después del comando y se aplican solo al comando en curso, salvo voz, velocidad
 y volumen, que persisten entre comandos.
 
+## Tiempo máximo y diagnósticos
+
+- **Tiempo máximo de lectura**: `PlaybackSession.DefaultTimeout` es de 30 minutos de
+  duración total desde el inicio de la lectura (una lectura pausada también agota el
+  plazo). Se configura con `LECTOR_CLI_TIMEOUT_MINUTES` en minutos decimales positivos
+  (por ejemplo `1.5`); vacío usa el valor por defecto y un valor inválido, cero,
+  negativo o desbordado falla al iniciar con `ArgumentOutOfRangeException` en lugar de
+  convertirse en «sin límite».
+- **Resultado de la lectura**: `leer` y `archivo` en modo no interactivo devuelven
+  código `1` si el proceso detuvo la lectura por timeout, sin imprimir
+  `[lectura terminada]`. En modo interactivo se muestra
+  `[lectura detenida: se superó el tiempo máximo]` y la consola sigue aceptando
+  comandos.
+- **Diagnósticos**: por defecto `ConsoleDiagnosticsSink` escribe en `stderr` una línea
+  breve por evento, con rutas locales, secretos de conexión y tokens largos
+  redactados (`[ruta]`, `[dato]`) y solo el tipo de la excepción. El detalle técnico
+  completo (pila e inner exceptions, también redactados) se añade únicamente si se
+  define `LECTOR_CLI_DIAGNOSTICO_DETALLADO` con un valor afirmativo explícito
+  (`1`, `true`, `si`/`sí`, `yes`). Nunca se registran el texto de los documentos, las
+  claves ni las cadenas de conexión.
+
 ## Códigos de salida
 
 | Código | Significado |
 |---|---|
 | `0` | Comando completado (incluye ayuda, salida normal y modo interactivo). |
-| `1` | Error de uso: comando desconocido, argumento faltante, opción con valor inválido, voz pedida y no aplicada (lectura en curso o voz inexistente) o excepción no controlada. |
+| `1` | Error de uso: comando desconocido, argumento faltante, opción con valor inválido, voz pedida y no aplicada (lectura en curso o voz inexistente), excepción no controlada o lectura detenida por tiempo máximo en modo no interactivo. |
 
 Ctrl+C durante una lectura no produce `130`: se captura, se cancela la lectura y
 el programa termina por su flujo normal.
@@ -78,7 +99,9 @@ el programa termina por su flujo normal.
 - Las opciones inválidas avisan por `stderr`, aplican el valor por defecto y hacen
   que el comando termine con código `1` (el comando válido se ejecuta igualmente).
 - Los errores de uso devuelven `1`; las excepciones se traducen con
-  `UserFacingErrors.Describe` sin ocultar su causa al diagnóstico.
+  `UserFacingErrors.Describe` sin ocultar su causa al diagnóstico. Los mensajes
+  públicos pasan por `CliErrorPresenter`, que los deja en una sola línea y redacta
+  rutas locales, secretos y caracteres de control antes de escribirlos.
 - La lectura en primer plano propaga `CancellationToken`; en modo interactivo la
   reproducción corre en segundo plano y `detener`/`salir` esperan su final.
 - La limpieza del proceso ejecuta todos sus pasos aunque uno falle.
@@ -88,4 +111,6 @@ el programa termina por su flujo normal.
 `tests/Lector.Cli.Tests` cubre parseo de argumentos, validación de rangos,
 registro y resolución de comandos, ejecución de comandos con dobles (sin SAPI),
 despacho de la aplicación, presentación de ayuda y errores, coordinación de
-reproducción, cancelación, sesión de reproducción y secuencia de limpieza.
+reproducción, cancelación, sesión de reproducción, secuencia de limpieza,
+`ConsoleDiagnosticsSink` (salida breve redactada y modo detallado) y
+`CliErrorPresenter` (mensajes públicos sin rutas ni secretos).

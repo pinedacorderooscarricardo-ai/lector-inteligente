@@ -21,8 +21,10 @@ public sealed class ReadCommand : CliCommand
             return CliCommandOutcome.Failure;
         }
 
-        await context.Reading.ReadTextAsync(string.Join(' ', arguments), context.State,
+        var result = await context.Reading.ReadTextAsync(string.Join(' ', arguments), context.State,
             context.Interactive).ConfigureAwait(false);
-        return CliCommandOutcome.Success;
+        return result is { IsTimedOut: true }
+            ? CliCommandOutcome.Failure
+            : CliCommandOutcome.Success;
     }
 }

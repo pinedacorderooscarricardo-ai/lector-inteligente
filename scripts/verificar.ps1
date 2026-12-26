@@ -35,14 +35,15 @@ function Invoke-VerificationStep {
     }
 }
 
-# DOC-2: los proyectos con packages.lock.json se restauran en modo bloqueado.
-# Lector.App no tiene lock file (RestorePackagesWithLockFile se anula en Directory.Build.props).
+# DOC-2: todos los proyectos con packages.lock.json se restauran en modo
+# bloqueado, incluida Lector.App (ambos TFM MAUI comparten un unico lock).
 $projectsWithLock = @(
     'src\Lector.Shared\Lector.Shared.csproj',
     'src\Lector.Core\Lector.Core.csproj',
     'src\Lector.Infrastructure\Lector.Infrastructure.csproj',
     'src\Lector.Presentation\Lector.Presentation.csproj',
     'src\Lector.Cli\Lector.Cli.csproj',
+    'src\Lector.App\Lector.App.csproj',
     'tests\Lector.TestSupport\Lector.TestSupport.csproj',
     'tests\Lector.Core.Tests\Lector.Core.Tests.csproj',
     'tests\Lector.Infrastructure.Tests\Lector.Infrastructure.Tests.csproj',
@@ -58,7 +59,7 @@ $projectsWithLock = @(
 # se corrigio haciendo que LocalStore.SetSetting acepte object? sin suprimir con '!'.
 $warningArgs = @('-warnaserror')
 # --locked-mode solo es valido en `dotnet restore`; la restauracion bloqueada ya
-# se ejecuta arriba para los catorce proyectos con lock file.
+# se ejecuta arriba para los quince proyectos con lock file.
 $buildArgs = @('-v', 'minimal', '--no-restore') + $warningArgs
 
 Invoke-VerificationStep 'Version de .NET' @('--version')
@@ -100,7 +101,7 @@ if (Test-Path $appProject) {
     if ([System.Environment]::OSVersion.Platform -eq 'Win32NT') {
         Invoke-VerificationStep 'Compilacion de Lector.App (Windows)' @(
             'build', $appProject, '-f', 'net10.0-windows10.0.19041.0',
-            '-c', 'Debug', '-v', 'minimal', '-warnaserror')
+            '-c', 'Debug', '-v', 'minimal', '--no-restore', '-warnaserror')
     }
 
     if ((Test-Path $androidSdk) -and (Test-Path $jdk)) {
@@ -111,7 +112,7 @@ if (Test-Path $appProject) {
             "$(Join-Path $androidSdk 'cmdline-tools\19.0\bin');$env:PATH"
         Invoke-VerificationStep 'Compilacion de Lector.App (Android)' @(
             'build', $appProject, '-f', 'net10.0-android',
-            '-c', 'Debug', '-v', 'minimal', '-warnaserror')
+            '-c', 'Debug', '-v', 'minimal', '--no-restore', '-warnaserror')
     }
     else {
         Write-Host 'AVISO: Lector.App (Android) omitida: faltan Android SDK o JDK 17.' -ForegroundColor Yellow

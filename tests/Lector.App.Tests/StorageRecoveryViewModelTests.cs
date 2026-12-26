@@ -1,5 +1,6 @@
 using Lector.Core.Abstractions;
 using Lector.Presentation.ViewModels;
+using Lector.Shared.Errors;
 using Xunit;
 
 namespace Lector.App.Tests;
@@ -141,6 +142,81 @@ public class StorageRecoveryViewModelTests
 
         Assert.False(vm.HasError);
         Assert.False(vm.IsBusy);
+    }
+
+    [Theory]
+    [InlineData(StorageKeyFailureKind.MalformedKey, "dañada", "no se reemplaza")]
+    [InlineData(StorageKeyFailureKind.AccessDenied, "permisos", "No se ha modificado")]
+    [InlineData(StorageKeyFailureKind.TemporarilyUnavailable, "temporalmente", "No se ha modificado")]
+    [InlineData(StorageKeyFailureKind.ProviderUnavailable, "almacén seguro", "No se ha modificado")]
+    public void NonMismatchStates_DoNotOfferQuarantineAndExplainTheProblem(
+        StorageKeyFailureKind kind, string explanationFragment, string hintFragment)
+    {
+        var recovery = new FakeStorageRecovery();
+        var vm = new StorageRecoveryViewModel(recovery, _ => { }, failureKind: kind);
+
+        Assert.Equal(kind, vm.FailureKind);
+        Assert.False(vm.CanQuarantine);
+        Assert.False(vm.RecoverCommand.CanExecute(null));
+        Assert.Contains(explanationFragment, vm.Explanation, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(hintFragment, vm.ActionHint, StringComparison.OrdinalIgnoreCase);
+        Assert.False(vm.CanRetry);
+        Assert.False(vm.RetryCommand.CanExecute(null));
+
+        vm.RecoverCommand.Execute(null);
+        Assert.Equal(0, recovery.Calls);
+    }
+
+    [Fact]
+    public void Retry_InvokesHostActionAndClearsBusyState()
+    {
+        var calls = 0;
+        var vm = new StorageRecoveryViewModel(new FakeStorageRecovery(), _ => { },
+            failureKind: StorageKeyFailureKind.TemporarilyUnavailable, retry: () => calls++);
+
+        Assert.True(vm.CanRetry);
+        Assert.True(vm.RetryCommand.CanExecute(null));
+
+        vm.RetryCommand.Execute(null);
+
+        Assert.Equal(1, calls);
+        Assert.False(vm.IsBusy);
+        Assert.False(vm.HasError);
+    }
+
+    [Fact]
+    public void Retry_WhenHostStillFails_ShowsStableErrorWithoutPrivateDetails()
+    {
+        var vm = new StorageRecoveryViewModel(new FakeStorageRecovery(), _ => { },
+            failureKind: StorageKeyFailureKind.AccessDenied, retry: () =>
+                throw new StorageKeyAccessException(StorageKeyFailureKind.AccessDenied,
+                    StorageKeyAccessException.AccessDeniedMessage,
+                    new UnauthorizedAccessException(@"C:\Usuarios\ana\secreto")));
+
+        vm.RetryCommand.Execute(null);
+
+        Assert.True(vm.HasError);
+        Assert.Contains("No hay permisos", vm.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Usuarios", vm.ErrorMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("secreto", vm.ErrorMessage, StringComparison.Ordinal);
+        Assert.True(vm.RetryCommand.CanExecute(null));
+        Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
+    public void Mismatch_WithRetryProvided_OffersBothSafeActions()
+    {
+        var calls = 0;
+        var vm = new StorageRecoveryViewModel(new FakeStorageRecovery(), _ => { }, retry: () => calls++);
+
+        Assert.True(vm.CanQuarantine);
+        Assert.True(vm.RecoverCommand.CanExecute(null));
+        Assert.True(vm.CanRetry);
+        Assert.True(vm.RetryCommand.CanExecute(null));
+
+        vm.RetryCommand.Execute(null);
+
+        Assert.Equal(1, calls);
     }
 
     private sealed class FakeStorageRecovery : IStorageRecovery

@@ -27,7 +27,8 @@ public class PlaybackSessionTests
 
         var result = await session.PlayAsync(new PlaybackRequest("hola"));
 
-        Assert.Equal(PlaybackState.Completed, result);
+        Assert.Equal(PlaybackState.Completed, result.FinalState);
+        Assert.Equal(PlaybackCompletionReason.Completed, result.Reason);
         Assert.Contains("[lectura terminada]", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, playback.StatusSubscribers);
     }
@@ -50,7 +51,8 @@ public class PlaybackSessionTests
 
         var result = await session.PlayAsync(new PlaybackRequest("hola"));
 
-        Assert.Equal(PlaybackState.Failed, result);
+        Assert.Equal(PlaybackState.Failed, result.FinalState);
+        Assert.Equal(PlaybackCompletionReason.Failed, result.Reason);
         Assert.Contains("finalizada: Failed", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, playback.StatusSubscribers);
     }
@@ -71,7 +73,8 @@ public class PlaybackSessionTests
 
         var result = await session.PlayAsync(new PlaybackRequest("hola"));
 
-        Assert.Equal(PlaybackState.Error, result);
+        Assert.Equal(PlaybackState.Error, result.FinalState);
+        Assert.Equal(PlaybackCompletionReason.Failed, result.Reason);
         Assert.Contains("finalizada: Error", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, playback.StatusSubscribers);
     }
@@ -95,7 +98,8 @@ public class PlaybackSessionTests
 
         var result = await session.PlayAsync(new PlaybackRequest("hola"));
 
-        Assert.Equal(PlaybackState.Completed, result);
+        Assert.Equal(PlaybackState.Completed, result.FinalState);
+        Assert.Equal(PlaybackCompletionReason.Completed, result.Reason);
         Assert.Contains("[lectura terminada]", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, playback.StatusSubscribers);
     }
@@ -120,7 +124,8 @@ public class PlaybackSessionTests
 
         var result = await session.PlayAsync(new PlaybackRequest("hola"));
 
-        Assert.Equal(PlaybackState.Completed, result);
+        Assert.Equal(PlaybackState.Completed, result.FinalState);
+        Assert.Equal(PlaybackCompletionReason.Completed, result.Reason);
         Assert.Contains("[lectura terminada]", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, playback.StatusSubscribers);
     }
@@ -136,14 +141,15 @@ public class PlaybackSessionTests
 
         var result = await session.PlayAsync(new PlaybackRequest(""));
 
-        Assert.Equal(PlaybackState.Idle, result);
+        Assert.Equal(PlaybackState.Idle, result.FinalState);
+        Assert.Equal(PlaybackCompletionReason.Idle, result.Reason);
         Assert.Contains("Idle", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, playback.StopCalls);
         Assert.Equal(0, playback.StatusSubscribers);
     }
 
     [Fact]
-    public async Task PlayAsync_OnTimeout_StopsPlaybackAndReports()
+    public async Task PlayAsync_OnTimeout_StopsPlaybackAndReportsTimeout()
     {
         var playback = new FakePlayback();
         var output = new StringWriter();
@@ -151,13 +157,18 @@ public class PlaybackSessionTests
 
         var result = await session.PlayAsync(new PlaybackRequest("hola"));
 
-        Assert.Equal(PlaybackState.Stopped, result);
+        Assert.Equal(PlaybackState.Stopped, result.FinalState);
+        Assert.Equal(PlaybackCompletionReason.TimedOut, result.Reason);
+        Assert.True(result.IsTimedOut);
         Assert.Equal(1, playback.StopCalls);
-        Assert.Contains("tiempo máximo", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("[lectura detenida: se superó el tiempo máximo]", output.ToString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("[lectura terminada]", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, playback.StatusSubscribers);
     }
 
     [Fact]
-    public async Task PlayAsync_OnCancellation_ReportsCancelled()
+    public async Task PlayAsync_OnCancellation_IsDistinctFromTimeout()
     {
         var playback = new FakePlayback();
         var output = new StringWriter();
@@ -167,9 +178,88 @@ public class PlaybackSessionTests
 
         var result = await session.PlayAsync(new PlaybackRequest("hola"), cancel.Token);
 
-        Assert.Equal(PlaybackState.Stopped, result);
+        Assert.Equal(PlaybackState.Stopped, result.FinalState);
+        Assert.Equal(PlaybackCompletionReason.Cancelled, result.Reason);
+        Assert.False(result.IsTimedOut);
         Assert.Contains("[lectura cancelada]", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, playback.StopCalls);
         Assert.Equal(0, playback.StatusSubscribers);
+    }
+
+    [Fact]
+    public async Task PlayAsync_OnManualStop_ReportsStoppedByUserNotCompleted()
+    {
+        var playback = new FakePlayback();
+        playback.OnPlay = (_, _) =>
+        {
+            playback.Raise(new PlaybackStatus(PlaybackState.Playing, 0, 2, 0, "hola"));
+            playback.Raise(new PlaybackStatus(PlaybackState.Stopped, 0, 2, 0, null));
+            return Task.CompletedTask;
+        };
+        var output = new StringWriter();
+        var session = new PlaybackSession(playback, output, TimeSpan.FromSeconds(5));
+
+        var result = await session.PlayAsync(new PlaybackRequest("hola"));
+
+        Assert.Equal(PlaybackState.Stopped, result.FinalState);
+        Assert.Equal(PlaybackCompletionReason.StoppedByUser, result.Reason);
+        Assert.Contains("[lectura finalizada: Stopped]", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("[lectura terminada]", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, playback.StatusSubscribers);
+    }
+
+    [Fact]
+    public async Task PlayAsync_WhenPlayThrows_UnsubscribesStatusHandler()
+    {
+        var playback = new FakePlayback
+        {
+            OnPlay = (_, _) => Task.FromException(new InvalidOperationException("fallo de motor"))
+        };
+        var session = new PlaybackSession(playback, new StringWriter(), TimeSpan.FromSeconds(5));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            session.PlayAsync(new PlaybackRequest("hola")));
+
+        Assert.Equal(0, playback.StatusSubscribers);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void PlaybackSession_RejectsNonPositiveTimeout(double totalSeconds)
+    {
+        var playback = new FakePlayback();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new PlaybackSession(playback, new StringWriter(), TimeSpan.FromSeconds(totalSeconds)));
+    }
+
+    [Fact]
+    public void ResolveTimeout_UsesDocumentedDefaultWhenUnset()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(30), PlaybackSession.DefaultTimeout);
+        Assert.Equal(PlaybackSession.DefaultTimeout, PlaybackSession.ResolveTimeout(null));
+        Assert.Equal(PlaybackSession.DefaultTimeout, PlaybackSession.ResolveTimeout("   "));
+    }
+
+    [Fact]
+    public void ResolveTimeout_AcceptsPositiveMinutes()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(2), PlaybackSession.ResolveTimeout("2"));
+        Assert.Equal(TimeSpan.FromSeconds(90), PlaybackSession.ResolveTimeout("1.5"));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("abc")]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    [InlineData("1e-20")]
+    [InlineData("99999999999999999999")]
+    public void ResolveTimeout_RejectsInvalidValuesInsteadOfBecomingNoLimit(string configured)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => PlaybackSession.ResolveTimeout(configured));
     }
 
     [Fact]
@@ -195,7 +285,8 @@ public class PlaybackSessionTests
 
         var result = await session.PlayAsync(new PlaybackRequest("hola"));
 
-        Assert.Equal(PlaybackState.Completed, result);
+        Assert.Equal(PlaybackState.Completed, result.FinalState);
+        Assert.Equal(PlaybackCompletionReason.Completed, result.Reason);
         Assert.Contains("[lectura terminada]", output.ToString(), StringComparison.Ordinal);
     }
 

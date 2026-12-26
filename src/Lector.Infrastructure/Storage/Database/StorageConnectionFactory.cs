@@ -8,7 +8,7 @@ namespace Lector.Infrastructure.Storage.Database;
 /// Centraliza la apertura para que ninguna ruta olvide aplicar la clave ni los
 /// PRAGMA de convivencia entre lectores y escritores.
 /// </summary>
-internal sealed class StorageConnectionFactory : IDisposable
+internal class StorageConnectionFactory : IDisposable
 {
     private readonly string _connectionString;
     private readonly byte[]? _key;
@@ -48,24 +48,35 @@ internal sealed class StorageConnectionFactory : IDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var connection = new SqliteConnection(_connectionString);
-        connection.Open();
+        try
+        {
+            connection.Open();
 
-        // La clave debe aplicarse antes de cualquier otra sentencia, como exige
-        // SQLCipher. Se usa la forma de clave cruda (x'…'): la clave ya son 32
-        // bytes aleatorios, así que el KDF de SQLCipher solo añadiría latencia a
-        // cada apertura de conexión.
-        if (_key is not null)
-            ApplyKey(connection);
+            // La clave debe aplicarse antes de cualquier otra sentencia, como exige
+            // SQLCipher. Se usa la forma de clave cruda (x'…'): la clave ya son 32
+            // bytes aleatorios, así que el KDF de SQLCipher solo añadiría latencia a
+            // cada apertura de conexión.
+            if (_key is not null)
+                ApplyKey(connection);
 
-        using var command = connection.CreateCommand();
-        // Borrar filas (historial, preferencias) deja de conservar su contenido en
-        // páginas libres: las escrituras de esta conexión las sobrescriben a ceros.
-        command.CommandText = $"PRAGMA secure_delete=ON; PRAGMA busy_timeout={LocalStore.BusyTimeoutMilliseconds};";
-        command.ExecuteNonQuery();
-        return connection;
+            using var command = connection.CreateCommand();
+            // Borrar filas (historial, preferencias) deja de conservar su contenido en
+            // páginas libres: las escrituras de esta conexión las sobrescriben a ceros.
+            command.CommandText = $"PRAGMA secure_delete=ON; PRAGMA busy_timeout={LocalStore.BusyTimeoutMilliseconds};";
+            command.ExecuteNonQuery();
+            return connection;
+        }
+        catch
+        {
+            // Si la apertura, la clave o los PRAGMA fallan, la conexión no debe
+            // quedar abierta ni retenida en el pool: se libera y se propaga el
+            // error original.
+            connection.Dispose();
+            throw;
+        }
     }
 
-    internal void ApplyKey(SqliteConnection connection)
+    internal virtual void ApplyKey(SqliteConnection connection)
     {
         using var key = connection.CreateCommand();
         // El formato se fija explícitamente a SQLCipher 4, el de las bases ya

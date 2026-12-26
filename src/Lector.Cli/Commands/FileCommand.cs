@@ -36,9 +36,11 @@ public sealed class FileCommand : CliCommand
             return CliCommandOutcome.Failure;
         }
 
-        await context.Reading.ReadFileAsync(path, context.State, context.Interactive)
+        var result = await context.Reading.ReadFileAsync(path, context.State, context.Interactive)
             .ConfigureAwait(false);
-        return CliCommandOutcome.Success;
+        return result is { IsTimedOut: true }
+            ? CliCommandOutcome.Failure
+            : CliCommandOutcome.Success;
     }
 
     private static bool IsSamePath(string first, string second)

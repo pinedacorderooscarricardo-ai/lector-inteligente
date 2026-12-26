@@ -1,3 +1,5 @@
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text;
 using Lector.Core.Abstractions;
 using Lector.Infrastructure.Adapters;
@@ -60,6 +62,36 @@ public class EncryptedStoreTests
         Assert.True(File.Exists(db.DatabasePath));
         Assert.Empty(Directory.GetFiles(db.DirectoryPath, "*.corrupt-*"));
         Assert.Empty(Directory.GetDirectories(db.DirectoryPath, "*.keymismatch-*"));
+    }
+
+    [Fact]
+    public void EncryptedStore_WithUnreadableKeyCheck_ReportsAccessErrorNotKeyMismatch()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var db = new TempDatabase();
+        var key = Key(14);
+        using (var store = new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(key)))
+            store.SetSetting("clave", "valor");
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+        using (new FileStream(db.DatabasePath + LocalStore.KeyCheckSuffix,
+            FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var error = Assert.Throws<StorageKeyAccessException>(() =>
+                new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(key)));
+
+            Assert.Equal(StorageKeyFailureKind.TemporarilyUnavailable, error.Kind);
+            Assert.IsAssignableFrom<IOException>(error.InnerException);
+            Assert.False(error.IsRecoverable);
+        }
+
+        Assert.True(File.Exists(db.DatabasePath));
+        Assert.True(File.Exists(db.DatabasePath + LocalStore.KeyCheckSuffix));
+        Assert.Empty(Directory.GetDirectories(db.DirectoryPath, "*.keymismatch-*"));
+        using var reopened = new LocalStore(db.DatabasePath, keyProvider: new FixedKeyProvider(key));
+        Assert.Equal("valor", reopened.GetSetting<string>("clave"));
     }
 
     [Fact]
@@ -136,6 +168,152 @@ public class EncryptedStoreTests
         var stored = File.ReadAllBytes(keyPath);
         Assert.NotEqual(first, stored);
         Assert.DoesNotContain(Convert.ToHexString(first), Convert.ToHexString(stored));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void DpapiKeyProvider_CorruptBlob_ReportsMalformedKeyAndPreservesFile()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var db = new TempDatabase();
+        var keyPath = Path.Combine(db.DirectoryPath, "lector.key");
+        var corrupt = Enumerable.Repeat((byte)0x5A, 64).ToArray();
+        File.WriteAllBytes(keyPath, corrupt);
+
+        var error = Assert.Throws<StorageKeyAccessException>(() =>
+            new DpapiStorageKeyProvider(keyPath).GetKey());
+
+        Assert.Equal(StorageKeyFailureKind.MalformedKey, error.Kind);
+        Assert.True(error.IsRecoverable);
+        Assert.IsAssignableFrom<CryptographicException>(error.InnerException);
+        Assert.Equal(corrupt, File.ReadAllBytes(keyPath));
+        Assert.DoesNotContain(db.DirectoryPath, error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void DpapiKeyProvider_WrongProtectedLength_ReportsMalformedKeyAndPreservesFile()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var db = new TempDatabase();
+        var keyPath = Path.Combine(db.DirectoryPath, "lector.key");
+        var protectedKey = ProtectedData.Protect(
+            Enumerable.Repeat((byte)0x33, IStorageKeyProvider.KeyLength / 2).ToArray(),
+            optionalEntropy: null, DataProtectionScope.CurrentUser);
+        File.WriteAllBytes(keyPath, protectedKey);
+
+        var error = Assert.Throws<StorageKeyAccessException>(() =>
+            new DpapiStorageKeyProvider(keyPath).GetKey());
+
+        Assert.Equal(StorageKeyFailureKind.MalformedKey, error.Kind);
+        Assert.IsAssignableFrom<InvalidDataException>(error.InnerException);
+        Assert.Equal(protectedKey, File.ReadAllBytes(keyPath));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void DpapiKeyProvider_EmptyFile_DoesNotReplaceItWithANewKey()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var db = new TempDatabase();
+        var keyPath = Path.Combine(db.DirectoryPath, "lector.key");
+        File.WriteAllBytes(keyPath, Array.Empty<byte>());
+
+        var error = Assert.Throws<StorageKeyAccessException>(() =>
+            new DpapiStorageKeyProvider(keyPath, TimeSpan.Zero, TimeSpan.Zero).GetKey());
+
+        Assert.Equal(StorageKeyFailureKind.MalformedKey, error.Kind);
+        Assert.IsAssignableFrom<InvalidDataException>(error.InnerException);
+        Assert.Empty(File.ReadAllBytes(keyPath));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void DpapiKeyProvider_LockedFile_ReportsTemporarilyUnavailable()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var db = new TempDatabase();
+        var keyPath = Path.Combine(db.DirectoryPath, "lector.key");
+        _ = new DpapiStorageKeyProvider(keyPath).GetKey();
+        var before = File.ReadAllBytes(keyPath);
+
+        using var lockedFile = new FileStream(keyPath, FileMode.Open, FileAccess.ReadWrite,
+            FileShare.None);
+        StorageKeyAccessException? error;
+        try
+        {
+            error = Assert.Throws<StorageKeyAccessException>(() =>
+                new DpapiStorageKeyProvider(keyPath, TimeSpan.Zero, TimeSpan.Zero).GetKey());
+        }
+        finally
+        {
+            lockedFile.Dispose();
+        }
+
+        Assert.Equal(StorageKeyFailureKind.TemporarilyUnavailable, error.Kind);
+        Assert.IsAssignableFrom<IOException>(error.InnerException);
+        Assert.Equal(before, File.ReadAllBytes(keyPath));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void DpapiKeyProvider_UnwritableKeyPath_ReportsAccessDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var db = new TempDatabase();
+        var keyPath = Path.Combine(db.DirectoryPath, "lector.key");
+        Directory.CreateDirectory(keyPath);
+
+        var error = Assert.Throws<StorageKeyAccessException>(() =>
+            new DpapiStorageKeyProvider(keyPath, TimeSpan.Zero, TimeSpan.Zero).GetKey());
+
+        Assert.Equal(StorageKeyFailureKind.AccessDenied, error.Kind);
+        Assert.IsAssignableFrom<UnauthorizedAccessException>(error.InnerException);
+        Assert.True(Directory.Exists(keyPath));
+    }
+
+    [Theory]
+    [InlineData(StorageKeyFailureKind.MalformedKey)]
+    [InlineData(StorageKeyFailureKind.AccessDenied)]
+    [InlineData(StorageKeyFailureKind.TemporarilyUnavailable)]
+    [InlineData(StorageKeyFailureKind.ProviderUnavailable)]
+    public void KeyProviderFailure_IsTypedAndDoesNotCreateOrTouchStoreFiles(StorageKeyFailureKind kind)
+    {
+        using var db = new TempDatabase();
+        var inner = new IOException("detalle interno");
+        var provider = new ThrowingKeyProvider(() =>
+            new StorageKeyAccessException(kind, "mensaje estable", inner));
+
+        var error = Assert.Throws<StorageKeyAccessException>(() =>
+            new LocalStore(db.DatabasePath, keyProvider: provider));
+
+        Assert.Equal(kind, error.Kind);
+        Assert.Equal("mensaje estable", error.Message);
+        Assert.Equal(inner, error.InnerException);
+        Assert.Empty(Directory.GetFileSystemEntries(db.DirectoryPath));
+    }
+
+    [Fact]
+    public void KeyProviderAbsent_CreatesKeyOnlyThroughProviderAndOpensStore()
+    {
+        using var db = new TempDatabase();
+        var provider = new CreatingKeyProvider();
+
+        using var store = new LocalStore(db.DatabasePath, keyProvider: provider);
+
+        Assert.Equal(1, provider.Calls);
+        Assert.Equal(IStorageKeyProvider.KeyLength, provider.Key.Length);
+        Assert.True(File.Exists(db.DatabasePath + ".keycheck"));
     }
 
     [Fact]
@@ -323,6 +501,24 @@ public class EncryptedStoreTests
         private readonly byte[] _key;
         public FixedKeyProvider(byte[] key) => _key = key;
         public byte[] GetKey() => _key;
+    }
+
+    private sealed class ThrowingKeyProvider : IStorageKeyProvider
+    {
+        private readonly Func<Exception> _error;
+        public ThrowingKeyProvider(Func<Exception> error) => _error = error;
+        public byte[] GetKey() => throw _error();
+    }
+
+    private sealed class CreatingKeyProvider : IStorageKeyProvider
+    {
+        public byte[] Key { get; } = Key(13);
+        public int Calls { get; private set; }
+        public byte[] GetKey()
+        {
+            Calls++;
+            return Key;
+        }
     }
 
     private sealed class TempDatabase : IDisposable

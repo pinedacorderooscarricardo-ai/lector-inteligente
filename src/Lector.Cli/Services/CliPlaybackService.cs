@@ -67,7 +67,7 @@ public sealed class CliPlaybackService
     /// programa termina por su flujo normal, no por la señal) sin afectar a
     /// otras cancelaciones que lleguen por <paramref name="ct"/>.
     /// </summary>
-    public async Task PlayAsync(PlaybackRequest request, CancellationToken ct = default)
+    public async Task<PlaybackResult> PlayAsync(PlaybackRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -81,7 +81,7 @@ public sealed class CliPlaybackService
         Console.CancelKeyPress += onCancel;
         try
         {
-            await _session.PlayAsync(request, cancel.Token).ConfigureAwait(false);
+            return await _session.PlayAsync(request, cancel.Token).ConfigureAwait(false);
         }
         finally
         {

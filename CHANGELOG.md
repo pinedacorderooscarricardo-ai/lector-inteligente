@@ -17,9 +17,33 @@ fechas UTC en formato ISO.
   cerrando R-11 y la CVE-2025-6965 del antiguo `e_sqlcipher` 3.39.2.
 - Requisito mínimo del instalador alineado con la app: `MinVersion=10.0.19041`
   (antes 10.0.17763).
+- Fallos de clave normalizados con `StorageKeyAccessException` y
+  `StorageKeyFailureKind` (`MalformedKey`, `KeyMismatch`, `AccessDenied`,
+  `TemporarilyUnavailable`, `ProviderUnavailable`): solo los dos primeros son
+  recuperables apartando el almacén; permisos, indisponibilidad temporal o fallo
+  del proveedor ofrecen reintentar o salir sin tocar archivos. La pantalla de
+  recuperación muestra un diagnóstico saneado copiable al portapapeles.
+- Diagnóstico local opcional en Release (`LECTOR_DIAGNOSTICS=1` o archivo
+  `diagnostics.enabled` en el directorio privado de la app): líneas JSON con
+  rotación de cinco archivos de 1 MiB y saneado de rutas y tokens; nunca
+  registra texto de documentos ni claves.
 
 ### Corregido
 
+- CI: los trabajos `maui-windows` y `maui-android` restauran en modo bloqueado con el
+  mismo `AppTargetFramework` que compilan; el análisis de vulnerabilidades NuGet incluye
+  `Lector.App` por framework (`-IncludeApp -AppFramework`) y falla ante error del
+  escáner o JSON inválido.
+- CLI: el tiempo máximo de lectura (30 min por defecto, configurable con
+  `LECTOR_CLI_TIMEOUT_MINUTES`) se distingue de finalización, cancelación o parada
+  manual; en modo no interactivo devuelve código `1` y no imprime `[lectura terminada]`.
+- `StorageConnectionFactory` libera la conexión SQLite si falla la apertura, la clave o
+  los PRAGMA.
+- Voces: el nombre «Online» de SAPI es solo una pista para excluir del modo offline;
+  la etiqueta de voz local verificada sigue exigiendo una síntesis de prueba real.
+- Diagnósticos CLI: salida breve redactada por defecto y detalle técnico solo con
+  `LECTOR_CLI_DIAGNOSTICO_DETALLADO`; los errores públicos también redactan rutas y
+  secretos.
 - La app Windows arranca sin Windows App Runtime ni `DOTNET_ROOT` en la
   publicación: `WindowsAppSDKSelfContained=true` para el TFM de Windows.
 - Comando de publicación del instalador sin `-r win-x64` global (rompía la
@@ -29,19 +53,38 @@ fechas UTC en formato ISO.
 
 ### Cambiado
 
+- `PdfTextExtractor`, `RtfTextExtractor` y `StatementNarrator` divididos en
+  fachada y colaboradores internos por responsabilidad (`Documents/Pdf/`,
+  `RtfScanner`/`RtfCodePages`/`RtfTextNormalizer`, `CodeAnalysis/Narration/`)
+  sin cambiar sus firmas ni las pruebas; ADR-0005 (2026-12-25).
 - `LocalStore` dividido en fachada y colaboradores internos
   (`Database/`, `Security/`, `Repositories/`) sin cambiar su contrato público.
+- `SecureValueKeyProvider` movido a `Lector.Core/Storage/` para que el adaptador de
+  plataforma de la app no dependa de Infrastructure.
 - Nueva documentación raíz: `ARCHITECTURE.md`, `SECURITY.md`, `TESTING.md`,
   `RELEASE.md`, `DATABASE.md`, `CHANGELOG.md`; ADR-0004.
-- Nuevo `scripts/publicar-windows.ps1` para publicación, instalador opcional,
-  firma Authenticode opcional y huella SHA-256 del artefacto.
+- `scripts/publicar-windows.ps1` genera la publicación, el instalador opcional,
+  la firma Authenticode opcional y la huella SHA-256 del artefacto.
 - Nuevo `scripts/comprobar-vulnerabilidades.ps1` para el SCA NuGet de los
   proyectos con lock file, integrado en CI y en `scripts/verificar.ps1`.
+- `scripts/empaquetar.ps1` usa una lista positiva de contenido fuente en una
+  carpeta temporal de staging, excluye `.git`, `.vs`, `bin`, `obj`,
+  `TestResults`, `tests/artifacts`, logs y binarios, y verifica el contenido del
+  ZIP antes de entregarlo.
+- `Lector.App` tiene `packages.lock.json` para sus TFM Android y Windows; CI y
+  `scripts/verificar.ps1` lo restauran con `--locked-mode`.
+- `TestResults/LEEME-HISTORICO.txt` separa los TRX recientes de la raíz de los
+  históricos movidos a `TestResults/historico-2026-12-06/`.
 
 ### Añadido
 
 - Pruebas de recuperación de clave en infraestructura y presentación; prueba de
   que la clave inválida no crea cuarentena.
+- Pruebas de `StorageKeyEncoding`, `SecureValueKeyProvider` (clave válida,
+  ausente, malformada, permisos, indisponibilidad y proveedor caído) y
+  `LocalFileDiagnosticsSink` (rotación, saneado y ausencia de contenido privado).
+- `SECURITY.md`: inventario de datos, modelo de amenazas, controles con pruebas
+  representativas y política del diagnóstico local.
 
 ## [1.0.0] - 2026-12-23
 

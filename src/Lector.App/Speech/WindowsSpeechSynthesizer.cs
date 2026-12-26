@@ -442,7 +442,7 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
             Name: v.Name,
             Culture: culture,
             DisplayName: v.Name,
-            IsOffline: true,
+            IsOffline: !v.Name.Contains("Online", StringComparison.OrdinalIgnoreCase),
             Gender: v.Gender switch
             {
                 System.Speech.Synthesis.VoiceGender.Male => Lector.Shared.Enums.VoiceGender.Male,
@@ -455,9 +455,10 @@ public sealed class WindowsSpeechSynthesizer : IPlatformAudioSynthesizer, IAsync
             Platform: Platform,
             IsInstalled: true,
             IsDownloaded: true,
-            // Las voces "Online" de SAPI dependen de la red; VoiceManager las
-            // verifica igualmente antes de ofrecerlas como locales.
-            RequiresInternet: v.Name.Contains("Online", StringComparison.OrdinalIgnoreCase));
+            // El nombre «Online» de SAPI es solo una pista para excluirla del modo
+            // sin conexión; la certificación como local siempre exige la síntesis
+            // de prueba real de VoiceManager.
+            NameIndicatesOnline: v.Name.Contains("Online", StringComparison.OrdinalIgnoreCase));
     }
 
     private static string DisplayLanguage(string language)

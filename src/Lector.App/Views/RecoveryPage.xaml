@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Pantalla de recuperación: se muestra como raíz de la ventana cuando el almacén
-  local no se puede abrir porque la clave actual no corresponde a la base cifrada
-  (por ejemplo, se perdió el archivo de la clave y se generó otra). Explica el
-  problema y permite apartar la base sin borrarla para empezar de cero.
+  Pantalla de estado del almacén: se muestra como raíz de la ventana cuando no
+  se puede abrir por una clave dañada, una clave que no coincide, permisos o
+  indisponibilidad temporal. Solo la clave que no coincide ofrece apartar la
+  base sin borrarla; el resto ofrece reintentar o salir sin tocar los archivos.
 -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
@@ -26,14 +26,22 @@
 
                     <ActivityIndicator IsRunning="{Binding IsBusy}" IsVisible="{Binding IsBusy}"
                                        HorizontalOptions="Start"
-                                       SemanticProperties.Description="Apartando la base de datos" />
+                                       SemanticProperties.Description="Abriendo el almacén" />
                     <Label Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}"
                            Style="{StaticResource ErrorText}" LineBreakMode="WordWrap" />
+                    <Label Text="{Binding StatusMessage}" IsVisible="{Binding HasStatus}"
+                           Style="{StaticResource HelperText}" LineBreakMode="WordWrap" />
 
                     <VerticalStackLayout Spacing="8" Margin="0,4,0,0">
+                        <Button Text="{Binding RetryLabel}" Style="{StaticResource SecondaryButton}"
+                                Command="{Binding RetryCommand}" IsVisible="{Binding CanRetry}"
+                                SemanticProperties.Description="Volver a intentar abrir el almacén sin cambiar archivos" />
                         <Button Text="{Binding RecoverLabel}" Style="{StaticResource PrimaryButton}"
-                                Command="{Binding RecoverCommand}"
+                                Command="{Binding RecoverCommand}" IsVisible="{Binding CanQuarantine}"
                                 SemanticProperties.Description="Apartar la base de datos actual sin borrarla y empezar con un almacén nuevo" />
+                        <Button Text="{Binding ExportLabel}" Style="{StaticResource SecondaryButton}"
+                                Command="{Binding ExportCommand}" IsVisible="{Binding CanExport}"
+                                SemanticProperties.Description="Copiar al portapapeles un diagnóstico sin rutas, claves ni datos personales" />
                         <Button Text="{Binding ExitLabel}" Style="{StaticResource GhostButton}"
                                 Command="{Binding ExitCommand}"
                                 SemanticProperties.Description="Cerrar la aplicación sin cambiar nada" />

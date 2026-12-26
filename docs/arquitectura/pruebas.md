@@ -59,7 +59,9 @@ superada si solo se ejecutó un doble: la evidencia (`evidence.jsonl`) registra
   pruebas que excedan 60 s. Los hosts de integración desactivan la
   paralelización en su `AssemblyInfo.cs` porque comparten evidencia y recursos.
 - `Directory.Build.props` (raíz) mantiene `Nullable`, `TreatWarningsAsErrors` y
-  `RestorePackagesWithLockFile`; las restauraciones de CI son `--locked-mode`.
+  `RestorePackagesWithLockFile`; todos los proyectos —incluido `Lector.App` con
+  sus dos TFM MAUI— versionan `packages.lock.json` y las restauraciones de CI y
+  de `scripts/verificar.ps1` son `--locked-mode`.
 
 ## 4. Cómo ejecutar
 

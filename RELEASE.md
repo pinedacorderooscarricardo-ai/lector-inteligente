@@ -78,6 +78,37 @@ Git). La firma de release con keystore propia y la validación en dispositivo
 real (R-10) siguen pendientes; no se declara un APK de release validado sin
 instalarlo y probar TTS/audio en un dispositivo autorizado.
 
+## Paquete de código fuente
+
+`scripts/empaquetar.ps1` genera el ZIP de fuentes desde una carpeta temporal de
+staging con una lista positiva (`src`, `tests`, `docs`, `installer`, `scripts`,
+`.github` y archivos de configuración de la raíz). Excluye `.git`, `.vs`,
+`bin`, `obj`, `TestResults`, `tests/artifacts`, logs, publicaciones,
+instaladores, APK/AAB/MSIX y bins. Antes de entregar el ZIP comprueba patrones
+de secretos, inspecciona las entradas (rutas no permitidas, directorios o
+extensiones excluidas, archivos obligatorios y mínimo de 50 archivos) y muestra
+el SHA-256:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\empaquetar.ps1 -OutputPath C:\ruta\LectorInteligente-Fuentes.zip
+```
+
+Los TRX de `TestResults/` son artefactos de pruebas separados del ZIP: los
+recientes están en la raíz de `TestResults/` y los anteriores al 2026-12-18 en
+`TestResults/historico-2026-12-06/` (ver `TestResults/LEEME-HISTORICO.txt`).
+
+## Dependencias bloqueadas
+
+Todos los proyectos, incluido `Lector.App` con sus dos TFM MAUI, versionan su
+`packages.lock.json` y se restauran con `--locked-mode`:
+
+```powershell
+dotnet restore src/Lector.App/Lector.App.csproj --locked-mode
+# Lector.App se consulta por cada TFM restaurado (o con -OnlyApp en los trabajos MAUI de CI):
+powershell -File scripts/comprobar-vulnerabilidades.ps1 -IncludeApp -AppFramework net10.0-windows10.0.19041.0
+powershell -File scripts/comprobar-vulnerabilidades.ps1 -IncludeApp -AppFramework net10.0-android
+```
+
 ## Lista de comprobación antes de entregar
 
 - [ ] `scripts/verificar.ps1` termina sin errores y `scripts/comprobar-capas.ps1`

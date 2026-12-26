@@ -10,6 +10,8 @@ namespace Lector.App.Platform;
 public sealed class MauiClipboardService : IClipboardService
 {
     public Task<string?> GetTextAsync() => Clipboard.Default.GetTextAsync();
+
+    public Task SetTextAsync(string text) => Clipboard.Default.SetTextAsync(text);
 }
 
 /// <summary>Selector de archivos nativo; la presentación solo recibe la ruta.</summary>

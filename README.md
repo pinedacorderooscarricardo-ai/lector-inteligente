@@ -96,8 +96,18 @@ Para Android, `scripts/verificar.ps1` configura automáticamente `JAVA_HOME`,
 
 También está disponible `scripts/verificar.ps1`, que ejecuta estas comprobaciones
 (incluida la consola y sus pruebas) y limpia `bin/` y `obj/` antes de compilar para
-evitar artefactos obsoletos de compilaciones anteriores. `scripts/empaquetar.ps1`
-elimina `bin/` y `obj/` antes de crear el zip del código fuente.
+evitar artefactos obsoletos de compilaciones anteriores.
+
+`scripts/empaquetar.ps1` crea el ZIP de código fuente con una lista positiva de
+carpetas y archivos, en una carpeta temporal de staging: no modifica el árbol de
+trabajo y excluye `.git`, `.vs`, `bin`, `obj`, `TestResults`, `tests/artifacts`,
+logs, instaladores, APK/AAB y binarios. Antes de entregar el ZIP comprueba que no
+contenga entradas excluidas ni patrones de secretos, inspecciona sus entradas y
+muestra el SHA-256:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\empaquetar.ps1 -OutputPath C:\ruta\LectorInteligente-Fuentes.zip
+```
 
 Las instrucciones de instalación del entorno están en
 [`docs/entorno/analisis-inicial.md`](docs/entorno/analisis-inicial.md).

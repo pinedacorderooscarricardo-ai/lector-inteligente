@@ -5,6 +5,9 @@ namespace Lector.Shared.Models;
 /// <summary>
 /// Describe una voz de síntesis. Los campos opcionales (nullable) representan datos que
 /// la plataforma no siempre expone: <c>null</c> significa "indeterminado", nunca "sí".
+/// <c>NameIndicatesOnline</c> es solo una pista inferida del nombre (p. ej. voces SAPI
+/// «Online»): puede excluir la voz del modo sin conexión, pero nunca certificarla como
+/// local; eso exige la síntesis de prueba real.
 /// </summary>
 public sealed record SpeechVoice(
     string Id,
@@ -19,7 +22,8 @@ public sealed record SpeechVoice(
     string? Platform = null,
     bool? IsInstalled = null,
     bool? IsDownloaded = null,
-    bool? RequiresInternet = null)
+    bool? RequiresInternet = null,
+    bool? NameIndicatesOnline = null)
 {
     public override string ToString() => DisplayName;
 }

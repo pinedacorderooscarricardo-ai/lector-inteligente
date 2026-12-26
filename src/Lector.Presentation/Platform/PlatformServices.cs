@@ -7,6 +7,8 @@ namespace Lector.Presentation.Platform;
 public interface IClipboardService
 {
     Task<string?> GetTextAsync();
+
+    Task SetTextAsync(string text);
 }
 
 /// <summary>Selector nativo de archivos; devuelve la ruta elegida o <c>null</c> si se cancela.</summary>

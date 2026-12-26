@@ -163,9 +163,10 @@ internal sealed class CliTestHost
     public CliPlaybackService PlaybackService { get; }
     public CliApplication Application { get; }
 
-    public CliTestHost(CliCommandRegistry? registry = null)
+    public CliTestHost(CliCommandRegistry? registry = null, TimeSpan? playbackTimeout = null)
     {
-        var session = new PlaybackSession(Playback, Console.Out, TimeSpan.FromSeconds(5));
+        var session = new PlaybackSession(Playback, Console.Out,
+            playbackTimeout ?? TimeSpan.FromSeconds(5));
         PlaybackService = new CliPlaybackService(Playback, session, Coordinator, Console);
         var reading = new CliReadingService(
             new ReadingCoordinator(new TextProcessor(), new CodeReadingEngine(), Playback),

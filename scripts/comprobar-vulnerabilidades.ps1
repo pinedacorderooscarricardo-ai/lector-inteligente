@@ -1,19 +1,44 @@
 # Comprueba paquetes NuGet vulnerables (directos y transitivos) en los
 # proyectos con packages.lock.json, usando los assets ya restaurados.
-# Falla con código 1 si algún proyecto declara una vulnerabilidad conocida.
+# Falla con código 1 si algún proyecto declara una vulnerabilidad conocida,
+# si la consulta de NuGet falla o si su salida no se puede interpretar.
 #
 # Uso:
 #   powershell -File scripts/comprobar-vulnerabilidades.ps1
-#   powershell -File scripts/comprobar-vulnerabilidades.ps1 -IncludeApp
+#   powershell -File scripts/comprobar-vulnerabilidades.ps1 -IncludeApp -AppFramework net10.0-android
+#   powershell -File scripts/comprobar-vulnerabilidades.ps1 -IncludeApp -AppFramework net10.0-windows10.0.19041.0
+#   powershell -File scripts/comprobar-vulnerabilidades.ps1 -IncludeApp -OnlyApp -AppFramework net10.0-android
 [CmdletBinding()]
 param(
-    [switch]$IncludeApp
+    [switch]$IncludeApp,
+    [string]$AppFramework = '',
+    # Solo Lector.App: util en los trabajos MAUI de CI, que restauran unicamente
+    # la app y no los catorce proyectos con lock file.
+    [switch]$OnlyApp
 )
 
 $ErrorActionPreference = 'Stop'
 
-$dotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
-if (-not (Test-Path -LiteralPath $dotnet)) { $dotnet = 'dotnet' }
+if ($IncludeApp -and [string]::IsNullOrWhiteSpace($AppFramework)) {
+    throw 'Con -IncludeApp hay que indicar -AppFramework (net10.0-android o net10.0-windows10.0.19041.0).'
+}
+if (-not $IncludeApp -and -not [string]::IsNullOrWhiteSpace($AppFramework)) {
+    throw '-AppFramework solo se puede usar junto con -IncludeApp.'
+}
+if ($OnlyApp -and -not $IncludeApp) {
+    throw '-OnlyApp requiere -IncludeApp y -AppFramework.'
+}
+
+# En Windows se prefiere el SDK instalado en el perfil del usuario; en Linux
+# (runner ubuntu-latest) no existe LOCALAPPDATA y se usa el dotnet del PATH.
+$dotnet = 'dotnet'
+if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    $profileDotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
+    if (Test-Path -LiteralPath $profileDotnet) { $dotnet = $profileDotnet }
+}
+if (-not (Get-Command $dotnet -ErrorAction SilentlyContinue)) {
+    throw "No se encontró el ejecutable dotnet ('$dotnet')."
+}
 
 $projects = @(
     'src/Lector.Shared/Lector.Shared.csproj',
@@ -36,21 +61,32 @@ $root = Split-Path -Parent $PSScriptRoot
 $failures = New-Object System.Collections.Generic.List[string]
 $scanned = 0
 
-foreach ($relative in $projects) {
-    $project = Join-Path $root $relative
-    if (-not (Test-Path -LiteralPath $project)) {
-        throw "No se encontró el proyecto: $relative"
-    }
+function Invoke-VulnerabilityScan {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][string]$Project,
+        [string[]]$ExtraArguments = @()
+    )
 
-    $raw = & $dotnet list $project package --vulnerable --include-transitive --no-restore --format json 2>&1
+    $arguments = @('list', $Project, 'package', '--vulnerable', '--include-transitive',
+        '--no-restore', '--format', 'json') + $ExtraArguments
+    $raw = & $dotnet @arguments 2>&1
     if ($LASTEXITCODE -ne 0) {
-        throw "dotnet list package falló en $relative (código $LASTEXITCODE).`n$($raw -join "`n")"
+        throw "dotnet list package falló en $Label (código $LASTEXITCODE).`n$($raw -join "`n")"
     }
 
     $json = ($raw | Where-Object { $_ -is [string] }) -join "`n"
-    $report = $json | ConvertFrom-Json
-    $scanned++
+    try {
+        $report = $json | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        throw "No se pudo interpretar el JSON de vulnerabilidades de $Label`: $($_.Exception.Message)`n$json"
+    }
+    if ($null -eq $report -or $null -eq $report.projects) {
+        throw "La salida de vulnerabilidades de $Label no contiene proyectos."
+    }
 
+    $script:scanned++
     foreach ($entry in @($report.projects)) {
         foreach ($framework in @($entry.frameworks)) {
             $packages = @($framework.topLevelPackages) + @($framework.transitivePackages)
@@ -58,7 +94,7 @@ foreach ($relative in $projects) {
                 if (-not $package -or -not $package.vulnerabilities) { continue }
                 foreach ($vulnerability in @($package.vulnerabilities)) {
                     $failures.Add(
-                        "$relative [$($framework.framework)] $($package.id) $($package.resolvedVersion) " +
+                        "$Label [$($framework.framework)] $($package.id) $($package.resolvedVersion) " +
                         "severidad=$($vulnerability.severity) $($vulnerability.advisoryurl)")
                 }
             }
@@ -66,29 +102,24 @@ foreach ($relative in $projects) {
     }
 }
 
+foreach ($relative in $projects) {
+    if ($OnlyApp) { break }
+    $project = Join-Path $root $relative
+    if (-not (Test-Path -LiteralPath $project)) {
+        throw "No se encontró el proyecto: $relative"
+    }
+    Invoke-VulnerabilityScan -Label $relative -Project $project
+}
+
 if ($IncludeApp) {
-    $appProject = Join-Path $root 'src\Lector.App\Lector.App.csproj'
-    # Lector.App no tiene lock file (sus paquetes siguen al workload MAUI); se
-    # consulta sin restaurar para no alterar los assets de la app.
-    $raw = & $dotnet list $appProject package --vulnerable --include-transitive --format json 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "dotnet list package falló en Lector.App (código $LASTEXITCODE).`n$($raw -join "`n")"
+    $appProject = Join-Path $root 'src/Lector.App/Lector.App.csproj'
+    if (-not (Test-Path -LiteralPath $appProject)) {
+        throw 'No se encontró el proyecto: src/Lector.App/Lector.App.csproj'
     }
-    $report = (($raw | Where-Object { $_ -is [string] }) -join "`n") | ConvertFrom-Json
-    $scanned++
-    foreach ($entry in @($report.projects)) {
-        foreach ($framework in @($entry.frameworks)) {
-            $packages = @($framework.topLevelPackages) + @($framework.transitivePackages)
-            foreach ($package in $packages) {
-                if (-not $package -or -not $package.vulnerabilities) { continue }
-                foreach ($vulnerability in @($package.vulnerabilities)) {
-                    $failures.Add(
-                        "src/Lector.App [$($framework.framework)] $($package.id) $($package.resolvedVersion) " +
-                        "severidad=$($vulnerability.severity) $($vulnerability.advisoryurl)")
-                }
-            }
-        }
-    }
+    # Lector.App tiene su propio packages.lock.json (dos TFM MAUI); se consulta
+    # por el framework que el trabajo ya restauró, sin volver a restaurar.
+    Invoke-VulnerabilityScan -Label 'src/Lector.App' -Project $appProject `
+        -ExtraArguments @('--framework', $AppFramework)
 }
 
 if ($failures.Count -gt 0) {

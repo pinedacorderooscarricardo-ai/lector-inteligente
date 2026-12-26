@@ -6,6 +6,7 @@ using Lector.Core.Reading;
 using Lector.Core.Speech;
 using Lector.Infrastructure.Adapters;
 using Lector.Infrastructure.Composition;
+using Lector.Infrastructure.Diagnostics;
 using Lector.Infrastructure.Storage;
 using Lector.Presentation.Platform;
 using Lector.Presentation.ViewModels;
@@ -65,15 +66,33 @@ public static class MauiProgram
                 diagnostics: sp.GetService<IDiagnosticsSink>()));
 #endif
 
-        // Diagnóstico del núcleo e infraestructura hacia el ILogger del host.
-        builder.Services.AddSingleton<IDiagnosticsSink>(sp =>
-            new MauiDiagnosticsSink(sp.GetService<ILoggerFactory>()));
-
         // Rutas del almacén en la carpeta privada de la app. Se calculan al
         // resolver (no al construir el contenedor) porque FileSystem depende de
         // la plataforma ya inicializada.
         static string DataPath(string fileName) =>
             Path.Combine(FileSystem.AppDataDirectory, fileName);
+
+        static bool LocalDiagnosticsEnabled()
+        {
+            try
+            {
+                return string.Equals(
+                           Environment.GetEnvironmentVariable("LECTOR_DIAGNOSTICS"),
+                           "1", StringComparison.Ordinal) ||
+                       File.Exists(DataPath("diagnostics.enabled"));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        // Diagnóstico del núcleo e infraestructura hacia el ILogger del host y,
+        // solo si se activa por configuración o consentimiento, a un archivo local
+        // privado, limitado y sin contenido de documentos ni claves.
+        builder.Services.AddSingleton<IDiagnosticsSink>(sp =>
+            new MauiDiagnosticsSink(sp.GetService<ILoggerFactory>(),
+                new LocalFileDiagnosticsSink(DataPath("diagnostics"), LocalDiagnosticsEnabled())));
 
         // Clave del almacén cifrado: Keystore en Android y DPAPI del usuario en Windows.
         // Nunca se guarda junto a la base de datos en claro.

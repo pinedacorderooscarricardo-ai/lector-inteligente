@@ -35,7 +35,7 @@ public sealed class CliReadingService
     /// <paramref name="fileName"/> y <paramref name="forceCodeFromFile"/> solo
     /// llegan desde la importación de documentos.
     /// </summary>
-    public async Task ReadTextAsync(string text, CliState state, bool interactive,
+    public async Task<PlaybackResult?> ReadTextAsync(string text, CliState state, bool interactive,
         string? fileName = null, bool forceCodeFromFile = false)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -89,21 +89,21 @@ public sealed class CliReadingService
         }
 
         if (!state.Speak || string.IsNullOrWhiteSpace(prepared.SpokenText))
-            return;
+            return null;
 
         var playbackRequest = _playback.CreateRequest(state, prepared.SpokenText);
         if (!interactive)
-        {
-            await _playback.PlayAsync(playbackRequest).ConfigureAwait(false);
-        }
-        else if (!_playback.TryStartBackground(playbackRequest))
+            return await _playback.PlayAsync(playbackRequest).ConfigureAwait(false);
+
+        if (!_playback.TryStartBackground(playbackRequest))
         {
             _console.WriteLine("Ya hay una lectura en curso. Usa 'detener' o espera a que termine.");
         }
+        return null;
     }
 
     /// <summary>Importa un documento y lo entrega al flujo de lectura.</summary>
-    public async Task ReadFileAsync(string path, CliState state, bool interactive)
+    public async Task<PlaybackResult?> ReadFileAsync(string path, CliState state, bool interactive)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(state);
@@ -114,7 +114,7 @@ public sealed class CliReadingService
         var document = await _documents.ImportAsync(path).ConfigureAwait(false);
         _console.WriteLine($"Documento: {document.Title} | formato: {document.Format} | " +
                           $"{(document.IsCode ? "código" : "texto")} | {document.Content.Length} caracteres");
-        await ReadTextAsync(document.Content, state, interactive, document.Title, document.IsCode)
+        return await ReadTextAsync(document.Content, state, interactive, document.Title, document.IsCode)
             .ConfigureAwait(false);
     }
 }

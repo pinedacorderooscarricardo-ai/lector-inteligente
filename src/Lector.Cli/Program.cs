@@ -1,5 +1,6 @@
 using System.Runtime.Versioning;
 using System.Text;
+using Lector.Infrastructure.Diagnostics;
 using Lector.Shared.Errors;
 
 namespace Lector.Cli;
@@ -32,7 +33,8 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Error: {UserFacingErrors.Describe(ex)}");
+            Console.Error.WriteLine(
+                $"Error: {LocalFileDiagnosticsSink.Redact(UserFacingErrors.Describe(ex), 1000)}");
             return CliExitCodes.Failure;
         }
     }

@@ -1126,6 +1126,70 @@ public class InfrastructureTests
     }
 
     [Fact]
+    public async Task VoiceManager_OnlineNameHint_ExcludesOfflineStatusWithoutProbing()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var voice = new SpeechVoice("online-voz", "Microsoft Zira Online", "es-ES",
+            "Microsoft Zira Online", IsOffline: false, EngineId: "local", Platform: "Prueba",
+            IsInstalled: true, IsDownloaded: true, NameIndicatesOnline: true);
+        var engine = new FakeEngine("local", requiresInternet: false, isOfflineVoice: true,
+            works: true, voices: new[] { voice });
+        manager.RegisterEngine(engine);
+
+        var available = Assert.Single(await manager.GetVoicesAsync());
+
+        // El nombre «Online» es solo una pista: puede excluir la voz del modo sin
+        // conexión, pero no equivale a una capacidad declarada por la plataforma ni
+        // sustituye la certificación como local (que exige síntesis real).
+        Assert.Equal(0, engine.SynthesisCalls);
+        Assert.False(available.IsAvailableOffline);
+        Assert.Equal(VoiceAvailabilityState.RequiresInternet, available.State);
+        Assert.Null(available.RequiresInternet);
+        Assert.True(available.Voice.NameIndicatesOnline);
+    }
+
+    [Fact]
+    public async Task VoiceManager_WithoutOnlineNameHint_RequiresSuccessfulSynthesisForOffline()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var voice = new SpeechVoice("voz-local", "Voz instalada", "es-ES",
+            "Voz instalada", IsOffline: true, EngineId: "local", Platform: "Prueba",
+            IsInstalled: true, IsDownloaded: true, NameIndicatesOnline: false);
+        var engine = new FakeEngine("local", requiresInternet: false, isOfflineVoice: true,
+            works: true, voices: new[] { voice });
+        manager.RegisterEngine(engine);
+
+        var available = Assert.Single(await manager.GetVoicesAsync());
+
+        Assert.Equal(1, engine.SynthesisCalls);
+        Assert.True(available.IsAvailableOffline);
+        Assert.Equal(VoiceAvailabilityState.VerifiedOffline, available.State);
+        Assert.Null(available.RequiresInternet);
+    }
+
+    [Fact]
+    public async Task VoiceManager_FailedSynthesisProbe_IsNeverMarkedOffline()
+    {
+        using var store = new LocalStore(TempFile(".db"));
+        var manager = new VoiceManager(store);
+        var voice = new SpeechVoice("voz-rota", "Voz sin síntesis", "es-ES",
+            "Voz sin síntesis", IsOffline: true, EngineId: "local", Platform: "Prueba",
+            IsInstalled: true, IsDownloaded: true, NameIndicatesOnline: false);
+        var engine = new FakeEngine("local", requiresInternet: false, isOfflineVoice: true,
+            works: false, voices: new[] { voice });
+        manager.RegisterEngine(engine);
+
+        var available = Assert.Single(await manager.GetVoicesAsync());
+
+        Assert.Equal(1, engine.SynthesisCalls);
+        Assert.False(available.IsAvailableOffline);
+        Assert.Equal(VoiceAvailabilityState.VerificationFailed, available.State);
+        Assert.NotNull(available.VerificationError);
+    }
+
+    [Fact]
     public async Task VoiceManager_ProbeRestoresPreviousVoice()
     {
         using var store = new LocalStore(TempFile(".db"));

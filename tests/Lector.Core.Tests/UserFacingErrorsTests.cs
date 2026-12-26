@@ -40,7 +40,28 @@ public class UserFacingErrorsTests
         var ex = new StorageKeyMismatchException();
 
         Assert.IsAssignableFrom<InvalidOperationException>(ex);
+        Assert.Equal(StorageKeyFailureKind.KeyMismatch, ex.Kind);
+        Assert.True(ex.IsRecoverable);
         Assert.Equal(StorageKeyMismatchException.DefaultMessage, UserFacingErrors.Describe(ex));
+    }
+
+    [Theory]
+    [InlineData(StorageKeyFailureKind.MalformedKey, StorageKeyAccessException.MalformedKeyMessage)]
+    [InlineData(StorageKeyFailureKind.AccessDenied, StorageKeyAccessException.AccessDeniedMessage)]
+    [InlineData(StorageKeyFailureKind.TemporarilyUnavailable, StorageKeyAccessException.TemporarilyUnavailableMessage)]
+    [InlineData(StorageKeyFailureKind.ProviderUnavailable, StorageKeyAccessException.ProviderUnavailableMessage)]
+    public void KeepsTypedStorageKeyErrorMessageWithoutLeakingInnerDetails(
+        StorageKeyFailureKind kind, string expected)
+    {
+        var ex = new StorageKeyAccessException(kind, expected,
+            new IOException(@"fallo en C:\Usuarios\ana\secreto.key"));
+
+        var message = UserFacingErrors.Describe(ex);
+
+        Assert.Equal(expected, message);
+        Assert.DoesNotContain("Usuarios", message);
+        Assert.DoesNotContain("secreto.key", message);
+        Assert.Equal(kind is StorageKeyFailureKind.MalformedKey, ex.IsRecoverable);
     }
 
     [Fact]

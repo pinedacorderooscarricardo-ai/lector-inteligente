@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Lector.Core.Abstractions;
+using Lector.Shared.Errors;
 
 namespace Lector.Infrastructure.Storage.Security;
 
@@ -33,9 +34,16 @@ internal sealed class StorageKeyCheck
             return string.Equals(File.ReadAllText(_path).Trim(), Compute(),
                 StringComparison.Ordinal);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (UnauthorizedAccessException ex)
         {
-            return false;
+            // No poder leer el testigo no demuestra que la clave sea distinta:
+            // se conserva el error de permisos para que la UI no ofrezca apartar
+            // la base como si fuera un desajuste de clave.
+            throw StorageKeyAccessException.AccessDenied(ex);
+        }
+        catch (IOException ex)
+        {
+            throw StorageKeyAccessException.TemporarilyUnavailable(ex);
         }
     }
 

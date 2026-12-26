@@ -101,7 +101,7 @@ internal sealed class VoiceCatalogReader
     private static VoiceAvailabilityState Classify(SpeechVoice voice, ISpeechEngine engine,
         VerificationOutcome outcome)
     {
-        if (voice.RequiresInternet == true || engine.RequiresInternet)
+        if (voice.RequiresInternet == true || voice.NameIndicatesOnline == true || engine.RequiresInternet)
             return VoiceAvailabilityState.RequiresInternet;
         if (outcome.Verified)
             return VoiceAvailabilityState.VerifiedOffline;

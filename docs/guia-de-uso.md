@@ -166,6 +166,10 @@ Borrar el historial no borra los archivos originales.
   el dispositivo.
 - Una voz solo se marca como local tras una síntesis de prueba real. Las voces de
   red se excluyen con «Solo voces locales».
+- Que el nombre de una voz SAPI contenga «Online» es solo una pista conservadora para
+  excluirla del modo sin conexión: nunca se usa para marcarla como local. La etiqueta
+  «local» exige siempre que la prueba real de síntesis haya generado audio válido en
+  ese dispositivo.
 - El motor TTS del sistema puede necesitar Internet la primera vez para descargar
   una voz; eso depende del sistema operativo y del fabricante, no de la app.
 - En Windows la voz de la consola es SAPI 5; en la app, WinRT. En Android, el motor
@@ -201,6 +205,13 @@ Opciones por comando: `-n`/`--sin-hablar`, `--hablar`, `--codigo`, `--texto`,
 `--modo-codigo`, `--simbolos`, `--numeros`, `--emojis`, `--cultura`, `--voz`,
 `--velocidad`, `--volumen`, `--guardar` y `--lenguaje`/`--language`. El detalle está
 en [`arquitectura/cli.md`](arquitectura/cli.md).
+
+Cada lectura tiene un máximo de 30 minutos en total, configurable con
+`LECTOR_CLI_TIMEOUT_MINUTES` (minutos decimales positivos). Si se agota, la lectura se
+detiene y la consola no interactiva devuelve código `1`. Los errores públicos se
+muestran sin rutas locales ni detalles internos; para obtener el detalle técnico de
+los diagnósticos en `stderr` hay que activar expresamente
+`LECTOR_CLI_DIAGNOSTICO_DETALLADO` (`1`, `true`, `si`/`sí` o `yes`).
 
 ## 10. Problemas frecuentes
 

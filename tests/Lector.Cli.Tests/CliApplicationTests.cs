@@ -356,6 +356,57 @@ public class CliApplicationTests
         Assert.Equal(1, CountOccurrences(host.Console.OutputText, "Lector> "));
     }
 
+    [Fact]
+    public async Task Dispatch_LeerOnTimeout_FailsAndDoesNotReportCompletion()
+    {
+        var host = new CliTestHost(playbackTimeout: TimeSpan.FromMilliseconds(100));
+
+        Assert.False(await host.DispatchAsync("leer", "hola"));
+
+        Assert.Equal(CliExitCodes.Failure, await host.Application.RunAsync(new[] { "leer", "hola" }));
+        Assert.Contains("[lectura detenida: se superó el tiempo máximo]",
+            host.Console.OutputText, StringComparison.Ordinal);
+        Assert.DoesNotContain("[lectura terminada]", host.Console.OutputText,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Dispatch_FileOnTimeout_Fails()
+    {
+        var host = new CliTestHost(playbackTimeout: TimeSpan.FromMilliseconds(100));
+        host.Documents.Document = new ImportedDocument("demo.txt", "demo.txt", "hola",
+            IsCode: false, Format: "txt");
+
+        Assert.False(await host.DispatchAsync("archivo", "demo.txt"));
+        Assert.DoesNotContain("[lectura terminada]", host.Console.OutputText,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Interactive_TimeoutShowsNoticeAndAllowsNextCommand()
+    {
+        var host = new CliTestHost(playbackTimeout: TimeSpan.FromMilliseconds(100));
+
+        Assert.True(await host.Application.DispatchAsync(new[] { "leer", "hola" }, interactive: true));
+        await WaitUntilAsync(() => !host.PlaybackService.IsBusy);
+
+        Assert.Contains("[lectura detenida: se superó el tiempo máximo]",
+            host.Console.OutputText, StringComparison.Ordinal);
+        Assert.True(await host.Application.DispatchAsync(new[] { "estado" }, interactive: true));
+        Assert.Contains("Estado:", host.Console.OutputText, StringComparison.Ordinal);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (!condition())
+        {
+            if (DateTime.UtcNow >= deadline)
+                Assert.Fail("La condición no se cumplió a tiempo.");
+            await Task.Delay(10);
+        }
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         var count = 0;

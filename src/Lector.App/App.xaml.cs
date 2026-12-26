@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Lector.App.Views;
 using Lector.Core.Abstractions;
+using Lector.Presentation.Platform;
 using Lector.Presentation.ViewModels;
 using Lector.Shared.Errors;
 
@@ -15,12 +16,13 @@ public partial class App : Application
     private readonly Func<IPreferencesStore> _resolvePreferences;
     private readonly IStorageRecovery _storageRecovery;
     private readonly IDiagnosticsSink _diagnostics;
+    private readonly IClipboardService _clipboard;
     // Nulo mientras solo se muestra la pantalla de recuperación: el almacén aún
     // no se ha podido abrir y no hay cola de preferencias que volcar.
     private IPreferencesStore? _preferences;
 
     public App(Func<AppShell> resolveShell, Func<IPreferencesStore> resolvePreferences,
-        IStorageRecovery storageRecovery, IDiagnosticsSink diagnostics)
+        IStorageRecovery storageRecovery, IDiagnosticsSink diagnostics, IClipboardService clipboard)
     {
         // InitializeComponent carga App.xaml (Colors/Styles). Debe ejecutarse antes
         // de crear ninguna página: MainPage usa StaticResource de esos diccionarios.
@@ -33,6 +35,7 @@ public partial class App : Application
         _storageRecovery = storageRecovery ??
             throw new ArgumentNullException(nameof(storageRecovery));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
+        _clipboard = clipboard ?? throw new ArgumentNullException(nameof(clipboard));
     }
 
     protected override Window CreateWindow(IActivationState? activationState)
@@ -54,12 +57,13 @@ public partial class App : Application
             rootPage = _resolveShell();
             _preferences = _resolvePreferences();
         }
-        catch (StorageKeyMismatchException ex)
+        catch (StorageKeyAccessException ex)
         {
             _diagnostics.Log(DiagnosticLevel.Error, nameof(App),
-                "La clave del almacén no coincide con la base de datos: se ofrece apartar la base y empezar de cero.",
+                $"No se pudo abrir el almacén con la clave actual ({ex.Kind}): " +
+                "se muestra una pantalla de estado sin modificar archivos.",
                 ex);
-            rootPage = CreateRecoveryPage(() => window!);
+            rootPage = CreateRecoveryPage(() => window!, ex.Kind);
         }
 
         window = new Window(rootPage);
@@ -87,28 +91,44 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Pantalla que explica que la clave no corresponde a la base cifrada y
-    /// ofrece apartar la base (sin borrarla) para empezar de cero. Se construye
-    /// como raíz de la ventana porque el resto de la app depende del almacén.
+    /// Pantalla que explica el estado del almacén. Solo la clave que no coincide
+    /// ofrece apartar la base (sin borrarla) y empezar de cero; los demás fallos
+    /// permiten reintentar o salir sin tocar archivos. Se construye como raíz de
+    /// la ventana porque el resto de la app depende del almacén.
     /// </summary>
-    private Page CreateRecoveryPage(Func<Window> getWindow)
+    private Page CreateRecoveryPage(Func<Window> getWindow, StorageKeyFailureKind failureKind)
     {
         var viewModel = new StorageRecoveryViewModel(
             _storageRecovery,
             location => SwitchToMainShell(getWindow(), location),
-            exit: () => Application.Current?.Quit());
+            exit: () => Application.Current?.Quit(),
+            failureKind: failureKind,
+            retry: () => SwitchToMainShell(getWindow(), quarantineFolder: null),
+            exportDiagnostics: text => _clipboard.SetTextAsync(text),
+            appVersion: typeof(App).Assembly.GetName().Version?.ToString() ?? string.Empty,
+            platform: OperatingSystem.IsWindows() ? "windows" :
+                OperatingSystem.IsAndroid() ? "android" : "unknown");
         return new RecoveryPage(viewModel);
     }
 
     /// <summary>
-    /// Sustituye la pantalla de recuperación por la aplicación normal una vez
-    /// apartada la base incompatible. Si el almacén nuevo tampoco se puede abrir,
-    /// la excepción llega al ViewModel, que la muestra en la propia pantalla.
+    /// Sustituye la pantalla de estado por la aplicación normal una vez apartada
+    /// una base incompatible o cuando el usuario reintenta tras corregir la clave
+    /// o los permisos. Si el almacén sigue sin poder abrirse, la excepción llega
+    /// al ViewModel, que la muestra en la propia pantalla.
     /// </summary>
-    private void SwitchToMainShell(Window window, string quarantineFolder)
+    private void SwitchToMainShell(Window window, string? quarantineFolder)
     {
-        _diagnostics.Log(DiagnosticLevel.Information, nameof(App),
-            $"Almacén incompatible apartado en '{quarantineFolder}': se abre un almacén nuevo.");
+        if (!string.IsNullOrEmpty(quarantineFolder))
+        {
+            _diagnostics.Log(DiagnosticLevel.Information, nameof(App),
+                "Almacén incompatible apartado: se abre un almacén nuevo.");
+        }
+        else
+        {
+            _diagnostics.Log(DiagnosticLevel.Information, nameof(App),
+                "Reintento de apertura del almacén tras un error de clave.");
+        }
         var shell = _resolveShell();
         _preferences = _resolvePreferences();
         window.Page = shell;

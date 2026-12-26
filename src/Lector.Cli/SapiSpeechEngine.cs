@@ -70,23 +70,23 @@ public sealed class SapiSpeechEngine : ISpeechEngine, ISpeechEngineStateKeeper
                     continue;
 
                 var info = installed.VoiceInfo;
-                // SAPI distingue las voces "Online" (nube) de las locales. Solo las
-                // locales se presentan como compatibles con el modo sin conexión.
-                var requiresInternet = info.Name.Contains("Online", StringComparison.OrdinalIgnoreCase);
+                // El nombre «Online» de SAPI es solo una pista: excluye la voz del
+                // modo sin conexión, pero no sustituye la verificación de VoiceManager.
+                var nameIndicatesOnline = info.Name.Contains("Online", StringComparison.OrdinalIgnoreCase);
                 voices.Add(new SpeechVoice(
                     Id: info.Name,
                     Name: info.Name,
                     Culture: info.Culture?.Name ?? string.Empty,
-                    DisplayName: $"{info.Name} ({info.Culture?.Name ?? "?"}) [{(requiresInternet ? "nube" : "local")}]",
-                    IsOffline: !requiresInternet,
+                    DisplayName: $"{info.Name} ({info.Culture?.Name ?? "?"})",
+                    IsOffline: !nameIndicatesOnline,
                     Gender: MapGender(info.Gender),
                     IsNeural: false,
                     EngineId: Id,
                     Language: info.Culture?.TwoLetterISOLanguageName,
                     Platform: Platform,
                     IsInstalled: true,
-                    IsDownloaded: !requiresInternet,
-                    RequiresInternet: requiresInternet));
+                    IsDownloaded: !nameIndicatesOnline,
+                    NameIndicatesOnline: nameIndicatesOnline));
             }
             return voices;
         }

@@ -46,7 +46,7 @@ public static class UserFacingErrors
             SpeechEngineBusyException busy => busy.Message,
             // La pantalla de recuperación del almacén necesita distinguir este
             // caso de un fallo interno; el mensaje es estable y accionable.
-            StorageKeyMismatchException mismatch => mismatch.Message,
+            StorageKeyAccessException keyError => keyError.Message,
             InvalidOperationException => "La operación no se pudo completar.",
             _ => "Se produjo un error inesperado."
         };

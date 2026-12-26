@@ -196,6 +196,42 @@ public class AdapterTests
     }
 
     [Fact]
+    public async Task PreferencesStoreAdapter_FlushThenReopen_PreservesPreferencesAndHistory()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db");
+        try
+        {
+            using (var store = new LocalStore(path))
+            {
+                var adapter = new PreferencesStoreAdapter(store);
+                // Escrituras encoladas sin esperar + historial: el volcado acotado
+                // debe dejarlas íntegras antes de que el proceso termine.
+                _ = adapter.SetAsync("Preferencia", "guardada");
+                _ = adapter.SetAsync("Velocidad", 1.25);
+                store.AddReadingHistory(new ReadingHistoryEntry(
+                    "h1", "documento.txt", @"C:\docs\documento.txt", "txt", false,
+                    DateTimeOffset.UtcNow.Ticks));
+
+                await adapter.FlushAsync();
+                await adapter.DisposeAsync();
+            }
+
+            using var reopened = new LocalStore(path);
+            Assert.Equal("guardada", reopened.GetSetting<string>("Preferencia"));
+            Assert.Equal(1.25, reopened.GetSetting<double>("Velocidad"));
+            var entry = Assert.Single(reopened.GetReadingHistory());
+            Assert.Equal("documento.txt", entry.Title);
+        }
+        finally
+        {
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            {
+                try { File.Delete(path + suffix); } catch (IOException) { }
+            }
+        }
+    }
+
+    [Fact]
     public void PreferencesStoreAdapter_FlushTimeoutCoversBusyTimeout()
     {
         using var store = new LocalStore(Path.Combine(Path.GetTempPath(), $"lector-{Guid.NewGuid():N}.db"));

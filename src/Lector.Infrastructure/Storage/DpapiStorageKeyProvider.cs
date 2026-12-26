@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Lector.Core.Abstractions;
+using Lector.Shared.Errors;
 
 namespace Lector.Infrastructure.Storage;
 
@@ -17,14 +18,27 @@ public sealed class DpapiStorageKeyProvider : IStorageKeyProvider
     private static readonly TimeSpan ReadRetryWindow = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ReadRetryDelay = TimeSpan.FromMilliseconds(50);
 
+    private readonly TimeSpan _readRetryWindow;
+    private readonly TimeSpan _readRetryDelay;
     private readonly string _keyPath;
     private readonly object _sync = new();
     private byte[]? _cached;
 
     public DpapiStorageKeyProvider(string keyPath)
+        : this(keyPath, ReadRetryWindow, ReadRetryDelay)
+    {
+    }
+
+    internal DpapiStorageKeyProvider(string keyPath, TimeSpan readRetryWindow, TimeSpan readRetryDelay)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(keyPath);
+        if (readRetryWindow < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(readRetryWindow));
+        if (readRetryDelay < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(readRetryDelay));
         _keyPath = keyPath;
+        _readRetryWindow = readRetryWindow;
+        _readRetryDelay = readRetryDelay;
     }
 
     public byte[] GetKey()
@@ -34,38 +48,70 @@ public sealed class DpapiStorageKeyProvider : IStorageKeyProvider
             if (_cached is not null)
                 return _cached;
 
-            if (File.Exists(_keyPath))
-                return _cached = ReadProtectedKey();
-
-            var created = RandomNumberGenerator.GetBytes(IStorageKeyProvider.KeyLength);
-            var protectedKey = ProtectedData.Protect(created, optionalEntropy: null,
-                DataProtectionScope.CurrentUser);
-
-            var directory = Path.GetDirectoryName(_keyPath);
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
             try
             {
-                // CreateNew: si dos procesos (app y consola) arrancan a la vez, solo
-                // uno crea la clave y el otro lee la del ganador. Sobrescribirla
-                // dejaría la base cifrada con una clave que ya no existe.
-                using var stream = new FileStream(_keyPath, FileMode.CreateNew,
-                    FileAccess.Write, FileShare.None);
-                stream.Write(protectedKey);
-                stream.Flush(flushToDisk: true);
+                if (File.Exists(_keyPath))
+                    return _cached = ReadProtectedKey();
+
+                var created = RandomNumberGenerator.GetBytes(IStorageKeyProvider.KeyLength);
+                byte[] protectedKey;
+                try
+                {
+                    protectedKey = ProtectedData.Protect(created, optionalEntropy: null,
+                        DataProtectionScope.CurrentUser);
+                }
+                catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
+                {
+                    throw StorageKeyAccessException.ProviderUnavailable(ex);
+                }
+
+                var directory = Path.GetDirectoryName(_keyPath);
+                if (!string.IsNullOrEmpty(directory))
+                    Directory.CreateDirectory(directory);
+
+                FileStream stream;
+                try
+                {
+                    // CreateNew: si dos procesos (app y consola) arrancan a la vez, solo
+                    // uno crea la clave y el otro lee la del ganador. Sobrescribirla
+                    // dejaría la base cifrada con una clave que ya no existe.
+                    stream = new FileStream(_keyPath, FileMode.CreateNew,
+                        FileAccess.Write, FileShare.None);
+                }
+                catch (IOException) when (File.Exists(_keyPath))
+                {
+                    return _cached = ReadProtectedKey();
+                }
+
+                using (stream)
+                {
+                    stream.Write(protectedKey);
+                    stream.Flush(flushToDisk: true);
+                }
                 return _cached = created;
             }
-            catch (IOException) when (File.Exists(_keyPath))
+            catch (StorageKeyAccessException)
             {
-                return _cached = ReadProtectedKey();
+                throw;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw StorageKeyAccessException.AccessDenied(ex);
+            }
+            catch (IOException ex)
+            {
+                throw StorageKeyAccessException.TemporarilyUnavailable(ex);
+            }
+            catch (PlatformNotSupportedException ex)
+            {
+                throw StorageKeyAccessException.ProviderUnavailable(ex);
             }
         }
     }
 
     private byte[] ReadProtectedKey()
     {
-        var deadline = DateTime.UtcNow + ReadRetryWindow;
+        var deadline = DateTime.UtcNow + _readRetryWindow;
         while (true)
         {
             try
@@ -73,23 +119,43 @@ public sealed class DpapiStorageKeyProvider : IStorageKeyProvider
                 var protectedKey = File.ReadAllBytes(_keyPath);
                 if (protectedKey.Length > 0)
                 {
-                    var key = ProtectedData.Unprotect(protectedKey, optionalEntropy: null,
-                        DataProtectionScope.CurrentUser);
+                    byte[] key;
+                    try
+                    {
+                        // Solo un blob que DPAPI no puede descifrar se clasifica como
+                        // clave dañada; los fallos de E/S o permisos no llegan aquí.
+                        key = ProtectedData.Unprotect(protectedKey, optionalEntropy: null,
+                            DataProtectionScope.CurrentUser);
+                    }
+                    catch (CryptographicException ex)
+                    {
+                        throw StorageKeyAccessException.MalformedKey(ex);
+                    }
+
                     if (key.Length != IStorageKeyProvider.KeyLength)
-                        throw new InvalidDataException(
-                            $"La clave del almacén debe tener {IStorageKeyProvider.KeyLength} bytes; " +
-                            $"el archivo tiene {key.Length}.");
+                    {
+                        throw StorageKeyAccessException.MalformedKey(
+                            new InvalidDataException(
+                                $"La clave del almacén debe tener {IStorageKeyProvider.KeyLength} bytes; " +
+                                $"el archivo tiene {key.Length}."));
+                    }
                     return key;
                 }
             }
-            catch (IOException) when (DateTime.UtcNow < deadline)
+            catch (UnauthorizedAccessException ex)
             {
-                // Otro proceso la está escribiendo: se reintenta.
+                throw StorageKeyAccessException.AccessDenied(ex);
+            }
+            catch (IOException ex)
+            {
+                if (DateTime.UtcNow >= deadline)
+                    throw StorageKeyAccessException.TemporarilyUnavailable(ex);
             }
 
             if (DateTime.UtcNow >= deadline)
-                throw new InvalidDataException($"El archivo de clave '{_keyPath}' no contiene una clave legible.");
-            Thread.Sleep(ReadRetryDelay);
+                throw StorageKeyAccessException.MalformedKey(
+                    new InvalidDataException("El archivo de clave está vacío o incompleto."));
+            Thread.Sleep(_readRetryDelay);
         }
     }
 }

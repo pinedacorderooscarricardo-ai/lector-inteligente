@@ -19,7 +19,9 @@ namespace Lector.Cli;
 internal sealed class CliRuntime : IAsyncDisposable
 {
     private readonly SystemCliConsole _console = new();
-    private readonly ConsoleDiagnosticsSink _diagnostics = new();
+    private readonly ConsoleDiagnosticsSink _diagnostics = new(
+        ConsoleDiagnosticsSink.IsDetailedRequested(
+            Environment.GetEnvironmentVariable(ConsoleDiagnosticsSink.DetailedEnvironmentVariable)));
     private SapiSpeechEngine? _engine;
     private DirectSpeechPlaybackEngine? _playbackEngine;
     private LectorServices? _services;
@@ -60,7 +62,9 @@ internal sealed class CliRuntime : IAsyncDisposable
         _services = LectorComposition.Create(dbPath, _engine, _playbackEngine, engineCoordinator,
             _diagnostics, keyProvider);
 
-        var session = new PlaybackSession(_playbackEngine, _console.Out, TimeSpan.FromMinutes(30));
+        var timeout = PlaybackSession.ResolveTimeout(
+            Environment.GetEnvironmentVariable(PlaybackSession.TimeoutEnvironmentVariable));
+        var session = new PlaybackSession(_playbackEngine, _console.Out, timeout);
         _playbackService = new CliPlaybackService(_playbackEngine, session,
             new CliPlaybackCoordinator(), _console);
         var reading = new CliReadingService(_services.Reading, _services.Documents,

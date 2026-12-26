@@ -80,7 +80,14 @@ encabezado o por la etapa a la que pertenecen.
 | 2026-12-23 | [`arranque-windows-2026-12-23.md`](arranque-windows-2026-12-23.md) | Primera ejecución de la app Windows: Windows App SDK autocontenido (sin Windows App Runtime), ventana abierta; interfaz no pintada por limitación del entorno (OS 17763 < 19041). |
 | 2026-12-23 | [`cierre-r11-sqlite3mc-2026-12-23.md`](cierre-r11-sqlite3mc-2026-12-23.md) | Cierre de R-11: `SQLite3MC.PCLRaw.bundle` 2.8.0 con SQLite 3.54.1 en formato SQLCipher 4; verificación completa. |
 
-## 6. Documentos fuera de esta carpeta
+## 6. Refactor interno y correcciones posteriores a la 1.0.0 (2026-12-24/26)
+
+| Fecha | Informe | Contenido |
+|---|---|---|
+| 2026-12-25 | [`refactor-extractores-narrador-2026-12-25.md`](refactor-extractores-narrador-2026-12-25.md) | Descomposición de `PdfTextExtractor`, `RtfTextExtractor` y `StatementNarrator` en fachada y colaboradores internos (ADR-0005). |
+| 2026-12-26 | [`correccion-auditoria-tecnica-2026-12-26.md`](correccion-auditoria-tecnica-2026-12-26.md) | Corrección incremental del plan de auditoría: CI/SCA MAUI, timeout CLI, conexiones SQLite, ciclo de vida, voces, diagnósticos y empaquetado. |
+
+## 7. Documentos fuera de esta carpeta
 
 - [`../auditoria-tecnica-inicial.md`](../auditoria-tecnica-inicial.md) y
   [`../cambios-aplicados.md`](../cambios-aplicados.md): auditoría inicial y FASES 1–11
