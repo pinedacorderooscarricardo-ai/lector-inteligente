@@ -2,7 +2,9 @@
   <PropertyGroup>
     <!-- Se anula el TFM global de Directory.Build.props: MAUI usa TFMs específicos por plataforma. -->
     <TargetFramework></TargetFramework>
-    <TargetFrameworks>net10.0-android;net10.0-windows10.0.19041.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(AppTargetFramework)' != ''">$(AppTargetFramework)</TargetFrameworks>
+    <TargetFrameworks Condition="'$(AppTargetFramework)' == ''">net10.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="'$(AppTargetFramework)' == '' and ($([MSBuild]::IsOSPlatform('windows')) or '$(EnableWindowsTargeting)' == 'true')">$(TargetFrameworks);net10.0-windows10.0.19041.0</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <UseMaui>true</UseMaui>
     <SingleProject>true</SingleProject>
