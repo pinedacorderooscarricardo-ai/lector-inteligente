@@ -32,12 +32,18 @@ internal static class AppThemeHelper
         };
     }
 
+    /// <summary>Aplica y persiste un tema concreto (lo usan el botón de Configuración y los temas del lector).</summary>
+    public static void Apply(Application app, AppTheme theme)
+    {
+        app.UserAppTheme = theme;
+        Preferences.Set(ThemeKey, theme.ToString());
+    }
+
     /// <summary>Alterna claro/oscuro, lo aplica y lo persiste. Devuelve el tema efectivo resultante.</summary>
     public static AppTheme Toggle(Application app)
     {
         var next = EffectiveTheme(app) == AppTheme.Dark ? AppTheme.Light : AppTheme.Dark;
-        app.UserAppTheme = next;
-        Preferences.Set(ThemeKey, next.ToString());
+        Apply(app, next);
         return next;
     }
 }

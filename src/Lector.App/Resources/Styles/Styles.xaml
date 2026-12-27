@@ -21,12 +21,6 @@
         <Setter Property="FontSize" Value="12" />
     </Style>
 
-    <Style x:Key="StatusText" TargetType="Label">
-        <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextSecondary}, Dark={StaticResource TextSecondaryDark}}" />
-        <Setter Property="FontSize" Value="13" />
-        <Setter Property="LineBreakMode" Value="TailTruncation" />
-    </Style>
-
     <Style x:Key="ErrorText" TargetType="Label">
         <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource ErrorStrong}, Dark={StaticResource ErrorStrongDark}}" />
         <Setter Property="FontSize" Value="12" />
@@ -36,7 +30,7 @@
     <Style x:Key="Card" TargetType="Border">
         <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource Surface}, Dark={StaticResource SurfaceDark}}" />
         <Setter Property="Stroke" Value="{AppThemeBinding Light={StaticResource BorderColor}, Dark={StaticResource BorderColorDark}}" />
-        <Setter Property="StrokeShape" Value="RoundRectangle 12" />
+        <Setter Property="StrokeShape" Value="RoundRectangle 14" />
         <Setter Property="StrokeThickness" Value="1" />
         <Setter Property="Padding" Value="16" />
     </Style>
@@ -67,7 +61,7 @@
     </Style>
 
     <Style x:Key="PastelSwitch" TargetType="Switch">
-        <Setter Property="OnColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryStrongDark}}" />
+        <Setter Property="OnColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryFillDark}}" />
         <Setter Property="OffColor" Value="{AppThemeBinding Light={StaticResource BorderColor}, Dark={StaticResource BorderColorDark}}" />
         <Setter Property="ThumbColor" Value="{AppThemeBinding Light={StaticResource White}, Dark={StaticResource AppBackgroundDark}}" />
         <Setter Property="MinimumHeightRequest">
@@ -83,8 +77,8 @@
 
     <Style x:Key="PastelSlider" TargetType="Slider">
         <Setter Property="MinimumTrackColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryStrongDark}}" />
-        <Setter Property="MaximumTrackColor" Value="{AppThemeBinding Light={StaticResource PrimaryPastel}, Dark={StaticResource PrimaryPastelDark}}" />
-        <Setter Property="ThumbColor" Value="{AppThemeBinding Light={StaticResource White}, Dark={StaticResource PrimaryStrongDark}}" />
+        <Setter Property="MaximumTrackColor" Value="{AppThemeBinding Light={StaticResource TrackColor}, Dark={StaticResource TrackColorDark}}" />
+        <Setter Property="ThumbColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryStrongDark}}" />
         <Setter Property="MinimumHeightRequest">
             <OnPlatform x:TypeArguments="x:Double">
                 <On Platform="Default" Value="44" />
@@ -186,11 +180,12 @@
     <Style x:Key="PlayerButton" TargetType="Button" BasedOn="{StaticResource FocusableButton}">
         <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryFillDark}}" />
         <Setter Property="TextColor" Value="{StaticResource White}" />
-        <Setter Property="FontSize" Value="26" />
+        <Setter Property="FontSize" Value="24" />
         <Setter Property="Padding" Value="0" />
         <Setter Property="WidthRequest" Value="64" />
         <Setter Property="HeightRequest" Value="64" />
         <Setter Property="CornerRadius" Value="32" />
+        <Setter Property="BorderWidth" Value="0" />
         <Setter Property="HorizontalOptions" Value="Center" />
         <Setter Property="VerticalOptions" Value="Center" />
     </Style>
@@ -207,33 +202,88 @@
         <Setter Property="VerticalOptions" Value="Center" />
     </Style>
 
-    <!-- Paneles de la imagen: etiquetas de campo y cabeceras de banda roja -->
+    <!-- Reproductor inferior: botones de icono y selector compacto -->
+    <Style x:Key="PlayerIconButton" TargetType="ImageButton">
+        <Setter Property="BackgroundColor" Value="Transparent" />
+        <Setter Property="WidthRequest" Value="44" />
+        <Setter Property="HeightRequest" Value="44" />
+        <Setter Property="Padding" Value="10" />
+        <Setter Property="CornerRadius" Value="22" />
+        <Setter Property="Aspect" Value="AspectFit" />
+        <Setter Property="VerticalOptions" Value="Center" />
+    </Style>
+
+    <Style x:Key="PlayerPicker" TargetType="Picker">
+        <Setter Property="BackgroundColor" Value="Transparent" />
+        <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextPrimary}, Dark={StaticResource TextPrimaryDark}}" />
+        <Setter Property="TitleColor" Value="{AppThemeBinding Light={StaticResource TextSecondary}, Dark={StaticResource TextSecondaryDark}}" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="MinimumHeightRequest" Value="40" />
+        <Setter Property="VerticalOptions" Value="Center" />
+    </Style>
+
+    <!-- Paneles heredados (Voces, Código y Configuración) -->
     <Style x:Key="PanelFieldLabel" TargetType="Label">
         <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextPrimary}, Dark={StaticResource TextPrimaryDark}}" />
         <Setter Property="FontSize" Value="14" />
         <Setter Property="VerticalTextAlignment" Value="Center" />
     </Style>
 
-    <Style x:Key="PanelHeaderText" TargetType="Label">
-        <Setter Property="TextColor" Value="{StaticResource White}" />
-        <Setter Property="FontSize" Value="16" />
-        <Setter Property="FontAttributes" Value="Bold" />
-    </Style>
-
-    <!-- Barra lateral roja (solo en la vista ancha de MainPage). -->
-    <Style x:Key="SidebarNavButton" TargetType="Button" BasedOn="{StaticResource FocusableButton}">
+    <!-- Barra lateral de la pantalla de lectura -->
+    <Style x:Key="SidebarItem" TargetType="Border">
         <Setter Property="BackgroundColor" Value="Transparent" />
-        <Setter Property="TextColor" Value="{StaticResource SidebarText}" />
-        <Setter Property="FontSize" Value="15" />
-        <Setter Property="Padding" Value="14,10" />
-        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Stroke" Value="Transparent" />
+        <Setter Property="StrokeThickness" Value="0" />
+        <Setter Property="StrokeShape" Value="RoundRectangle 12" />
+        <Setter Property="Padding" Value="14,12" />
         <Setter Property="HorizontalOptions" Value="Fill" />
     </Style>
 
-    <Style x:Key="SidebarNavButtonActive" TargetType="Button" BasedOn="{StaticResource SidebarNavButton}">
-        <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryFillDark}}" />
-        <Setter Property="TextColor" Value="{StaticResource White}" />
+    <Style x:Key="SidebarItemSelected" TargetType="Border" BasedOn="{StaticResource SidebarItem}">
+        <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource SidebarItemSelectedBackground}, Dark={StaticResource SidebarItemSelectedBackgroundDark}}" />
+    </Style>
+
+    <Style x:Key="SidebarLabel" TargetType="Label">
+        <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SidebarItemText}, Dark={StaticResource SidebarItemTextDark}}" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="VerticalTextAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="SidebarLabelSelected" TargetType="Label" BasedOn="{StaticResource SidebarLabel}">
+        <Setter Property="TextColor" Value="{StaticResource SidebarItemSelectedForeground}" />
         <Setter Property="FontAttributes" Value="Bold" />
+    </Style>
+
+    <!-- Panel «Aa» de apariencia -->
+    <Style x:Key="AppearanceSectionLabel" TargetType="Label">
+        <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextPrimary}, Dark={StaticResource TextPrimaryDark}}" />
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="FontAttributes" Value="Bold" />
+    </Style>
+
+    <Style x:Key="AppearanceDivider" TargetType="BoxView">
+        <Setter Property="HeightRequest" Value="1" />
+        <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource DividerColor}, Dark={StaticResource DividerColorDark}}" />
+    </Style>
+
+    <Style x:Key="SizeTileButton" TargetType="Button" BasedOn="{StaticResource FocusableButton}">
+        <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource SurfaceSoft}, Dark={StaticResource SurfaceSoftDark}}" />
+        <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextSecondary}, Dark={StaticResource TextSecondaryDark}}" />
+        <Setter Property="BorderColor" Value="Transparent" />
+        <Setter Property="BorderWidth" Value="1" />
+        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="WidthRequest" Value="62" />
+        <Setter Property="HeightRequest" Value="56" />
+        <Setter Property="FontFamily" Value="Literata-Regular" />
+    </Style>
+
+    <Style x:Key="LinkButton" TargetType="Button" BasedOn="{StaticResource FocusableButton}">
+        <Setter Property="BackgroundColor" Value="Transparent" />
+        <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryStrongDark}}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="10,6" />
+        <Setter Property="MinimumHeightRequest" Value="36" />
     </Style>
 
 </ResourceDictionary>

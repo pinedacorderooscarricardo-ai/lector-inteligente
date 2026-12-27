@@ -68,6 +68,8 @@ public partial class App : Application
 
         window = new Window(rootPage);
 #if WINDOWS
+        // Barra de título vino oscuro con texto crema, como la referencia visual.
+        window.HandlerChanged += (_, _) => ApplyTitleBarColors(window);
         // Abre con un tamaño en el que se ven la barra lateral, el editor y el
         // reproductor. Se calcula desde la pantalla (píxeles / densidad) porque
         // un tamaño fijo mayor que el escritorio volvería a dejar el reproductor
@@ -89,6 +91,46 @@ public partial class App : Application
         window.Destroying += (_, _) => FlushPendingWrites(blocking: true);
         return window;
     }
+
+#if WINDOWS
+    /// <summary>
+    /// Pinta la barra de título nativa de Windows (fondo vino, botones crema).
+    /// En versiones sin personalización de barra de título se conserva la nativa.
+    /// </summary>
+    private static void ApplyTitleBarColors(Window window)
+    {
+        if (window.Handler?.PlatformView is not Microsoft.UI.Xaml.Window nativeWindow)
+            return;
+
+        try
+        {
+            // global:: evita que el namespace Windows choque con Application.Windows.
+            static global::Windows.UI.Color Rgb(byte r, byte g, byte b) =>
+                global::Windows.UI.Color.FromArgb(255, r, g, b);
+
+            var titleBar = nativeWindow.AppWindow.TitleBar;
+            var background = Rgb(0x5E, 0x11, 0x19);
+            var foreground = Rgb(0xF8, 0xEF, 0xE7);
+            var muted = Rgb(0xB8, 0x9A, 0x9D);
+            titleBar.BackgroundColor = background;
+            titleBar.ForegroundColor = foreground;
+            titleBar.InactiveBackgroundColor = background;
+            titleBar.InactiveForegroundColor = muted;
+            titleBar.ButtonBackgroundColor = background;
+            titleBar.ButtonForegroundColor = foreground;
+            titleBar.ButtonHoverBackgroundColor = Rgb(0x75, 0x13, 0x1F);
+            titleBar.ButtonHoverForegroundColor = foreground;
+            titleBar.ButtonPressedBackgroundColor = Rgb(0x43, 0x0C, 0x12);
+            titleBar.ButtonPressedForegroundColor = foreground;
+            titleBar.ButtonInactiveBackgroundColor = background;
+            titleBar.ButtonInactiveForegroundColor = muted;
+        }
+        catch (Exception)
+        {
+            // La barra de título nativa sigue siendo funcional aunque no se pueda personalizar.
+        }
+    }
+#endif
 
     /// <summary>
     /// Pantalla que explica el estado del almacén. Solo la clave que no coincide

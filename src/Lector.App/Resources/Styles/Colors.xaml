@@ -2,80 +2,131 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml">
 
-    <!-- Identidad visual (rediseño 2026-12-15): minimalista, azul sobre grises
-         azulados. Oscuro: fondo #10141D, superficie #191F2B, elevada #232C3A,
-         primario #5685F5, texto #F1F4FA / #9AA6B8, éxito #42B883.
-         Se conservan las claves históricas (MainPage/Styles enlazan por nombre)
-         remapeadas a la nueva paleta; los pares claro/oscuro se mantienen por
-         encima del contraste AA para texto (4.5:1). Sin rojo ni dorado dominantes:
-         el rojo queda solo como color de error. -->
+    <!-- Identidad visual (rediseño 2026-12-26): borgoña y crema, según la
+         referencia «WhatsApp Image 2026-12-26». Barra de título vino oscuro
+         (#5E1119), barra lateral y papel crema (#F2EFEA / #FAF7F2), acento
+         borgoña (#75131F) y resaltado rosa (#F6D8DC). Se conservan todas las
+         claves históricas para no romper enlaces existentes; los pares
+         claro/oscuro mantienen contraste AA para texto. El rojo de error sigue
+         siendo distinto del acento de marca. -->
 
     <!-- Superficies (tema claro) -->
-    <Color x:Key="AppBackground">#F5F7FA</Color>
+    <Color x:Key="AppBackground">#FAF7F2</Color>
     <Color x:Key="Surface">#FFFFFF</Color>
-    <Color x:Key="SurfaceSoft">#EDF1F7</Color>
-    <Color x:Key="BorderColor">#D5DCE8</Color>
+    <Color x:Key="SurfaceSoft">#F2EFEA</Color>
+    <Color x:Key="BorderColor">#E4DED6</Color>
 
     <!-- Primario: botones principales, interruptores, sliders, progreso -->
-    <Color x:Key="PrimaryPastel">#DCE7FD</Color>
-    <Color x:Key="PrimaryStrong">#2F5FD0</Color>
-    <!-- Texto sobre PrimaryPastel: azul muy oscuro, contraste AA -->
-    <Color x:Key="PrimaryOnPastel">#1E3A75</Color>
+    <Color x:Key="PrimaryPastel">#F5D7DB</Color>
+    <Color x:Key="PrimaryStrong">#75131F</Color>
+    <!-- Texto sobre PrimaryPastel: borgoña oscuro, contraste AA -->
+    <Color x:Key="PrimaryOnPastel">#7A1522</Color>
 
-    <!-- Éxito (pastilla «sin conexión»): verde coherente con el #42B883 oscuro -->
-    <Color x:Key="MintPastel">#DFF3EA</Color>
-    <Color x:Key="MintStrong">#14663F</Color>
+    <!-- Éxito (pastilla «sin conexión») -->
+    <Color x:Key="MintPastel">#E3F1E7</Color>
+    <Color x:Key="MintStrong">#1E6B45</Color>
 
-    <!-- Neutro para detener: superficie elevada con texto apagado, sin rojo -->
-    <Color x:Key="PeachPastel">#E6EBF2</Color>
-    <Color x:Key="PeachStrong">#33415C</Color>
+    <!-- Neutro para detener: superficie suave con texto cálido -->
+    <Color x:Key="PeachPastel">#EFEAE4</Color>
+    <Color x:Key="PeachStrong">#4A403A</Color>
 
-    <!-- Errores (único uso del rojo) -->
-    <Color x:Key="ErrorPastel">#FDE8E4</Color>
+    <!-- Errores (rojo reservado a errores, distinto del borgoña de marca) -->
+    <Color x:Key="ErrorPastel">#FBE5E2</Color>
     <Color x:Key="ErrorStrong">#B3261E</Color>
 
     <!-- Texto (tema claro) -->
-    <Color x:Key="TextPrimary">#141A26</Color>
-    <Color x:Key="TextSecondary">#55637A</Color>
+    <Color x:Key="TextPrimary">#2B2521</Color>
+    <Color x:Key="TextSecondary">#7A6F68</Color>
     <Color x:Key="White">#FFFFFF</Color>
 
-    <!-- Marca: cabeceras de tarjeta y navegación lateral, en primario neutro -->
-    <Color x:Key="BrandRed">#2F5FD0</Color>
-    <Color x:Key="BrandRedDark">#2F5FD0</Color>
-    <Color x:Key="GoldAccent">#2F5FD0</Color>
-    <Color x:Key="GoldAccentDark">#7FA3F7</Color>
-    <Color x:Key="GoldBright">#8FB0F8</Color>
-    <Color x:Key="GoldPillText">#0B1220</Color>
-    <Color x:Key="SidebarRed">#191F2B</Color>
-    <Color x:Key="SidebarRedDeep">#10141D</Color>
-    <Color x:Key="SidebarText">#F1F4FA</Color>
-    <Color x:Key="SidebarGoldText">#9AA6B8</Color>
+    <!-- Marca (claves históricas remapeadas al borgoña) -->
+    <Color x:Key="BrandRed">#75131F</Color>
+    <Color x:Key="BrandRedDark">#5E1119</Color>
+    <Color x:Key="GoldAccent">#75131F</Color>
+    <Color x:Key="GoldAccentDark">#E7B7BD</Color>
+    <Color x:Key="GoldBright">#F5D7DB</Color>
+    <Color x:Key="GoldPillText">#FFFFFF</Color>
+    <Color x:Key="SidebarRed">#F2EFEA</Color>
+    <Color x:Key="SidebarRedDeep">#E9E4DD</Color>
+    <Color x:Key="SidebarText">#2F2925</Color>
+    <Color x:Key="SidebarGoldText">#7A6F68</Color>
 
-    <!-- Tema oscuro: paleta pedida exacta sobre grises azulados -->
-    <Color x:Key="AppBackgroundDark">#10141D</Color>
-    <Color x:Key="SurfaceDark">#191F2B</Color>
-    <Color x:Key="SurfaceSoftDark">#232C3A</Color>
-    <Color x:Key="BorderColorDark">#2C3648</Color>
-    <Color x:Key="PrimaryPastelDark">#24365E</Color>
-    <Color x:Key="PrimaryStrongDark">#5685F5</Color>
-    <Color x:Key="PrimaryFillDark">#3568DC</Color>
-    <Color x:Key="PrimaryOnPastelDark">#BFD3FC</Color>
-    <Color x:Key="MintPastelDark">#14352A</Color>
-    <Color x:Key="MintStrongDark">#42B883</Color>
-    <Color x:Key="PeachPastelDark">#232C3A</Color>
-    <Color x:Key="PeachStrongDark">#C3CEDD</Color>
-    <Color x:Key="ErrorPastelDark">#3A1F1C</Color>
+    <!-- Tema oscuro: carbón cálido con acento rosa-borgoña legible -->
+    <Color x:Key="AppBackgroundDark">#17120F</Color>
+    <Color x:Key="SurfaceDark">#201A16</Color>
+    <Color x:Key="SurfaceSoftDark">#2A221E</Color>
+    <Color x:Key="BorderColorDark">#3A302A</Color>
+    <Color x:Key="PrimaryPastelDark">#4A1F26</Color>
+    <Color x:Key="PrimaryStrongDark">#E7B3BA</Color>
+    <Color x:Key="PrimaryFillDark">#8E1D2B</Color>
+    <Color x:Key="PrimaryOnPastelDark">#F6D3D9</Color>
+    <Color x:Key="MintPastelDark">#17352A</Color>
+    <Color x:Key="MintStrongDark">#5FCB9B</Color>
+    <Color x:Key="PeachPastelDark">#2A221E</Color>
+    <Color x:Key="PeachStrongDark">#D8CCC2</Color>
+    <Color x:Key="ErrorPastelDark">#3B1E1B</Color>
     <Color x:Key="ErrorStrongDark">#F2A49C</Color>
-    <Color x:Key="TextPrimaryDark">#F1F4FA</Color>
-    <Color x:Key="TextSecondaryDark">#9AA6B8</Color>
+    <Color x:Key="TextPrimaryDark">#F4EDE6</Color>
+    <Color x:Key="TextSecondaryDark">#B5A79D</Color>
 
-    <!-- Tokens semánticos nuevos del sistema de diseño (preferir estos en XAML nuevo) -->
-    <Color x:Key="Primary">#5685F5</Color>
-    <Color x:Key="PrimaryLight">#2F5FD0</Color>
+    <!-- Tokens semánticos -->
+    <Color x:Key="Primary">#75131F</Color>
+    <Color x:Key="PrimaryLight">#F5D7DB</Color>
     <Color x:Key="OnPrimary">#FFFFFF</Color>
-    <Color x:Key="Success">#1E7A4F</Color>
-    <Color x:Key="SuccessDark">#42B883</Color>
-    <Color x:Key="SurfaceElevated">#EDF1F7</Color>
-    <Color x:Key="SurfaceElevatedDark">#232C3A</Color>
+    <Color x:Key="Success">#1E6B45</Color>
+    <Color x:Key="SuccessDark">#5FCB9B</Color>
+    <Color x:Key="SurfaceElevated">#F2EFEA</Color>
+    <Color x:Key="SurfaceElevatedDark">#2A221E</Color>
+
+    <!-- Barra de título (Windows): vino oscuro con texto crema -->
+    <Color x:Key="TitleBarBackground">#5E1119</Color>
+    <Color x:Key="TitleBarBackgroundDark">#3E0D13</Color>
+    <Color x:Key="TitleBarForeground">#F8EFE7</Color>
+
+    <!-- Barra lateral -->
+    <Color x:Key="SidebarBackground">#F2EFEA</Color>
+    <Color x:Key="SidebarBackgroundDark">#1C1613</Color>
+    <Color x:Key="SidebarBorder">#E4DED6</Color>
+    <Color x:Key="SidebarBorderDark">#322924</Color>
+    <Color x:Key="SidebarItemText">#2F2925</Color>
+    <Color x:Key="SidebarItemTextDark">#EFE6DE</Color>
+    <Color x:Key="SidebarItemSelectedBackground">#75131F</Color>
+    <Color x:Key="SidebarItemSelectedBackgroundDark">#8E1D2B</Color>
+    <Color x:Key="SidebarItemSelectedForeground">#FFFFFF</Color>
+    <Color x:Key="SidebarFooter">#75131F</Color>
+    <Color x:Key="SidebarFooterDark">#E7B3BA</Color>
+
+    <!-- Superficie de lectura y resaltado del fragmento en curso -->
+    <Color x:Key="ReaderBackground">#FAF7F2</Color>
+    <Color x:Key="ReaderBackgroundDark">#17120F</Color>
+    <Color x:Key="ReaderText">#2B2521</Color>
+    <Color x:Key="ReaderTextDark">#F1E8DF</Color>
+    <Color x:Key="ReaderMuted">#7A6F68</Color>
+    <Color x:Key="ReaderMutedDark">#B5A79D</Color>
+    <Color x:Key="HighlightBackground">#F6D8DC</Color>
+    <Color x:Key="HighlightBackgroundDark">#4A1F26</Color>
+    <Color x:Key="HighlightText">#7C1624</Color>
+    <Color x:Key="HighlightTextDark">#F8D7DC</Color>
+    <Color x:Key="HighlightRibbon">#75131F</Color>
+    <Color x:Key="HighlightRibbonDark">#C45766</Color>
+
+    <!-- Reproductor inferior -->
+    <Color x:Key="PlayerBarBackground">#F8F5F0</Color>
+    <Color x:Key="PlayerBarBackgroundDark">#1B1512</Color>
+    <Color x:Key="DividerColor">#E6E0D8</Color>
+    <Color x:Key="DividerColorDark">#332A25</Color>
+    <Color x:Key="TrackColor">#DCD8D2</Color>
+    <Color x:Key="TrackColorDark">#3A302A</Color>
+
+    <!-- Acento activo de la superficie de lectura (lo actualiza ReaderAppearance
+         al cambiar de tema de lectura; en tiempo de diseño coincide con Papel) -->
+    <Color x:Key="Accent">#75131F</Color>
+    <Color x:Key="AccentSoft">#F5D7DB</Color>
+
+    <!-- Panel «Aa» de apariencia -->
+    <Color x:Key="PopupBackground">#FBFAF6</Color>
+    <Color x:Key="PopupBackgroundDark">#241D19</Color>
+    <Color x:Key="PopupBorder">#E7DFD6</Color>
+    <Color x:Key="PopupBorderDark">#3A302A</Color>
 
 </ResourceDictionary>

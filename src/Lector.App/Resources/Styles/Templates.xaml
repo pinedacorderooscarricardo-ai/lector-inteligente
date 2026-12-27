@@ -1,83 +1,19 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!--
-  Plantillas de sección compartidas por las páginas Shell (Leer, Voces, Código).
-  Viven aquí y no en MainPage para instanciarse en varias páginas con el mismo
-  BindingContext (el MainViewModel singleton): editar un control en una página
-  lo cambia en todas. ContentView no expone ContentTemplate en MAUI: cada page
-  asigna CreateContent() en su code-behind (ver AssignTemplates en las páginas).
+  Plantillas de sección compartidas por las páginas Shell (Voces y Código; la
+  pantalla Leer tiene su propia superficie en MainPage). Viven aquí para
+  instanciarse con el mismo BindingContext (el MainViewModel singleton):
+  editar un control en una página lo cambia en todas. ContentView no expone
+  ContentTemplate en MAUI: cada page asigna CreateContent() en su code-behind.
   Ningún control es decorativo: todo enlaza comandos/propiedades reales del
-  ViewModel, y lo que el motor no soporta (muestras de voz, importar voces,
-  resaltado dentro del Editor) no se dibuja.
+  ViewModel, y lo que el motor no soporta (muestras de voz, importar voces)
+  no se dibuja.
 -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
                     xmlns:vm="clr-namespace:Lector.Presentation.ViewModels;assembly=Lector.Presentation"
                     xmlns:models="clr-namespace:Lector.Shared.Models;assembly=Lector.Shared"
                     x:Class="Lector.App.Resources.Styles.Templates">
-
-    <!-- Editor: documento actual, acciones sobre el texto, editor y zoom -->
-    <DataTemplate x:Key="EditorCardTemplate" x:DataType="vm:MainViewModel">
-        <Border Style="{StaticResource Card}">
-            <VerticalStackLayout Spacing="10">
-                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
-                    <VerticalStackLayout Grid.Column="0" Spacing="1" VerticalOptions="Center">
-                        <Label Text="{Binding DocumentHeaderTitle}" FontSize="16" FontAttributes="Bold"
-                               TextColor="{AppThemeBinding Light={StaticResource TextPrimary}, Dark={StaticResource TextPrimaryDark}}"
-                               LineBreakMode="TailTruncation" />
-                        <Label Text="{Binding DocumentHeaderMeta}" Style="{StaticResource HelperText}" />
-                    </VerticalStackLayout>
-                    <Button Grid.Column="1" Text="Abrir" Style="{StaticResource GhostButton}"
-                            Padding="12,8" VerticalOptions="Center"
-                            Command="{Binding ImportCommand}"
-                            SemanticProperties.Description="Abrir o importar un archivo" />
-                    <Button Grid.Column="2" Text="Pegar" Style="{StaticResource GhostButton}"
-                            Padding="12,8" VerticalOptions="Center"
-                            Command="{Binding PasteCommand}"
-                            SemanticProperties.Description="Pegar texto desde el portapapeles" />
-                    <Button Grid.Column="3" Text="Limpiar" Style="{StaticResource GhostButton}"
-                            Padding="12,8" VerticalOptions="Center"
-                            Command="{Binding ClearTextCommand}"
-                            SemanticProperties.Description="Limpiar el contenido" />
-                </Grid>
-
-                <BoxView HeightRequest="1" BackgroundColor="{AppThemeBinding Light={StaticResource BorderColor}, Dark={StaticResource BorderColorDark}}" />
-
-                <VerticalStackLayout Spacing="8" IsVisible="{Binding ShowWelcome}">
-                    <Label Text="¡Bienvenido a Lector Inteligente!" FontSize="17" FontAttributes="Bold"
-                           TextColor="{AppThemeBinding Light={StaticResource TextPrimary}, Dark={StaticResource TextPrimaryDark}}"
-                           HorizontalOptions="Start" />
-                    <Label Text="Pega o importa cualquier texto o código y pulsa Reproducir para escucharlo, sin necesidad de conexión a Internet."
-                           Style="{StaticResource HelperText}" />
-                </VerticalStackLayout>
-
-                <Editor Style="{StaticResource PastelEditor}"
-                        FontSize="{Binding ReaderFontSize}"
-                        Placeholder="Pega aquí tu texto o código fuente…"
-                        Text="{Binding Text}"
-                        SemanticProperties.Description="Texto o código a leer" />
-                <ActivityIndicator IsRunning="{Binding IsBusy}" IsVisible="{Binding IsBusy}"
-                                   Color="{AppThemeBinding Light={StaticResource PrimaryStrong}, Dark={StaticResource PrimaryStrongDark}}"
-                                   HorizontalOptions="Start"
-                                   SemanticProperties.Description="Operación en curso" />
-                <Label Text="{Binding ImportError}" IsVisible="{Binding HasImportError}"
-                       Style="{StaticResource ErrorText}"
-                       SemanticProperties.Description="Error al importar" />
-
-                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
-                    <Label Grid.Column="0" Text="{Binding DocumentStatsText}" Style="{StaticResource HelperText}"
-                           VerticalTextAlignment="Center" />
-                    <Button Grid.Column="1" Text="A−" Style="{StaticResource GhostButton}" Padding="10,4"
-                            Command="{Binding ZoomOutCommand}"
-                            SemanticProperties.Description="Reducir el tamaño del texto" />
-                    <Label Grid.Column="2" Text="{Binding ReaderZoomText}" Style="{StaticResource FieldLabel}"
-                           MinimumWidthRequest="52" HorizontalTextAlignment="Center" VerticalTextAlignment="Center" />
-                    <Button Grid.Column="3" Text="A+" Style="{StaticResource GhostButton}" Padding="10,4"
-                            Command="{Binding ZoomInCommand}"
-                            SemanticProperties.Description="Aumentar el tamaño del texto" />
-                </Grid>
-            </VerticalStackLayout>
-        </Border>
-    </DataTemplate>
 
     <!-- Modos de lectura: los dos interruptores principales, independientes -->
     <DataTemplate x:Key="ReadingModesTemplate" x:DataType="vm:MainViewModel">
@@ -274,64 +210,6 @@
                                 SemanticProperties.Description="Lenguaje de programación del código" />
                     </Grid>
                 </VerticalStackLayout>
-            </VerticalStackLayout>
-        </Border>
-    </DataTemplate>
-
-    <!-- Reproductor: saltos por fragmento, play/pause, detener, progreso y tiempo -->
-    <DataTemplate x:Key="PlayerTemplate" x:DataType="vm:MainViewModel">
-        <Border Style="{StaticResource Card}" Padding="16,12">
-            <VerticalStackLayout Spacing="8">
-                <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*" ColumnSpacing="10">
-                    <Button Grid.Column="0" Text="«"
-                            Style="{StaticResource StopButton}"
-                            Command="{Binding SkipBackwardCommand}"
-                            SemanticProperties.Description="Fragmento anterior"
-                            ToolTipProperties.Text="Fragmento anterior" />
-                    <Button Grid.Column="1" Text="{Binding PlayButtonGlyph}"
-                            Style="{StaticResource PlayerButton}"
-                            Command="{Binding TogglePlaybackCommand}"
-                            SemanticProperties.Description="{Binding PlayButtonLabel}"
-                            ToolTipProperties.Text="{Binding PlayButtonLabel}" />
-                    <Button Grid.Column="2" Text="■"
-                            Style="{StaticResource StopButton}"
-                            Command="{Binding StopCommand}"
-                            SemanticProperties.Description="Detener lectura"
-                            ToolTipProperties.Text="Detener lectura" />
-                    <Button Grid.Column="3" Text="»"
-                            Style="{StaticResource StopButton}"
-                            Command="{Binding SkipForwardCommand}"
-                            SemanticProperties.Description="Fragmento siguiente"
-                            ToolTipProperties.Text="Fragmento siguiente" />
-                    <VerticalStackLayout Grid.Column="4" Spacing="3" VerticalOptions="Center">
-                        <Label Text="{Binding Status}" Style="{StaticResource StatusText}" />
-                        <Label Text="{Binding CurrentText}" Style="{StaticResource HelperText}"
-                               IsVisible="{Binding HasCurrentText}"
-                               LineBreakMode="TailTruncation" />
-                    </VerticalStackLayout>
-                </Grid>
-                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
-                    <ProgressBar Grid.Column="0" Progress="{Binding Progress}" Style="{StaticResource PastelProgress}"
-                                 VerticalOptions="Center"
-                                 SemanticProperties.Description="Progreso de la lectura"
-                                 SemanticProperties.Hint="Indica el avance del texto leído" />
-                    <Label Grid.Column="1" VerticalTextAlignment="Center" Style="{StaticResource FieldLabel}">
-                        <Label.FormattedText>
-                            <FormattedString>
-                                <Span Text="{Binding PlaybackPositionText}" />
-                                <Span Text=" / " />
-                                <Span Text="{Binding PlaybackDurationText}" />
-                            </FormattedString>
-                        </Label.FormattedText>
-                    </Label>
-                    <Border Grid.Column="2" Padding="12,6" VerticalOptions="Center"
-                            BackgroundColor="{AppThemeBinding Light={StaticResource PrimaryPastel}, Dark={StaticResource PrimaryPastelDark}}"
-                            Stroke="Transparent" StrokeShape="RoundRectangle 14">
-                        <Label Text="{Binding ProgressText}" Style="{StaticResource FieldLabel}"
-                               TextColor="{AppThemeBinding Light={StaticResource PrimaryOnPastel}, Dark={StaticResource PrimaryOnPastelDark}}"
-                               FontAttributes="Bold" />
-                    </Border>
-                </Grid>
             </VerticalStackLayout>
         </Border>
     </DataTemplate>

@@ -99,6 +99,19 @@ internal static class Program
                 new NumberProcessingOptions { Mode = NumberMode.Verbatim }), 10);
         Add("Números", "SpanishNumberConverter.Convert · 1.234.567", 7,
             () => SpanishNumberConverter.Convert(1_234_567), 2_000);
+        // Diagnóstico del pipeline completo sobre el mismo texto: cada etapa por
+        // separado y en su orden. «tras números» es la salida de NumberProcessor;
+        // el «%» de «12,5 %» queda suelto (no va pegado a un dígito) y basta ese
+        // único símbolo del catálogo para que SymbolProcessor no pueda usar su
+        // ruta rápida.
+        Add("Números", "EmojiProcessor · 100 KB", numbers100K.Length,
+            () => emojiProcessor.Process(numbers100K), 10);
+        var spokenNumbers = numberProcessor.Process(numbers100K);
+        Add("Números", "SymbolProcessor · tras números 100 KB", spokenNumbers.Length,
+            () => symbolProcessor.Process(spokenNumbers), 3);
+        var verbatimTextOptions = textOptions with { SymbolMode = SymbolMode.Verbatim };
+        Add("Números", "TextProcessor.Process · 100 KB · símbolos Verbatim", numbers100K.Length,
+            () => textProcessor.Process(numbers100K, verbatimTextOptions), 10);
         Add("Emojis", "TextProcessor.Process · 100 KB", emoji100K.Length,
             () => textProcessor.Process(emoji100K, textOptions), 10);
         Add("Emojis", "EmojiProcessor · 100 KB", emoji100K.Length,
@@ -122,6 +135,14 @@ internal static class Program
         cachedEngine.Read(code100K, codeOptions);
         Add("Código", "CodeReadingEngine.Read · 100 KB · acierto de caché", code100K.Length,
             () => cachedEngine.Read(code100K, codeOptions), 30);
+
+        // ---- Detección de lenguaje (coste fijo de cada Prepare en modo automático) ----
+        // La muestra está acotada a 32 KB más la cola: el coste no crece con el
+        // documento, pero se paga íntegro en cada lectura.
+        Add("Detección", "LanguageDetector.DetectDetailed · prosa 100 KB", prose100K.Length,
+            () => LanguageDetector.DetectDetailed(prose100K), 10);
+        Add("Detección", "LanguageDetector.LooksLikeCode · prosa 100 KB", prose100K.Length,
+            () => LanguageDetector.LooksLikeCode(prose100K), 10);
 
         // ---- Lectura completa (coordinador) ----
         var coordinator = new ReadingCoordinator(textProcessor,

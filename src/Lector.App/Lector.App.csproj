@@ -33,9 +33,11 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Recursos de marca que el manifiesto de Android y el paquete de Windows esperan. -->
-    <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#191F2B" />
-    <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#10141D" BaseSize="128,128" />
+    <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#5E1119" />
+    <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#5E1119" BaseSize="128,128" />
     <MauiImage Include="Resources\Images\*" />
+    <!-- Literata (SIL OFL): fuente serif de lectura del lector. -->
+    <MauiFont Include="Resources\Fonts\*" />
   </ItemGroup>
   <ItemGroup>
     <!-- MAUI SDK 10 ya no agrega los paquetes automáticamente con UseMaui (MA002).
