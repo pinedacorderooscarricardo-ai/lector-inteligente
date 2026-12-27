@@ -10,7 +10,8 @@ locales están ignorados por Git (`bin/`, `obj/`, instalador en la raíz).
   `maui-android` para compilar las apps.
 - Inno Setup 6 (`ISCC.exe`) solo para generar el instalador de Windows.
 - Certificado Authenticode y `signtool.exe` (Windows SDK) solo si se firma.
-- JDK 17 y Android SDK 36 para compilar el APK.
+- JDK 17 y Android SDK 36 para compilar el APK/AAB (`keytool`, `jarsigner`,
+  `apksigner` incluidos).
 
 ## Windows (app e instalador)
 
@@ -67,16 +68,67 @@ Pasos verificables:
    Get-Content .\LectorInteligente_Setup.exe.sha256
    ```
 
-## Android
+## Android (APK y AAB firmados)
 
-```powershell
-dotnet build src/Lector.App/Lector.App.csproj -f net10.0-android -c Release -warnaserror
-```
+La app MAUI (`Lector.App`) publica para `net10.0-android` con firma de release
+en un keystore PKCS12 local (RSA 4096, validez de 30 años, alias
+`lector-inteligente`). Android exige la **misma firma** en todas las
+actualizaciones: el keystore vive en `keystore/` (ignorado por Git) y debe
+respaldarse junto con su contraseña **fuera del repositorio**; perder
+cualquiera de los dos impide publicar nuevas versiones.
 
-El APK se genera en `src/Lector.App/bin/Release/net10.0-android/` (ignorado por
-Git). La firma de release con keystore propia y la validación en dispositivo
-real (R-10) siguen pendientes; no se declara un APK de release validado sin
-instalarlo y probar TTS/audio en un dispositivo autorizado.
+Pasos verificables:
+
+1. Crea el keystore de firma (una sola vez; la contraseña se pide por consola
+   y no se guarda en el repo ni en archivos):
+
+   ```powershell
+   powershell -File scripts/crear-keystore-android.ps1
+   ```
+
+   Genera `keystore/lector-inteligente.keystore`. Con `-KeystorePath`,
+   `-KeyAlias`, `-ValidityDays` y `-DName` se personaliza. El script se niega a
+   sobrescribir un keystore existente salvo `-Force`, porque reemplazar la
+   clave inutiliza las actualizaciones ya publicadas.
+
+2. Revisa dependencias vulnerables del TFM Android:
+
+   ```powershell
+   powershell -File scripts/comprobar-vulnerabilidades.ps1 -IncludeApp -AppFramework net10.0-android
+   ```
+
+3. Publica, firma y verifica:
+
+   ```powershell
+   powershell -File scripts/publicar-android.ps1
+   ```
+
+   El script restaura en modo bloqueado (`--locked-mode`), publica con
+   `-p:AndroidPackageFormats=apk;aab` firmado con el keystore y comprueba la
+   firma de forma independiente (`apksigner verify --print-certs` para el APK,
+   `jarsigner -verify` para el AAB). Copia a la raíz
+   `LectorInteligente-android.apk` y `LectorInteligente-android.aab` con su
+   huella SHA-256 en `*.sha256`. Con `-Format Apk` o `-Format Aab` se genera
+   un solo artefacto. La contraseña del keystore se pide por consola.
+
+4. Comprueba la integridad:
+
+   ```powershell
+   Get-FileHash .\LectorInteligente-android.apk -Algorithm SHA256
+   Get-Content .\LectorInteligente-android.apk.sha256
+   ```
+
+5. Valida en dispositivo real (R-10, obligatoria antes de repartir):
+
+   ```powershell
+   adb install -r .\LectorInteligente-android.apk
+   ```
+
+   Con el dispositivo en modo desarrollador (depuración USB), prueba lectura
+   de documentos, TTS/audio y el almacén cifrado. El AAB es el formato que
+   exige Google Play; para instalación directa usa el APK. No se declara una
+   versión de release validada sin instalarla y probarla en un dispositivo
+   autorizado.
 
 ## Paquete de código fuente
 
@@ -118,6 +170,11 @@ powershell -File scripts/comprobar-vulnerabilidades.ps1 -IncludeApp -AppFramewor
 - [ ] El instalador tiene `MinVersion=10.0.19041` y la app declara
       `SupportedOSPlatformVersion` 10.0.19041.0.
 - [ ] Si se firma, la huella SHA-256 se calculó **después** de firmar.
+- [ ] Si se entrega Android: el keystore y su contraseña están respaldados
+      fuera del repositorio y el artefacto (`apksigner`/`jarsigner`) verifica
+      la firma de `lector-inteligente`.
+- [ ] Si se entrega Android: el APK se instaló en un dispositivo autorizado y
+      se probaron lectura, TTS/audio y almacén cifrado (R-10).
 - [ ] El artefacto se probó en un Windows 10.0.19041+ (la ventana MAUI pinta y
       arranca sin `DOTNET_ROOT`).
 - [ ] Se documentan límites reales (Android sin dispositivo, evaluación

@@ -78,6 +78,15 @@ fechas UTC en formato ISO.
 
 ### Añadido
 
+- `scripts/crear-keystore-android.ps1`: genera el keystore PKCS12 de firma de
+  releases Android (RSA 4096, validez de 30 años) pidiendo la contraseña por
+  consola en SecureString sin persistirla, y se niega a sobrescribir un
+  keystore existente salvo `-Force` (2026-12-26).
+- `scripts/publicar-android.ps1`: publica y firma `Lector.App` para
+  `net10.0-android` con restauración en modo bloqueado (APK y/o AAB con
+  `AndroidPackageFormats`), verifica la firma de forma independiente
+  (`apksigner verify` / `jarsigner -verify`) y copia a la raíz
+  `LectorInteligente-android.apk`/`.aab` con huella SHA-256 (2026-12-26).
 - Pruebas de recuperación de clave en infraestructura y presentación; prueba de
   que la clave inválida no crea cuarentena.
 - Pruebas de `StorageKeyEncoding`, `SecureValueKeyProvider` (clave válida,

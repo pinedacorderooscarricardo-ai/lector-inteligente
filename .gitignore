@@ -17,3 +17,10 @@ LectorInteligente_Setup.exe.sha256
 *.apk
 *.aab
 *.msix
+# Keystore de firma de releases Android (scripts/crear-keystore-android.ps1).
+# La clave se respalda FUERA del repositorio: nunca se sube a Git.
+keystore/
+*.keystore
+*.jks
+# Artefactos Android firmados en la raiz (scripts/publicar-android.ps1).
+LectorInteligente-android.*
